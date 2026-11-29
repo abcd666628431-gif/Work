@@ -3333,6 +3333,27 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
             if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
                 window.renderMemberRosterListsOnly();
             }
+if ($('scheduleManageModal')?.classList.contains('flex')) {
+                const scrollArea = document.getElementById('scheduleGridScrollArea');
+                const savedScroll = scrollArea ? scrollArea.scrollTop : 0;
+                window.renderScheduleManager();
+                const newScrollArea = document.getElementById('scheduleGridScrollArea');
+                if (newScrollArea) newScrollArea.scrollTop = savedScroll;
+            }
+        };
+
+        // 🌟 切換人員「常駐」屬性（常駐自動置頂）
+        window.setMemberResident = (name, isResident, e) => {
+            if (e) e.stopPropagation();
+            const curProf = window.getMemberProfile(name);
+            const nextVal = (typeof isResident === 'boolean') ? isResident : !curProf.isResident;
+            window.saveMemberProfile(name, { isResident: nextVal });
+            if ($('memberProfileModal') && !$('memberProfileModal').classList.contains('hidden')) {
+                window.openMemberProfilePopup(name, window._currentPopupLocation);
+            }
+            if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
+                window.renderMemberRosterListsOnly();
+            }
             if ($('scheduleManageModal')?.classList.contains('flex')) {
                 const scrollArea = document.getElementById('scheduleGridScrollArea');
                 const savedScroll = scrollArea ? scrollArea.scrollTop : 0;
@@ -3805,7 +3826,7 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
             const activeFilterList = window.getCheckedDutyList();
             const q = window._rosterSearchQuery || '';
 
-            const maleMembers = [];
+const maleMembers = [];
             const femaleMembers = [];
             teamMembers.forEach(m => {
                 const prof = window.getMemberProfile(m);
@@ -3816,19 +3837,24 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
                 else femaleMembers.push(m);
             });
 
+            // 🌟 常駐人員一律置頂顯示
+            const sortByResident = (arr) => arr.sort((a, b) => (window.getMemberProfile(b).isResident ? 1 : 0) - (window.getMemberProfile(a).isResident ? 1 : 0));
+            sortByResident(maleMembers);
+            sortByResident(femaleMembers);
+
             const renderMemberCard = (name) => {
                 const prof = window.getMemberProfile(name);
                 const col = window.getMemberColorClass(name);
                 const safeName = window.jsAttr(name);
                 const isChecked = activeFilterList.includes(name);
                 const staffIdStr = (prof.id || '').trim();
-                const displayTitle = staffIdStr && staffIdStr.toUpperCase() !== name.toUpperCase()
-                    ? `${window.esc(name)} - <span class="font-mono text-[11px] text-slate-600">${window.esc(staffIdStr)}</span>`
+const displayTitle = staffIdStr && staffIdStr.toUpperCase() !== name.toUpperCase()
+                    ? `${window.esc(name)}-<span class="font-mono text-[10.5px] text-slate-600">${window.esc(staffIdStr)}</span>`
                     : `${window.esc(name)}`;
 
                 const avatarHtml = prof.avatar
-                    ? `<img src="${prof.avatar}" class="w-8 h-8 rounded-full object-cover border border-slate-300 shrink-0 shadow-2xs bg-[#fdfbf7]">`
-                    : `<div class="w-8 h-8 rounded-full ${col.bg} ${col.border} border flex items-center justify-center shrink-0 shadow-2xs"><i data-lucide="user" class="w-4 h-4 text-slate-700"></i></div>`;
+                    ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-300 shrink-0 shadow-2xs bg-[#fdfbf7]">`
+                    : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center shrink-0 shadow-2xs"><i data-lucide="user" class="w-3.5 h-3.5 text-slate-700"></i></div>`;
 
                 // 當切換為「👁️ 顯示全部」時，所有成員卡片皆保持清晰不變暗，並標示「全部顯示中」
                 const cardOpacityCls = (isChecked || !isFilterOn)
@@ -3837,21 +3863,24 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
 
                 const isCleanRole = window.currentMapRole === 'clean';
                 const resType = prof.residency || '本地';
+                const isResident = !!prof.isResident;
+                const residentBtnHtml = `<button type="button" onclick="window.setMemberResident('${safeName}', null, event)" class="w-5 h-5 rounded-md flex items-center justify-center text-sm leading-none transition-all active:scale-90 shrink-0 ${isResident ? 'text-amber-500 hover:bg-amber-50' : 'text-slate-300 hover:text-amber-400 hover:bg-slate-100'}" title="點擊切換常駐（常駐人員自動置頂）">${isResident ? '★' : '☆'}</button>`;
                 const residencyBtnHtml = isCleanRole
-                    ? `<button type="button" onclick="window.setMemberResidency('${safeName}', null, event)" class="px-1.5 py-0.5 rounded-md text-[10px] font-black border transition-all active:scale-95 shrink-0 ${resType === '外地' ? 'bg-amber-500 text-white border-amber-600 shadow-2xs' : 'bg-teal-50 text-teal-700 border-teal-300 hover:bg-teal-100'}" title="點擊切換：本地人 / 外地人">${resType}人</button>`
+                    ? `<button type="button" onclick="window.setMemberResidency('${safeName}', null, event)" class="px-1 py-0.5 rounded-md text-[9.5px] font-black border transition-all active:scale-95 shrink-0 ${resType === '外地' ? 'bg-amber-500 text-white border-amber-600 shadow-2xs' : 'bg-teal-50 text-teal-700 border-teal-300 hover:bg-teal-100'}" title="點擊切換：本地人 / 外地人">${resType}人</button>`
                     : '';
 
                 return `
-                <div class="p-2 rounded-xl border transition-all ${cardOpacityCls} flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 min-w-0 flex-1 cursor-pointer select-none" onclick="window.toggleDutyMemberActive('${safeName}', this.parentElement)" title="點擊勾選/取消當日出勤">
-                        <input type="checkbox" ${isChecked ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-600 pointer-events-none shrink-0">
+                <div class="px-1.5 py-1.5 rounded-xl border transition-all ${cardOpacityCls} flex items-center justify-between gap-1">
+                    <div class="flex items-center gap-1.5 min-w-0 flex-1 cursor-pointer select-none" onclick="window.toggleDutyMemberActive('${safeName}', this.parentElement)" title="點擊勾選/取消當日出勤">
+                        <input type="checkbox" ${isChecked ? 'checked' : ''} class="w-3.5 h-3.5 rounded text-emerald-600 pointer-events-none shrink-0">
                         ${avatarHtml}
-                        <span class="font-black text-xs text-slate-900 ${col.bg} px-2 py-0.5 rounded-md border ${col.border} truncate">${displayTitle}</span>
+                        <span class="font-black text-[11.5px] text-slate-900 ${col.bg} px-1.5 py-0.5 rounded-md border ${col.border} truncate">${displayTitle}</span>
                     </div>
-                    <div class="flex items-center gap-1 shrink-0">
+                    <div class="flex items-center gap-0.5 shrink-0">
+                        ${residentBtnHtml}
                         ${residencyBtnHtml}
-                        <button type="button" onclick="window.openMemberProfilePopup('${safeName}', '人員名單設定')" class="p-1.5 rounded-lg bg-slate-50 hover:bg-blue-50 text-blue-600 border border-slate-200/80 active:scale-95 transition-all" title="修改名稱、編號、性別、頭像與優先級"><i data-lucide="edit-3" class="w-3.5 h-3.5"></i></button>
-                        <button type="button" onclick="window.deleteMemberByName('${safeName}')" class="p-1.5 rounded-lg bg-slate-50 hover:bg-red-50 text-slate-400 hover:text-red-500 border border-slate-200/80 active:scale-95 transition-all" title="刪除成員"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                        <button type="button" onclick="window.openMemberProfilePopup('${safeName}', '人員名單設定')" class="p-1 rounded-lg bg-slate-50 hover:bg-blue-50 text-blue-600 border border-slate-200/80 active:scale-95 transition-all" title="修改名稱、編號、性別、頭像與優先級"><i data-lucide="edit-3" class="w-3.5 h-3.5"></i></button>
+                        <button type="button" onclick="window.deleteMemberByName('${safeName}')" class="p-1 rounded-lg bg-slate-50 hover:bg-red-50 text-slate-400 hover:text-red-500 border border-slate-200/80 active:scale-95 transition-all" title="刪除成員"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
                     </div>
                 </div>`;
             };
@@ -4639,51 +4668,7 @@ const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8
                             }
                         });
 
-                        // 4D（清潔 06:30-08:00 專屬）：若核心崗位仍未達魚檔 3 人、其他核心各 1 人，允許機動同時兼崗
-                        if (isEarlyMorningSlot) {
-                            const countMemberCoreSlots = (memberName) =>
-                                coreStationOrder.reduce((cnt, lid) => cnt + ((slotAssigned[lid] || []).includes(memberName) ? 1 : 0), 0);
-
-                            coreStationOrder.forEach(locId => {
-                                const minCap = getMinCap(locId);
-                                if (!slotAssigned[locId] || slotAssigned[locId].length >= minCap) return;
-
-                                while (slotAssigned[locId].length < minCap) {
-                                    const multiCands = workingNow.filter(m =>
-                                        (standbyPool.has(m) || hasStandbyPref(m)) &&
-                                        isLocGenderAllowed(m, locId) &&
-                                        !slotAssigned[locId].includes(m)
-                                    );
-                                    if (multiCands.length === 0) break;
-
-                                    multiCands.sort((a, b) => {
-                                        const aPrimary = isPrimaryStandby(a) ? 1 : 0;
-                                        const bPrimary = isPrimaryStandby(b) ? 1 : 0;
-                                        if (aPrimary !== bPrimary) return bPrimary - aPrimary;
-
-                                        const aLoad = countMemberCoreSlots(a);
-                                        const bLoad = countMemberCoreSlots(b);
-                                        if (aLoad !== bLoad) return aLoad - bLoad;
-
-                                        const aPrefIdx = (planMap.get(a)?.prefs || []).indexOf(locId);
-                                        const bPrefIdx = (planMap.get(b)?.prefs || []).indexOf(locId);
-                                        const aHasPref = aPrefIdx === -1 ? 99 : aPrefIdx;
-                                        const bHasPref = bPrefIdx === -1 ? 99 : bPrefIdx;
-                                        if (aHasPref !== bHasPref) return aHasPref - bHasPref;
-
-                                        const aCont = prevLocOfMember.get(a) === locId ? 1 : 0;
-                                        const bCont = prevLocOfMember.get(b) === locId ? 1 : 0;
-                                        if (aCont !== bCont) return bCont - aCont;
-                                        return (memberIndexMap.get(a) ?? 999) - (memberIndexMap.get(b) ?? 999);
-                                    });
-
-                                    const chosen = multiCands[0];
-                                    slotAssigned[locId].push(chosen);
-                                    placedMembers.add(chosen);
-                                    logStep('S4', '階段 4｜機動後備補位（不足才出動）', 'amber', `⚡ 早班兼崗：機動人員 ${chosen} 同時支援【${getLocLabel(locId)}】`);
-                                }
-                            });
-                        }
+// （06:00-08:00 機動兼崗改於階段 5 統一處理：保留「機動 + 支援崗位」，不重複兼兩個核心崗位）
 
                         // 4E（清潔專屬）：限性別崗位（男廁 pt_8、女廁 pt_9、一樓 pt_1）0 人保底調度，互不搶人、絕不派異性
                         if (isClean) {
@@ -4784,9 +4769,18 @@ const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8
                         }
 
                         // ==================================================
-                        // 階段 5：其餘未出動之機動後備歸入 pt_6 待命（客服則歸預設客服室）
+// ==================================================
+                        // 階段 5：其餘未出動之機動後備歸入 pt_6 待命（06:00-08:00 支援中的機動亦同時保留於機動欄）
                         // ==================================================
                         workingNow.forEach(m => {
+                            if (isClean && isEarlyMorningSlot && slotAssigned['pt_6'] && (standbyPool.has(m) || hasStandbyPref(m))) {
+                                const supportingLoc = fixedLocs.find(fl => (slotAssigned[fl] || []).includes(m));
+                                if (supportingLoc && !slotAssigned['pt_6'].includes(m)) {
+                                    slotAssigned['pt_6'].push(m);
+                                    logStep('S5', '階段 5｜機動待命歸位', 'purple', `⚡ 早班機動兼崗：${m} 同時保留於【${getLocLabel('pt_6')}】＋支援【${getLocLabel(supportingLoc)}】`);
+                                    return;
+                                }
+                            }
                             if (placedMembers.has(m)) return;
                             if (isClean) {
                                 if (slotAssigned['pt_6'] && (standbyPool.has(m) || hasStandbyPref(m))) {
@@ -6951,7 +6945,7 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
                             </div>
                         </div>
 
-                        ${profile.residency !== undefined || window.currentMapRole === 'clean' ? `
+${profile.residency !== undefined || window.currentMapRole === 'clean' ? `
                         <div class="flex items-center justify-between">
                             <span class="text-[11px] font-bold text-slate-500">人員身分別：</span>
                             <div class="flex gap-1">
@@ -6959,6 +6953,14 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
                                 <button type="button" onclick="window.setMemberResidency('${safeNameAttr}', '外地', event)" class="px-2.5 py-0.5 rounded-md text-xs font-black border transition-all ${profile.residency === '外地' ? 'bg-amber-500 text-white border-amber-500 shadow-2xs' : 'bg-white text-slate-600 border-slate-200'}">外地人</button>
                             </div>
                         </div>` : ''}
+
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-bold text-slate-500">是否常駐：</span>
+                            <div class="flex gap-1">
+                                <button type="button" onclick="window.setMemberResident('${safeNameAttr}', true, event)" class="px-2.5 py-0.5 rounded-md text-xs font-black border transition-all ${profile.isResident ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-white text-slate-600 border-slate-200'}">★ 常駐</button>
+                                <button type="button" onclick="window.setMemberResident('${safeNameAttr}', false, event)" class="px-2.5 py-0.5 rounded-md text-xs font-black border transition-all ${!profile.isResident ? 'bg-slate-600 text-white border-slate-600 shadow-2xs' : 'bg-white text-slate-600 border-slate-200'}">一般</button>
+                            </div>
+                        </div>
                         
                         <div class="flex items-center justify-between">
                             <span class="text-[11px] font-bold text-slate-500">員工編號：</span>
@@ -19989,16 +19991,20 @@ let workMins = 0, restMins = 0, missingCount = 0;
                     else if (spanH >= 6) targetRestH = 1;
                 }
 
-                const workH = parseFloat((workMins / 60).toFixed(1));
+const workH = parseFloat((workMins / 60).toFixed(1));
                 const restH = parseFloat((restMins / 60).toFixed(1));
-                const isRestEnough = restH >= targetRestH;
+                const isRestExact = Math.abs(restH - targetRestH) < 0.05;
+                const isRestOver = restH > targetRestH + 0.05;
 
                 let summaryBadge = '';
                 if (shiftInfo.isOff) {
                     summaryBadge = `<span class="px-1 py-[1px] rounded bg-slate-200 text-slate-600 text-[8.5px] font-black leading-none block w-fit">例休</span>`;
-                } else if (missingCount === 0 && isRestEnough && (workH > 0 || restH > 0)) {
+                } else if (missingCount === 0 && isRestExact && (workH > 0 || restH > 0)) {
                     summaryBadge = `<span class="px-1 py-[1px] rounded bg-[#d5f0de] text-[#14532d] border border-[#86efac] text-[8.5px] font-mono font-black leading-none block w-fit whitespace-nowrap">上${workH}h·休${restH}h ✔</span>`;
-                } else if (missingCount === 0 && !isRestEnough) {
+                } else if (missingCount === 0 && isRestOver) {
+                    const overH = parseFloat((restH - targetRestH).toFixed(1));
+                    summaryBadge = `<span class="px-1 py-[1px] rounded bg-amber-100 text-amber-800 border border-amber-400 text-[8.5px] font-mono font-black leading-none block w-fit whitespace-nowrap">休${restH}/${targetRestH}h(多${overH}h)</span>`;
+                } else if (missingCount === 0 && !isRestExact) {
                     const lackH = parseFloat((targetRestH - restH).toFixed(1));
                     summaryBadge = `<span class="px-1 py-[1px] rounded bg-rose-100 text-rose-700 border border-rose-300 text-[8.5px] font-mono font-black leading-none block w-fit whitespace-nowrap">休${restH}/${targetRestH}h(少${lackH}h)</span>`;
                 } else {
