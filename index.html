@@ -5504,8 +5504,814 @@ if (silent) {
                 }
             };
 
-            modal.classList.remove('hidden');
+modal.classList.remove('hidden');
             render();
+        };
+
+        // 🌟 全頁按鍵健檢工具（靜態全域掃描 ＋ 沙盒全頁深度點擊測試 ＋ 可視化報告）
+        window._btnHealthCheckRunning = false;
+        window._lastBtnHealthReport = null;
+
+        window.openButtonHealthCheckModal = (autoRun = false) => {
+            let modal = document.getElementById('buttonHealthCheckModal');
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = 'buttonHealthCheckModal';
+                modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[10080] flex items-center justify-center p-2 sm:p-4';
+                modal.onclick = (e) => {
+                    if (e.target === modal && !window._btnHealthCheckRunning) {
+                        modal.classList.add('hidden');
+                    }
+                };
+                document.body.appendChild(modal);
+            }
+            modal.classList.remove('hidden');
+            window._renderButtonHealthCheckModal();
+            if (autoRun && !window._btnHealthCheckRunning) {
+                window.runFullButtonHealthCheck();
+            }
+        };
+
+        window._healthCheckHighlightEl = (selectorId, btnText) => {
+            const modal = document.getElementById('buttonHealthCheckModal');
+            let target = selectorId ? document.querySelector(`[data-hc-uid="${selectorId}"]`) : null;
+            if (!target && btnText) {
+                target = Array.from(document.querySelectorAll('button, [onclick], a[href], [role="button"]'))
+                    .find(el => !el.closest('#buttonHealthCheckModal') && (el.innerText || el.title || '').trim() === btnText);
+            }
+            if (!target) {
+                window.showToast('⚠️ 該按鈕目前位於未開啟的子分頁或彈窗內，無法直接捲動定位', true);
+                return;
+            }
+            if (modal) modal.classList.add('hidden');
+            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            const prevOutline = target.style.outline;
+            const prevShadow = target.style.boxShadow;
+            target.style.outline = '3px solid #ef4444';
+            target.style.boxShadow = '0 0 0 6px rgba(239,68,68,0.35)';
+            window.showToast(`🎯 已用紅框標示按鈕：${btnText || selectorId}`);
+            setTimeout(() => {
+                target.style.outline = prevOutline;
+                target.style.boxShadow = prevShadow;
+            }, 3500);
+        };
+
+        window._copyButtonHealthReport = () => {
+            const rep = window._lastBtnHealthReport;
+            if (!rep) return;
+            const fails = rep.items.filter(i => i.status === 'fail');
+            const warns = rep.items.filter(i => i.status === 'warn');
+            const lines = [
+                `【全頁按鍵健檢報告】時間：${rep.timeStr}`,
+                `總計：${rep.items.length} 項｜✅ 正常：${rep.stats.pass}｜❌ 失敗：${rep.stats.fail}｜⚠️ 警告：${rep.stats.warn}｜🛡️ 保護略過：${rep.stats.skip}`,
+                `沙盒攔截寫入/網路/下載：${rep.sandboxHits} 次`,
+                ''
+            ];
+            if (fails.length) {
+                lines.push('=== ❌ 失敗明細 ===');
+                fails.forEach((f, idx) => {
+                    lines.push(`${idx + 1}. [${f.source}] ${f.label}（區域：${f.region}）`);
+                    lines.push(`   綁定：${f.code || '(無)'}`);
+                    lines.push(`   錯誤：${f.message}`);
+                });
+                lines.push('');
+            }
+            if (warns.length) {
+                lines.push('=== ⚠️ 警告項目 ===');
+                warns.forEach((w, idx) => {
+                    lines.push(`${idx + 1}. [${w.source}] ${w.label}（${w.region}）：${w.message}`);
+                });
+            }
+            const text = lines.join('\n');
+            if (navigator.clipboard?.writeText) {
+                navigator.clipboard.writeText(text).then(() => window.showToast('📋 已複製健檢報告，可直接貼給 AI 修復！'));
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+                window.showToast('📋 已複製健檢報告！');
+            }
+        };
+
+        window._renderButtonHealthCheckModal = (progressInfo = null) => {
+            const modal = document.getElementById('buttonHealthCheckModal');
+            if (!modal) return;
+            const escH = (s) => (window.esc ? window.esc(String(s ?? '')) : String(s ?? ''));
+            const rep = window._lastBtnHealthReport;
+            const running = window._btnHealthCheckRunning;
+            const activeFilter = window._hcFilterTab || 'fail';
+
+            let bodyHtml = '';
+            if (running) {
+                const pct = Math.min(100, Math.max(2, progressInfo?.percent || 5));
+                bodyHtml = `
+                    <div class="py-8 px-4 text-center space-y-3">
+                        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-black">
+                            <span class="w-2.5 h-2.5 rounded-full bg-blue-600 animate-ping"></span>
+                            <span>正在沙盒隔離模式下執行全頁深度掃描…</span>
+                        </div>
+                        <div class="w-full max-w-md mx-auto bg-slate-200 rounded-full h-2.5 overflow-hidden">
+                            <div class="bg-blue-600 h-full transition-all duration-200" style="width:${pct}%"></div>
+                        </div>
+                        <div class="text-xs font-bold text-slate-700">${escH(progressInfo?.step || '初始化沙盒環境中...')}</div>
+                        <div class="text-[11px] font-mono text-slate-400">已掃描 ${progressInfo?.done || 0} 項 · 攔截寫入 ${progressInfo?.blocked || 0} 次</div>
+                    </div>`;
+            } else if (!rep) {
+                bodyHtml = `
+                    <div class="py-6 px-3 text-center space-y-3">
+                        <div class="text-sm font-black text-slate-800">準備執行「靜態全域掃描 ＋ 沙盒全頁深度點擊」</div>
+                        <div class="text-xs text-slate-500 max-w-md mx-auto leading-relaxed space-y-1 text-left bg-slate-50 p-3 rounded-xl border border-slate-200">
+                            <div>• <b>第一層（靜態全域掃描）</b>：檢查所有 DOM 與程式碼模板內的按鈕語法、函式是否存在。</div>
+                            <div>• <b>第二層（沙盒自動點擊）</b>：自動巡檢分頁與彈窗內按鈕，抓出執行期報錯與確認窗異常。</div>
+                            <div>• <b>安全防護</b>：全程封鎖真實存檔、雲端寫入、下載與高危刪除動作，測完自動還原現場。</div>
+                        </div>
+                        <button type="button" onclick="window.runFullButtonHealthCheck()" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-sm active:scale-95 transition-all">
+                            🚀 立即開始全頁深度掃描
+                        </button>
+                    </div>`;
+            } else {
+                const filtered = rep.items.filter(it => {
+                    if (activeFilter === 'all') return true;
+                    if (activeFilter === 'static') return it.source === '靜態原始碼';
+                    return it.status === activeFilter;
+                });
+                const badgeMap = {
+                    pass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+                    fail: 'bg-rose-600 text-white border-rose-600',
+                    warn: 'bg-amber-100 text-amber-800 border-amber-300',
+                    skip: 'bg-slate-100 text-slate-600 border-slate-300'
+                };
+                const statusText = { pass: '正常', fail: '失敗', warn: '警告', skip: '保護略過' };
+
+                const tabs = [
+                    { id: 'fail', label: `❌ 失敗 (${rep.stats.fail})` },
+                    { id: 'warn', label: `⚠️ 警告 (${rep.stats.warn})` },
+                    { id: 'skip', label: `🛡️ 保護略過 (${rep.stats.skip})` },
+                    { id: 'pass', label: `✅ 正常 (${rep.stats.pass})` },
+                    { id: 'static', label: `📜 原始碼掃描 (${rep.items.filter(x => x.source === '靜態原始碼').length})` },
+                    { id: 'all', label: `全部 (${rep.items.length})` }
+                ];
+
+                bodyHtml = `
+                    <div class="space-y-2.5">
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            <div class="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
+                                <div class="text-[10px] font-bold text-emerald-700">正常通過</div>
+                                <div class="text-lg font-black text-emerald-800 font-mono">${rep.stats.pass}</div>
+                            </div>
+                            <div class="p-2 rounded-xl ${rep.stats.fail > 0 ? 'bg-rose-50 border-rose-300' : 'bg-slate-50 border-slate-200'} border text-center">
+                                <div class="text-[10px] font-bold ${rep.stats.fail > 0 ? 'text-rose-700' : 'text-slate-500'}">執行／靜態失敗</div>
+                                <div class="text-lg font-black font-mono ${rep.stats.fail > 0 ? 'text-rose-700' : 'text-slate-700'}">${rep.stats.fail}</div>
+                            </div>
+                            <div class="p-2 rounded-xl bg-amber-50 border border-amber-200 text-center">
+                                <div class="text-[10px] font-bold text-amber-700">警告／保護略過</div>
+                                <div class="text-lg font-black text-amber-800 font-mono">${rep.stats.warn + rep.stats.skip}</div>
+                            </div>
+                            <div class="p-2 rounded-xl bg-blue-50 border border-blue-200 text-center">
+                                <div class="text-[10px] font-bold text-blue-700">沙盒攔截次數</div>
+                                <div class="text-lg font-black text-blue-800 font-mono">${rep.sandboxHits}</div>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap gap-1">
+                            ${tabs.map(t => `
+                                <button type="button" onclick="window._hcFilterTab='${t.id}'; window._renderButtonHealthCheckModal()" class="px-2.5 py-1 rounded-lg text-[11px] font-black border transition-all ${activeFilter === t.id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">
+                                    ${t.label}
+                                </button>
+                            `).join('')}
+                        </div>
+
+                        <div class="space-y-1.5 max-h-[46vh] overflow-y-auto pr-0.5">
+                            ${filtered.length === 0 ? `
+                                <div class="text-center py-6 text-xs font-bold text-emerald-700 bg-emerald-50/60 rounded-xl border border-emerald-200">
+                                    🎉 此分類目前沒有項目！
+                                </div>
+                            ` : filtered.map(it => `
+                                <div class="p-2.5 rounded-xl border ${it.status === 'fail' ? 'bg-rose-50/70 border-rose-300' : 'bg-white border-slate-200'} space-y-1">
+                                    <div class="flex flex-wrap items-center justify-between gap-1">
+                                        <div class="flex items-center gap-1.5 min-w-0">
+                                            <span class="px-1.5 py-0.2 rounded border text-[10px] font-black shrink-0 ${badgeMap[it.status]}">${statusText[it.status]}</span>
+                                            <span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 text-[9.5px] font-bold shrink-0">${escH(it.source)}</span>
+                                            <span class="text-xs font-black text-slate-900 truncate">${escH(it.label)}</span>
+                                        </div>
+                                        <div class="flex items-center gap-1 shrink-0">
+                                            <span class="text-[10px] font-mono text-slate-400">${escH(it.region)}</span>
+                                            ${it.uid ? `<button type="button" onclick="window._healthCheckHighlightEl('${escH(it.uid)}', '${window.jsAttr ? window.jsAttr(it.label) : ''}')" class="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-[10px] font-black">🎯 定位</button>` : ''}
+                                        </div>
+                                    </div>
+                                    ${it.code ? `<div class="text-[10px] font-mono text-slate-500 bg-slate-100/80 px-2 py-0.5 rounded truncate" title="${escH(it.code)}">${escH(it.code)}</div>` : ''}
+                                    <div class="text-[11px] font-bold ${it.status === 'fail' ? 'text-rose-700' : (it.status === 'warn' ? 'text-amber-800' : 'text-slate-600')} break-words">${escH(it.message)}</div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>`;
+            }
+
+            modal.innerHTML = `
+                <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[760px] max-h-[90vh] flex flex-col overflow-hidden" onclick="event.stopPropagation()">
+                    <div class="px-3.5 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+                        <div class="min-w-0">
+                            <div class="text-sm font-black tracking-wide truncate">🔧 全頁按鍵自動健檢工具（靜態掃描 ＋ 沙盒深度測試）</div>
+                            <div class="text-[10.5px] text-slate-300 font-bold mt-0.5">
+                                ${rep ? `最後掃描：${escH(rep.timeStr)} · 涵蓋視圖 ${rep.viewsVisited} 個` : '不改動真實資料，安全偵測失效按鍵與執行期報錯'}
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            ${!running && rep ? `<button type="button" onclick="window._copyButtonHealthReport()" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-black">📋 複製報告</button>` : ''}
+                            ${!running ? `<button type="button" onclick="window.runFullButtonHealthCheck()" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-black">🔄 重新掃描</button>` : ''}
+                            ${!running ? `<button type="button" onclick="document.getElementById('buttonHealthCheckModal').classList.add('hidden')" class="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-black">關閉</button>` : ''}
+                        </div>
+                    </div>
+                    <div class="p-3 overflow-y-auto flex-1 bg-slate-50/40">${bodyHtml}</div>
+                </div>`;
+        };
+
+        window.runFullButtonHealthCheck = async () => {
+            if (window._btnHealthCheckRunning) return;
+            window._btnHealthCheckRunning = true;
+
+            const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+            const results = [];
+            const seenStaticCodes = new Set();
+            let sandboxHits = 0;
+            let viewsVisited = 1;
+            let uidCounter = 1;
+            let activeErrors = [];
+
+            const jsKeywords = new Set([
+                'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'catch', 'try', 'finally', 'function', 'return',
+                'typeof', 'instanceof', 'new', 'delete', 'void', 'throw', 'await', 'async', 'const', 'let', 'var',
+                'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'alert', 'confirm', 'prompt',
+                'Number', 'String', 'Boolean', 'Array', 'Object', 'Math', 'Date', 'JSON', 'RegExp', 'Error', 'Promise', 'Set', 'Map',
+                'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent', 'decodeURIComponent', 'eval', '$', 'event', 'this', 'document', 'window', 'console'
+            ]);
+
+            const dangerRe = /刪除|清空|重置|重設|移除|登出|退出登入|銷毀|清除|reload|location\.|delete|remove|clearall|reset|logout|signout/i;
+            const guardedRe = /儲存|保存|匯出|導出|下載|上傳|發佈|發布|提交|套用|智慧排班|自動排班|同步|export|download|save|submit|upload|print/i;
+            const selfRe = /openButtonHealthCheckModal|runFullButtonHealthCheck|_healthCheckHighlightEl|_copyButtonHealthReport|_renderButtonHealthCheckModal/;
+
+            const getRegionName = (el) => {
+                const m = el.closest('[id$="Modal"], [id*="Modal"], [id*="Tab"], [id*="View"], header, nav, footer');
+                return m?.id || m?.tagName?.toLowerCase() || 'main';
+            };
+
+            const getBtnLabel = (el) => {
+                const txt = (el.innerText || el.value || el.getAttribute('title') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                return txt ? txt.slice(0, 36) : (el.id ? `#${el.id}` : '(圖示按鈕)');
+            };
+
+            const isElVisible = (el) => {
+                if (!el || !el.isConnected) return false;
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            };
+
+            // 靜態分析單一 onclick 程式碼字串（語法檢查＋檢查呼叫之函式是否存在）
+            const staticAnalyzeOnclick = (rawCode, isTemplate = false) => {
+                const code = (rawCode || '').trim();
+                if (!code) return { ok: true, missing: [], syntaxErr: null };
+
+                const cleanForSyntax = isTemplate
+                    ? code.replace(/\$\{[^}]*\}/g, '""').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+                    : code;
+
+                let syntaxErr = null;
+                try {
+                    new Function('event', cleanForSyntax);
+                } catch (e) {
+                    syntaxErr = e.message;
+                }
+
+                const missing = [];
+                const winCallRe = /window\.([A-Za-z_$][\w$]*)\s*\(/g;
+                let m;
+                while ((m = winCallRe.exec(cleanForSyntax)) !== null) {
+                    const fn = m[1];
+                    if (typeof window[fn] !== 'function' && !missing.includes(`window.${fn}`)) {
+                        missing.push(`window.${fn}`);
+                    }
+                }
+
+                // 檢查直接呼叫的全域函式（排除物件方法 .foo() 與 JS 關鍵字）
+                const bareCallRe = /(^|[^\w.$])([A-Za-z_$][\w$]*)\s*\(/g;
+                while ((m = bareCallRe.exec(cleanForSyntax)) !== null) {
+                    const fn = m[2];
+                    if (jsKeywords.has(fn)) continue;
+                    // 若前面剛出現 window. 已檢查過
+                    if (typeof window[fn] !== 'function' && !missing.includes(fn)) {
+                        // 排除區域變數簡短呼叫（如 d => fn()）只報看起來像自訂函式的命名
+                        if (fn.length >= 4 && !/^(get|set|add|has|map|for|let|val|str|num|idx|res|err|btn|box|row|col|day|loc|chk|inp)$/i.test(fn)) {
+                            // 僅確認非內建方法且不在 window 上
+                            if (!(fn in window)) missing.push(fn);
+                        }
+                    }
+                }
+                return { ok: !syntaxErr && missing.length === 0, missing, syntaxErr };
+            };
+
+            const updateProgress = (percent, step) => {
+                window._renderButtonHealthCheckModal({
+                    percent,
+                    step,
+                    done: results.length,
+                    blocked: sandboxHits
+                });
+            };
+
+            // ========== 備份與沙盒封鎖 ==========
+            const origLocalSet = Storage.prototype.setItem;
+            const origLocalRemove = Storage.prototype.removeItem;
+            const origLocalClear = Storage.prototype.clear;
+            const origFetch = window.fetch;
+            const origXhrSend = XMLHttpRequest.prototype.send;
+            const origWinOpen = window.open;
+            const origWinPrint = window.print;
+            const origWinAlert = window.alert;
+            const origWinConfirm = window.confirm;
+            const origWinPrompt = window.prompt;
+            const origAnchorClick = HTMLAnchorElement.prototype.click;
+            const origShowConfirm = window.showConfirm;
+            const origShowToast = window.showToast;
+            const origConsoleError = console.error;
+
+// 攔截所有本系統存檔／日誌／雲端同步函式（沙盒期間空轉，絕不寫入 Firebase）
+            const guardedFnNames = [
+                'writeGalleryLog', 'syncConfig', 'crSaveData', 'saveMemberProfile', 'saveCsWeeklyRosterData',
+                'saveGridSchedule', 'syncPatrolStallToCloud', 'syncTempSlotFieldToCloud', 'syncAvatarToCloud',
+                'enqueuePatrolSync', 'enqueueGalleryUploads', 'resumePatrolUploadQueue', 'resumeBatchUploadQueue',
+                'flushPendingGalleryLogs', 'flushGalleryMetadataPatches', 'flushPendingTempSync', '_flushSyncQueue',
+                'pingDeviceLastOnline', 'persistMyIdentityEverywhere'
+            ];
+            const origGuardedFns = {};
+
+// 備份記憶體內排班暫存、時間模擬、分頁與介面狀態
+            const backupTempGrid = window._tempGridValues ? JSON.parse(JSON.stringify(window._tempGridValues)) : null;
+            const backupUnsaved = window._hasUnsavedGridEdits;
+            const backupRole = window.currentMapRole;
+            const backupActiveTab = localStorage.getItem('activeTab') || 'gallery';
+            const backupSaoMode = window.isSaoMode;
+            const wasFastForwarding = !!window.isFastForwarding;
+            const backupTimeOffset = Number(window.timeOffset) || 0;
+            const initialOpenModals = new Set(
+                Array.from(document.querySelectorAll('[id*="Modal"], .fixed'))
+                    .filter(el => el.id !== 'buttonHealthCheckModal' && !el.classList.contains('hidden'))
+                    .map(el => el)
+            );
+
+            const onWinError = (ev) => {
+                activeErrors.push(ev?.error?.message || ev?.message || '未知執行期錯誤');
+            };
+            const onUnhandledRej = (ev) => {
+                activeErrors.push(`Promise 未捕捉錯誤: ${ev?.reason?.message || ev?.reason || '未知'}`);
+            };
+
+            const restoreSandbox = () => {
+                // 在還原 showToast 前先靜默停止時間加速與重置時間偏移
+                if (!wasFastForwarding && (window.isFastForwarding || (Number(window.timeOffset) || 0) !== backupTimeOffset)) {
+                    try { window.restoreRealTime?.(); } catch (_) {}
+                }
+
+                try { Storage.prototype.setItem = origLocalSet; } catch (_) {}
+                try { Storage.prototype.removeItem = origLocalRemove; } catch (_) {}
+                try { Storage.prototype.clear = origLocalClear; } catch (_) {}
+                try { window.fetch = origFetch; } catch (_) {}
+                try { XMLHttpRequest.prototype.send = origXhrSend; } catch (_) {}
+                try { window.open = origWinOpen; } catch (_) {}
+                try { window.print = origWinPrint; } catch (_) {}
+                try { window.alert = origWinAlert; } catch (_) {}
+                try { window.confirm = origWinConfirm; } catch (_) {}
+                try { window.prompt = origWinPrompt; } catch (_) {}
+                try { HTMLAnchorElement.prototype.click = origAnchorClick; } catch (_) {}
+                try { window.showConfirm = origShowConfirm; } catch (_) {}
+                try { window.showToast = origShowToast; } catch (_) {}
+                try { console.error = origConsoleError; } catch (_) {}
+
+                guardedFnNames.forEach(fn => {
+                    if (fn in origGuardedFns) window[fn] = origGuardedFns[fn];
+                });
+
+                window.removeEventListener('error', onWinError);
+                window.removeEventListener('unhandledrejection', onUnhandledRej);
+
+                // 關閉掃描期間新開啟的所有彈窗與動態浮層
+                document.querySelectorAll('[id*="Modal"], #autoAssignTraceModal, #memberProfileModal, #customConfirmModal').forEach(el => {
+                    if (el.id === 'buttonHealthCheckModal') return;
+                    if (!initialOpenModals.has(el)) {
+                        el.classList.add('hidden');
+                        el.classList.remove('flex');
+                    }
+                });
+                ['saoColdRoomHudOverlay', 'dynamicTimeModal', 'resetOptionsModal', 'timelineEditModal', 'memoEditModal', 'galleryItemEditModal'].forEach(id => {
+                    document.getElementById(id)?.remove();
+                });
+
+                if (backupTempGrid !== null) window._tempGridValues = backupTempGrid;
+                window._hasUnsavedGridEdits = backupUnsaved;
+                if (backupRole !== undefined) window.currentMapRole = backupRole;
+                if (backupSaoMode !== undefined && window.isSaoMode !== backupSaoMode) {
+                    window.isSaoMode = backupSaoMode;
+                    window.updateSaoModeBtnUI?.();
+                }
+                try { window.switchTab?.(backupActiveTab); } catch (_) {}
+            };
+
+            try {
+                updateProgress(4, '啟動沙盒保護層...');
+                await sleep(40);
+
+                // 掛載沙盒攔截
+                Storage.prototype.setItem = function () { sandboxHits++; };
+                Storage.prototype.removeItem = function () { sandboxHits++; };
+                Storage.prototype.clear = function () { sandboxHits++; };
+                window.fetch = async () => {
+                    sandboxHits++;
+                    return new Response(JSON.stringify({ ok: true, sandbox: true, data: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                };
+                XMLHttpRequest.prototype.send = function () { sandboxHits++; };
+                window.open = () => { sandboxHits++; return null; };
+                window.print = () => { sandboxHits++; };
+                window.alert = () => { sandboxHits++; };
+                window.confirm = () => { sandboxHits++; return false; };
+                window.prompt = () => { sandboxHits++; return null; };
+                HTMLAnchorElement.prototype.click = function () {
+                    if (this.hasAttribute('download') || (this.href || '').startsWith('blob:') || (this.href || '').startsWith('data:')) {
+                        sandboxHits++;
+                        return;
+                    }
+                    sandboxHits++;
+                };
+                window.showToast = () => {};
+                console.error = (...args) => {
+                    const msg = args.map(a => (a instanceof Error ? a.message : String(a))).join(' ');
+                    if (msg && !msg.includes('ResizeObserver')) activeErrors.push(msg.slice(0, 180));
+                };
+
+                guardedFnNames.forEach(fn => {
+                    if (typeof window[fn] === 'function') {
+                        origGuardedFns[fn] = window[fn];
+                        window[fn] = () => { sandboxHits++; return Promise.resolve(); };
+                    }
+                });
+
+                window.addEventListener('error', onWinError);
+                window.addEventListener('unhandledrejection', onUnhandledRej);
+
+                // ========== 階段 0：核心確認窗自檢（專抓 showConfirm 內部報錯） ==========
+                updateProgress(10, '驗證核心確認視窗 (window.showConfirm)...');
+                if (typeof origShowConfirm === 'function') {
+                    activeErrors = [];
+                    let confirmOk = true;
+                    let confirmErrMsg = '';
+                    try {
+                        origShowConfirm('健檢探針測試', '此為自動化探針，將立即關閉', () => {}, () => {});
+                        await sleep(30);
+                        const cm = document.getElementById('customConfirmModal');
+                        if (cm) {
+                            cm.classList.add('hidden');
+                            cm.classList.remove('flex');
+                        }
+                        if (window._confirmQueue) window._confirmQueue.length = 0;
+                    } catch (e) {
+                        confirmOk = false;
+                        confirmErrMsg = e.message;
+                    }
+                    if (activeErrors.length > 0) {
+                        confirmOk = false;
+                        confirmErrMsg = activeErrors.join(' | ');
+                    }
+                    results.push({
+                        status: confirmOk ? 'pass' : 'fail',
+                        source: '核心元件',
+                        label: '全域確認彈窗 (window.showConfirm)',
+                        region: 'customConfirmModal',
+                        code: 'window.showConfirm(...)',
+                        message: confirmOk ? '確認視窗可正常彈出並關閉，無執行期報錯' : `確認視窗報錯：${confirmErrMsg}`
+                    });
+                }
+
+                // 包裝 showConfirm：讓按鈕觸發時驗證真實 showConfirm 不崩潰，但自動攔截「確定」不執行破壞動作
+                if (typeof origShowConfirm === 'function') {
+                    window.showConfirm = (title, msg, onOk, onCancel) => {
+                        sandboxHits++;
+                        origShowConfirm(title, msg, () => {}, () => {});
+                        const cm = document.getElementById('customConfirmModal');
+                        if (cm) {
+                            cm.classList.add('hidden');
+                            cm.classList.remove('flex');
+                        }
+                        if (window._confirmQueue) window._confirmQueue.length = 0;
+                    };
+                }
+
+                // ========== 階段 1：靜態原始碼全域掃描（涵蓋未渲染之動態彈窗 HTML） ==========
+                updateProgress(22, '第一層：靜態全域掃描所有腳本與動態按鈕模板...');
+                await sleep(30);
+                const scripts = Array.from(document.querySelectorAll('script:not([src])'));
+                const onclickRegex = /onclick\s*=\s*(?:"([^"]{2,350})"|'([^']{2,350})')/gi;
+                let staticTotal = 0;
+                let staticFail = 0;
+
+                scripts.forEach((sc, sIdx) => {
+                    const text = sc.textContent || '';
+                    if (text.includes('runFullButtonHealthCheck')) {
+                        // 仍掃描該主腳本，但略過健檢工具自身程式碼區段
+                    }
+                    let match;
+                    while ((match = onclickRegex.exec(text)) !== null) {
+                        const rawCode = (match[1] || match[2] || '').trim();
+                        if (!rawCode || selfRe.test(rawCode) || rawCode.includes('hcFilterTab')) continue;
+                        const normKey = rawCode.replace(/\$\{[^}]*\}/g, '${*}').replace(/'[^']*'/g, "'*'").replace(/\d+/g, '#');
+                        if (seenStaticCodes.has(normKey)) continue;
+                        seenStaticCodes.add(normKey);
+                        staticTotal++;
+
+                        const check = staticAnalyzeOnclick(rawCode, true);
+                        if (!check.ok) {
+                            staticFail++;
+                            const reasons = [];
+                            if (check.syntaxErr) reasons.push(`語法錯誤：${check.syntaxErr}`);
+                            if (check.missing.length) reasons.push(`找不到函式：${check.missing.join('、')}`);
+                            results.push({
+                                status: 'fail',
+                                source: '靜態原始碼',
+                                label: `模板按鈕 #${staticTotal}`,
+                                region: `script#${sIdx + 1}`,
+                                code: rawCode.slice(0, 140),
+                                message: reasons.join('；')
+                            });
+                        }
+                    }
+                });
+                results.push({
+                    status: staticFail === 0 ? 'pass' : 'warn',
+                    source: '靜態原始碼',
+                    label: `全檔動態模板 onclick 掃描總結`,
+                    region: 'all-scripts',
+                    code: `共抽查 ${staticTotal} 組獨立 onclick 模板`,
+                    message: staticFail === 0
+                        ? `全部 ${staticTotal} 組靜態／動態按鈕語法與綁定函式皆正常`
+                        : `發現 ${staticFail} 組語法或缺失函式（請切換至「❌ 失敗」查看明細）`
+                });
+
+                // ========== 階段 2：沙盒點擊測試函式（含重複按鈕節流） ==========
+                const testedSignatures = new Set();
+                const fnClickCounts = new Map();
+                const MAX_CLICKS_PER_FN = 2;
+                const MAX_TOTAL_CLICKS = 160;
+                let totalClicksDone = 0;
+
+                const testButtonElement = async (el, viewLabel) => {
+                    if (!el || !el.isConnected || el.closest('#buttonHealthCheckModal')) return false;
+                    const rawOnclick = (el.getAttribute('onclick') || '').trim();
+                    if (selfRe.test(rawOnclick)) return false;
+
+                    const label = getBtnLabel(el);
+                    const region = `${viewLabel} / ${getRegionName(el)}`;
+                    const fnMatch = rawOnclick.match(/([A-Za-z_$][\w$]*)\s*\(/);
+                    const fnKey = fnMatch ? `${getRegionName(el)}::${fnMatch[1]}` : `${getRegionName(el)}::${label}`;
+                    const sig = `${getRegionName(el)}|${label}|${rawOnclick.replace(/'[^']*'/g, "'*'").replace(/\d+/g, '#')}`;
+
+                    if (testedSignatures.has(sig)) return false;
+                    testedSignatures.add(sig);
+
+                    const uid = `hc_${uidCounter++}`;
+                    el.setAttribute('data-hc-uid', uid);
+
+                    // 1. 靜態檢查此 DOM 按鈕
+                    if (rawOnclick) {
+                        const st = staticAnalyzeOnclick(rawOnclick, false);
+                        if (!st.ok) {
+                            const reasons = [];
+                            if (st.syntaxErr) reasons.push(`語法錯誤：${st.syntaxErr}`);
+                            if (st.missing.length) reasons.push(`找不到函式：${st.missing.join('、')}`);
+                            results.push({ status: 'fail', source: 'DOM靜態', uid, label, region, code: rawOnclick.slice(0, 140), message: reasons.join('；') });
+                            return false;
+                        }
+                    }
+
+                    if (el.disabled) {
+                        results.push({ status: 'skip', source: '沙盒點擊', uid, label, region, code: rawOnclick.slice(0, 120), message: '按鈕目前為禁用 (disabled) 狀態，略過點擊' });
+                        return false;
+                    }
+
+                    // 2. 風險分級
+                    const combinedInfo = `${label} ${rawOnclick}`;
+                    if (el.tagName === 'INPUT' && el.type === 'file') {
+                        results.push({ status: 'skip', source: '沙盒點擊', uid, label, region, code: 'file input', message: '系統選檔入口（受瀏覽器安全限制），靜態結構正常' });
+                        return false;
+                    }
+                    if (el.tagName === 'A' && el.getAttribute('href') && !el.getAttribute('href').startsWith('#') && !el.getAttribute('href').startsWith('javascript:')) {
+                        results.push({ status: 'skip', source: '沙盒點擊', uid, label, region, code: el.getAttribute('href'), message: '外部連結跳轉，靜態檢查正常（避免離開頁面）' });
+                        return false;
+                    }
+                    if (dangerRe.test(combinedInfo)) {
+                        results.push({ status: 'skip', source: '沙盒點擊', uid, label, region, code: rawOnclick.slice(0, 120), message: '高危／刪除／重整類按鈕：靜態驗證通過，為保護資料不執行真實點擊' });
+                        return false;
+                    }
+
+                    if (!isElVisible(el)) {
+                        results.push({ status: 'pass', source: 'DOM靜態', uid, label, region, code: rawOnclick.slice(0, 120), message: '目前隱藏中；靜態語法與綁定函式檢查正常' });
+                        return false;
+                    }
+
+                    // 同一容器內同名函式節流，避免清單內 100 筆同性質按鈕重複點
+                    const curCnt = fnClickCounts.get(fnKey) || 0;
+                    if (curCnt >= MAX_CLICKS_PER_FN || totalClicksDone >= MAX_TOTAL_CLICKS) {
+                        return false;
+                    }
+                    fnClickCounts.set(fnKey, curCnt + 1);
+                    totalClicksDone++;
+
+                    // 3. 執行沙盒點擊並捕捉同步／非同步報錯
+                    activeErrors = [];
+                    const isGuarded = guardedRe.test(combinedInfo);
+                    const beforeModals = new Set(Array.from(document.querySelectorAll('[id*="Modal"]')).filter(m => !m.classList.contains('hidden')));
+
+try {
+                        el.click();
+                        await sleep(65);
+                    } catch (err) {
+                        activeErrors.push(err?.message || String(err));
+                    }
+                    // 若該顆按鈕觸發了時間加速，驗證無報錯後立即歸零煞車
+                    if (!wasFastForwarding && (window.isFastForwarding || (Number(window.timeOffset) || 0) !== backupTimeOffset)) {
+                        try { window.restoreRealTime?.(); } catch (_) {}
+                    }
+
+                    // 偵測是否開啟了新彈窗
+                    const openedModals = Array.from(document.querySelectorAll('[id*="Modal"], #autoAssignTraceModal, #memberProfileModal'))
+                        .filter(m => m.id !== 'buttonHealthCheckModal' && !m.classList.contains('hidden') && !beforeModals.has(m));
+
+                    if (activeErrors.length > 0) {
+                        results.push({
+                            status: 'fail',
+                            source: '沙盒點擊',
+                            uid,
+                            label,
+                            region,
+                            code: rawOnclick.slice(0, 140),
+                            message: `點擊後觸發報錯：${activeErrors.join(' | ')}`
+                        });
+                    } else {
+                        const extraNote = openedModals.length > 0
+                            ? `（成功開啟彈窗：${openedModals.map(m => m.id).join('、')}）`
+                            : (isGuarded ? '（沙盒保護下觸發成功，已攔截真實寫入／下載）' : '（點擊觸發無報錯）');
+                        results.push({
+                            status: 'pass',
+                            source: '沙盒點擊',
+                            uid,
+                            label,
+                            region,
+                            code: rawOnclick.slice(0, 120),
+                            message: `正常運作${extraNote}`
+                        });
+                    }
+
+                    // 關閉此次點擊新開的小彈窗，避免遮擋下一顆按鈕
+                    openedModals.forEach(m => {
+                        m.classList.add('hidden');
+                        m.classList.remove('flex');
+                    });
+                    return true;
+                };
+
+                // ========== 階段 3：深度巡檢各主要分頁與彈窗 ==========
+                const hcModal = document.getElementById('buttonHealthCheckModal');
+                const collectDomButtons = (root = document) =>
+                    Array.from(root.querySelectorAll('button, [onclick], a[href], [role="button"]'))
+                        .filter(el => !el.closest('#buttonHealthCheckModal'));
+
+                // 先暫時把健檢視窗設為背景透明不擋判定，同時保持進度列可視
+                updateProgress(35, '第二層：掃描當前主畫面所有按鍵...');
+                const initialButtons = collectDomButtons(document);
+
+                // 分離「分頁／開啟彈窗入口」與一般按鈕
+                const navOrModalTriggers = initialButtons.filter(el => {
+                    const oc = el.getAttribute('onclick') || '';
+                    return isElVisible(el) && !dangerRe.test(`${getBtnLabel(el)} ${oc}`) &&
+                        /open.*Modal|switchTab|showTab|selectTab|renderScheduleManager|openGalleryLogs|openMemberRoster/i.test(oc);
+                });
+
+                // 3A. 測當前主畫面按鈕
+                for (let i = 0; i < initialButtons.length; i++) {
+                    const btn = initialButtons[i];
+                    if (navOrModalTriggers.includes(btn)) continue;
+                    await testButtonElement(btn, '主畫面');
+                    if (i % 8 === 0) {
+                        updateProgress(35 + Math.round((i / Math.max(1, initialButtons.length)) * 25), `測試主畫面按鈕 (${i + 1}/${initialButtons.length})...`);
+                    }
+                }
+
+                // 3B. 依序點開各大分頁與彈窗，深入測試裡面動態生成的子按鈕
+                const visitedModalIds = new Set();
+                for (let tIdx = 0; tIdx < navOrModalTriggers.length; tIdx++) {
+                    const trigger = navOrModalTriggers[tIdx];
+                    const tLabel = getBtnLabel(trigger);
+                    const tCode = (trigger.getAttribute('onclick') || '').trim();
+                    if (!isElVisible(trigger) || selfRe.test(tCode)) continue;
+
+                    updateProgress(
+                        62 + Math.round((tIdx / Math.max(1, navOrModalTriggers.length)) * 34),
+                        `深度巡檢子畫面 [${tLabel}] (${tIdx + 1}/${navOrModalTriggers.length})...`
+                    );
+
+                    const beforeOpen = new Set(Array.from(document.querySelectorAll('[id*="Modal"]')).filter(m => !m.classList.contains('hidden')));
+                    activeErrors = [];
+                    const tUid = `hc_${uidCounter++}`;
+                    trigger.setAttribute('data-hc-uid', tUid);
+
+                    try {
+                        trigger.click();
+                        await sleep(110);
+                    } catch (err) {
+                        activeErrors.push(err?.message || String(err));
+                    }
+
+                    if (activeErrors.length > 0) {
+                        results.push({
+                            status: 'fail',
+                            source: '深度巡檢',
+                            uid: tUid,
+                            label: tLabel,
+                            region: `入口 / ${getRegionName(trigger)}`,
+                            code: tCode.slice(0, 140),
+                            message: `開啟此分頁／彈窗時報錯：${activeErrors.join(' | ')}`
+                        });
+                        continue;
+                    }
+
+                    viewsVisited++;
+                    results.push({
+                        status: 'pass',
+                        source: '深度巡檢',
+                        uid: tUid,
+                        label: tLabel,
+                        region: `入口 / ${getRegionName(trigger)}`,
+                        code: tCode.slice(0, 120),
+                        message: '成功開啟並完成子按鈕深度巡檢'
+                    });
+
+                    // 找出剛剛開啟的新彈窗，優先掃描該彈窗內的所有動態按鈕
+                    const newlyOpened = Array.from(document.querySelectorAll('[id*="Modal"], #autoAssignTraceModal, #memberProfileModal'))
+                        .filter(m => m.id !== 'buttonHealthCheckModal' && !m.classList.contains('hidden') && !beforeOpen.has(m));
+
+                    const scanRoot = newlyOpened[0] || document;
+                    if (newlyOpened[0]) {
+                        if (visitedModalIds.has(newlyOpened[0].id)) {
+                            newlyOpened.forEach(m => { m.classList.add('hidden'); m.classList.remove('flex'); });
+                            continue;
+                        }
+                        visitedModalIds.add(newlyOpened[0].id);
+                    }
+
+                    const subButtons = collectDomButtons(scanRoot).slice(0, 35);
+                    for (const subBtn of subButtons) {
+                        if (subBtn === trigger) continue;
+                        await testButtonElement(subBtn, tLabel);
+                    }
+
+                    // 測完關閉剛剛開啟的彈窗
+                    newlyOpened.forEach(m => {
+                        m.classList.add('hidden');
+                        m.classList.remove('flex');
+                    });
+                    await sleep(40);
+                }
+
+                updateProgress(98, '還原沙盒與整理健檢報告...');
+                await sleep(50);
+
+                const stats = {
+                    pass: results.filter(r => r.status === 'pass').length,
+                    fail: results.filter(r => r.status === 'fail').length,
+                    warn: results.filter(r => r.status === 'warn').length,
+                    skip: results.filter(r => r.status === 'skip').length
+                };
+
+                const now = new Date();
+                const timeStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+
+                window._lastBtnHealthReport = { timeStr, viewsVisited, sandboxHits, stats, items: results };
+                window._hcFilterTab = stats.fail > 0 ? 'fail' : (stats.warn > 0 ? 'warn' : 'all');
+                if (hcModal) hcModal.classList.remove('hidden');
+            } finally {
+                restoreSandbox();
+                window._btnHealthCheckRunning = false;
+                window._renderButtonHealthCheckModal();
+                const rep = window._lastBtnHealthReport;
+                if (rep && typeof window.showToast === 'function') {
+                    if (rep.stats.fail > 0) {
+                        window.showToast(`⚠️ 健檢完成：發現 ${rep.stats.fail} 項按鍵異常，請查看報告！`, true);
+                    } else {
+                        window.showToast(`✅ 全頁健檢完成：${rep.stats.pass} 項正常、0 項報錯！`);
+                    }
+                }
+            }
         };
 
         // 🌟 處理人員頭像上傳
@@ -25712,9 +26518,11 @@ window.recalcInquiryTotal = function() {
 <button id="saoModeToggleBtn" onclick="window.toggleSaoMode(); window.toggleSettingsMenu();" class="w-full flex items-center px-3 py-2 text-xs font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700 rounded-xl transition-colors text-left"><i data-lucide="swords" class="w-3.5 h-3.5 mr-2 text-amber-500"></i> 切換為 SAO 模式</button>
                         <button onclick="window.openTabVisibilityModal()" class="w-full flex items-center px-3 py-2 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-600 rounded-xl transition-colors text-left"><i data-lucide="layout-grid" class="w-3.5 h-3.5 mr-2 text-slate-400"></i> 調整分頁顯示</button>
                         <div class="border-t border-slate-100 my-1"></div>
-                        <input type="file" id="importInput" accept=".json" class="hidden" onchange="window.importData(event)">
+<input type="file" id="importInput" accept=".json" class="hidden" onchange="window.importData(event)">
                         <button onclick="document.getElementById('importInput').click()" class="w-full flex items-center px-3 py-2 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-600 rounded-xl transition-colors text-left"><i data-lucide="upload" class="w-3.5 h-3.5 mr-2 text-slate-400"></i> 導入資料 (JSON)</button>
                         <button onclick="window.exportData()" class="w-full flex items-center px-3 py-2 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-600 rounded-xl transition-colors text-left"><i data-lucide="download" class="w-3.5 h-3.5 mr-2 text-slate-400"></i> 導出資料備份</button>
+                        <div class="border-t border-slate-100 my-1"></div>
+                        <button onclick="window.toggleSettingsMenu(); window.openButtonHealthCheckModal(true);" class="w-full flex items-center px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-50 rounded-xl transition-colors text-left"><i data-lucide="wrench" class="w-3.5 h-3.5 mr-2 text-indigo-500"></i> 全頁按鍵健檢</button>
                     </div>
                 </div>
             </div>
