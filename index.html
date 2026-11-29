@@ -6016,26 +6016,36 @@ modal.classList.remove('hidden');
                 let staticTotal = 0;
                 let staticFail = 0;
 
-                scripts.forEach((sc, sIdx) => {
-                    const text = sc.textContent || '';
-                    if (text.includes('runFullButtonHealthCheck')) {
-                        // 仍掃描該主腳本，但略過健檢工具自身程式碼區段
-                    }
+scripts.forEach((sc, sIdx) => {
+                    const rawText = sc.textContent || '';
+                    // 排除獨立 iframe 的 HTML 字串（開會記錄），避免誤用主視窗檢查子視窗函式
+                    const iframeIdx = rawText.indexOf('window.MEETING_REPORT_HTML_SRC');
+                    const text = iframeIdx !== -1 ? rawText.slice(0, iframeIdx) : rawText;
+
                     let match;
                     while ((match = onclickRegex.exec(text)) !== null) {
                         const rawCode = (match[1] || match[2] || '').trim();
                         if (!rawCode || selfRe.test(rawCode) || rawCode.includes('hcFilterTab')) continue;
+                        // 略過外層為條件樣板字串的動態 onclick（已由 DOM 實機掃描驗證）
+                        if (rawCode.startsWith('${') || /\$\{[^}]*\$\{/.test(rawCode)) continue;
+
                         const normKey = rawCode.replace(/\$\{[^}]*\}/g, '${*}').replace(/'[^']*'/g, "'*'").replace(/\d+/g, '#');
                         if (seenStaticCodes.has(normKey)) continue;
                         seenStaticCodes.add(normKey);
                         staticTotal++;
 
                         const check = staticAnalyzeOnclick(rawCode, true);
-                        if (!check.ok) {
+                        // 過濾在彈窗開啟時才動態定義於程式碼內的延遲函式（如 window._refresh* =）
+                        const realMissing = (check.missing || []).filter(fnName => {
+                            const escaped = fnName.replace(/\./g, '\\.');
+                            return !new RegExp(`\\b${escaped}\\s*=`).test(text);
+                        });
+
+                        if (check.syntaxErr || realMissing.length > 0) {
                             staticFail++;
                             const reasons = [];
                             if (check.syntaxErr) reasons.push(`語法錯誤：${check.syntaxErr}`);
-                            if (check.missing.length) reasons.push(`找不到函式：${check.missing.join('、')}`);
+                            if (realMissing.length) reasons.push(`找不到函式：${realMissing.join('、')}`);
                             results.push({
                                 status: 'fail',
                                 source: '靜態原始碼',
@@ -6207,7 +6217,49 @@ try {
                     }
                 }
 
-                // 3B. 依序點開各大分頁與彈窗，深入測試裡面動態生成的子按鈕
+// 3A-2. 主動切換巡檢「所有分頁」（包含收在「更多 ▾」裡的分頁，如衛生、動態、備忘、收工）
+                const allTabsToVisit = (typeof tabOrderList !== 'undefined' && Array.isArray(tabOrderList))
+                    ? tabOrderList.filter(k => typeof tabVisibilityState === 'undefined' || tabVisibilityState[k] !== false)
+                    : ['dashboard', 'patrol', 'hygiene', 'gallery', 'timeline', 'memo', 'map', 'coldRoom', 'closing'];
+                const tabPageIdMap = {
+                    dashboard: 'dashboardPage', patrol: 'patrolPage', hygiene: 'hygienePage',
+                    gallery: 'galleryPage', timeline: 'timelinePage', memo: 'memoPage',
+                    map: 'mapPage', coldRoom: 'coldRoomPage', closing: 'closingPage'
+                };
+
+                for (let tabIdx = 0; tabIdx < allTabsToVisit.length; tabIdx++) {
+                    const tKey = allTabsToVisit[tabIdx];
+                    const tName = (typeof tabMetadataMap !== 'undefined' && tabMetadataMap[tKey]?.name) || tKey;
+                    updateProgress(50 + Math.round((tabIdx / Math.max(1, allTabsToVisit.length)) * 20), `巡檢分頁 [${tName}] (${tabIdx + 1}/${allTabsToVisit.length})...`);
+
+                    activeErrors = [];
+                    try {
+                        window.switchTab?.(tKey);
+                        await sleep(90);
+                    } catch (err) {
+                        activeErrors.push(err?.message || String(err));
+                    }
+
+                    if (activeErrors.length > 0) {
+                        results.push({
+                            status: 'fail', source: '分頁巡檢', label: `切換至分頁「${tName}」`,
+                            region: `tab/${tKey}`, code: `window.switchTab('${tKey}')`,
+                            message: `切換分頁報錯：${activeErrors.join(' | ')}`
+                        });
+                        continue;
+                    }
+
+                    viewsVisited++;
+                    const pageRoot = document.getElementById(tabPageIdMap[tKey]);
+                    if (pageRoot) {
+                        const pageBtns = collectDomButtons(pageRoot).slice(0, 35);
+                        for (const pBtn of pageBtns) {
+                            await testButtonElement(pBtn, `分頁:${tName}`);
+                        }
+                    }
+                }
+
+                // 3B. 依序點開各大彈窗，深入測試裡面動態生成的子按鈕
                 const visitedModalIds = new Set();
                 for (let tIdx = 0; tIdx < navOrModalTriggers.length; tIdx++) {
                     const trigger = navOrModalTriggers[tIdx];
@@ -23094,7 +23146,7 @@ window.updateCurrentTimeIndicator = (force = false) => {
             };
         };
 
-        window.changeHygieneDate = (deltaDays) => {
+window.changeHygieneDate = (deltaDays) => {
             if (deltaDays === 0) {
                 currentHygieneDate = getTodayDateStr();
             } else {
@@ -23102,11 +23154,7 @@ window.updateCurrentTimeIndicator = (force = false) => {
                 const d = new Date(parts[0], parts[1] - 1, parts[2] + deltaDays, 12, 0, 0);
                 currentHygieneDate = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
             }
-if (typeof window.updateSingleHygieneRowUI === 'function') {
-                window.updateSingleHygieneRowUI(stallId);
-            } else {
-                window.renderHygienePage();
-            }
+            window.renderHygienePage();
         };
 
 window.getHygieneDayStaff = (dateKey) => {
