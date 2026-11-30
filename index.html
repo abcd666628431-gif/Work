@@ -9479,26 +9479,58 @@ window.exportSingleDayPatrolExcel = async (targetDate) => {
                 ]);
             });
 
-            const tempHeader = ['時段', ...RAW_TEMPERATURE_POINTS.map(pt => pt.name), '記錄者姓名'];
+const tempSlotLabels = ['9:00', '12:00', '15:00', '18:00'];
+            const tempHeader = [
+                '日期', '時間',
+                ...RAW_TEMPERATURE_POINTS.map((pt, idx) => idx === 0 ? '一樓稽查室對面' : pt.name),
+                '姓名'
+            ];
+            const dayNum = parseInt(dateStr.split('-')[2], 10) || 1;
             const tempRows = [
-                ['巡查日期', dateStr],
+                ['紅街市溫度統計表 (月度詳細數據)'],
                 tempHeader
             ];
-            PATROL_TIME_SLOTS.forEach(slot => {
+            const pointSums = RAW_TEMPERATURE_POINTS.map(() => ({ sum: 0, cnt: 0 }));
+
+            PATROL_TIME_SLOTS.forEach((slot, sIdx) => {
                 const slotData = dayTemps[slot] || {};
+                const vals = RAW_TEMPERATURE_POINTS.map((pt, pIdx) => {
+                    const raw = slotData[pt.id];
+                    const num = parseFloat(raw);
+                    if (raw !== undefined && raw !== null && String(raw).trim() !== '' && !isNaN(num)) {
+                        pointSums[pIdx].sum += num;
+                        pointSums[pIdx].cnt += 1;
+                        return num;
+                    }
+                    return '';
+                });
                 tempRows.push([
-                    slot,
-                    ...RAW_TEMPERATURE_POINTS.map(pt => slotData[pt.id] || ''),
+                    sIdx === 0 ? `${dayNum}日` : '',
+                    tempSlotLabels[sIdx] || slot,
+                    ...vals,
                     slotData.recorder || ''
                 ]);
             });
+tempRows.push([
+                '',
+                '日平均',
+                ...RAW_TEMPERATURE_POINTS.map((_, pIdx) => {
+                    const col = XLSX.utils.encode_col(pIdx + 2);
+                    return { t: 'n', f: `IFERROR(AVERAGE(${col}3:${col}6),"")` };
+                }),
+                ''
+            ]);
 
             if (typeof XLSX !== 'undefined') {
                 const wb = XLSX.utils.book_new();
                 const wsPatrol = XLSX.utils.aoa_to_sheet(patrolRows);
                 const wsTemp = XLSX.utils.aoa_to_sheet(tempRows);
                 wsPatrol['!cols'] = [{ wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 6 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 10 }];
-                wsTemp['!cols'] = [{ wch: 12 }, ...RAW_TEMPERATURE_POINTS.map(pt => ({ wch: Math.max(10, pt.name.length * 2 + 2) })), { wch: 14 }];
+                wsTemp['!cols'] = [{ wch: 8 }, { wch: 9 }, ...RAW_TEMPERATURE_POINTS.map(pt => ({ wch: Math.max(9, pt.name.length * 2 + 1) })), { wch: 10 }];
+                wsTemp['!merges'] = [
+                    { s: { r: 0, c: 0 }, e: { r: 0, c: RAW_TEMPERATURE_POINTS.length + 2 } },
+                    { s: { r: 2, c: 0 }, e: { r: 6, c: 0 } }
+                ];
                 wsTemp['!pageSetup'] = { orientation: 'landscape' };
                 XLSX.utils.book_append_sheet(wb, wsPatrol, '剔檔表');
                 XLSX.utils.book_append_sheet(wb, wsTemp, '溫度');
@@ -9658,27 +9690,61 @@ if (currentUser && db && navigator.onLine) {
                 });
             }
 
-            // 🌡️ 分頁 3：整月溫度統計表
-            const tempHeader = ['日期', '星期', '時段', ...RAW_TEMPERATURE_POINTS.map(pt => pt.name), '記錄者姓名'];
+// 🌡️ 分頁 3：整月溫度統計表（每日 4 時段 + 日平均，日期欄縱向合併）
+            const tempSlotLabels = ['9:00', '12:00', '15:00', '18:00'];
+            const tempHeader = [
+                '日期', '時間',
+                ...RAW_TEMPERATURE_POINTS.map((pt, idx) => idx === 0 ? '一樓稽查室對面' : pt.name),
+                '姓名'
+            ];
             const tempRows = [
-                [`${yearNum}年${monthNum}月 紅街市溫度整月統計表`],
+                ['紅街市溫度統計表 (月度詳細數據)'],
                 tempHeader
+            ];
+            const tempMerges = [
+                { s: { r: 0, c: 0 }, e: { r: 0, c: RAW_TEMPERATURE_POINTS.length + 2 } }
             ];
 
             for (let d = 1; d <= daysInMonth; d++) {
                 const dKey = `${monthPrefix}-${pad(d)}`;
-                const wName = weekNames[new Date(yearNum, monthNum - 1, d).getDay()];
                 const dayTemps = patrolTempRecords[dKey] || {};
-                PATROL_TIME_SLOTS.forEach(slot => {
+                const startRowIdx = tempRows.length;
+                const pointSums = RAW_TEMPERATURE_POINTS.map(() => ({ sum: 0, cnt: 0 }));
+
+                PATROL_TIME_SLOTS.forEach((slot, sIdx) => {
                     const slotData = dayTemps[slot] || {};
+                    const vals = RAW_TEMPERATURE_POINTS.map((pt, pIdx) => {
+                        const raw = slotData[pt.id];
+                        const num = parseFloat(raw);
+                        if (raw !== undefined && raw !== null && String(raw).trim() !== '' && !isNaN(num)) {
+                            pointSums[pIdx].sum += num;
+                            pointSums[pIdx].cnt += 1;
+                            return num;
+                        }
+                        return '';
+                    });
                     tempRows.push([
-                        dKey,
-                        wName,
-                        slot,
-                        ...RAW_TEMPERATURE_POINTS.map(pt => slotData[pt.id] || ''),
+                        sIdx === 0 ? `${d}日` : '',
+                        tempSlotLabels[sIdx] || slot,
+                        ...vals,
                         slotData.recorder || ''
                     ]);
                 });
+
+const excelStartRow = startRowIdx + 1;
+                const excelEndRow = startRowIdx + PATROL_TIME_SLOTS.length;
+                tempRows.push([
+                    '',
+                    '日平均',
+                    ...RAW_TEMPERATURE_POINTS.map((_, pIdx) => {
+                        const col = XLSX.utils.encode_col(pIdx + 2);
+                        return { t: 'n', f: `IFERROR(AVERAGE(${col}${excelStartRow}:${col}${excelEndRow}),"")` };
+                    }),
+                    ''
+                ]);
+
+                // 將該日 5 列（4 時段 + 日平均）的「日期」欄合併
+                tempMerges.push({ s: { r: startRowIdx, c: 0 }, e: { r: startRowIdx + PATROL_TIME_SLOTS.length, c: 0 } });
             }
 
             const wb = XLSX.utils.book_new();
@@ -9686,7 +9752,7 @@ if (currentUser && db && navigator.onLine) {
             const wsList = XLSX.utils.aoa_to_sheet(listRows);
             const wsTemp = XLSX.utils.aoa_to_sheet(tempRows);
 
-wsMatrix['!cols'] = [
+            wsMatrix['!cols'] = [
                 { wch: 8 }, { wch: 9 }, { wch: 10 }, { wch: 10 }, { wch: 5 },
                 { wch: 11 }, { wch: 11 }, { wch: 11 },
                 ...Array(daysInMonth * 4).fill({ wch: 5 })
@@ -9697,7 +9763,8 @@ wsMatrix['!cols'] = [
                 ...Array.from({ length: daysInMonth }, (_, d) => ({ s: { r: 1, c: 8 + d * 4 }, e: { r: 1, c: 11 + d * 4 } }))
             ];
             wsList['!cols'] = [{ wch: 12 }, { wch: 6 }, { wch: 8 }, { wch: 9 }, { wch: 10 }, { wch: 10 }, { wch: 6 }, { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 9 }];
-            wsTemp['!cols'] = [{ wch: 12 }, { wch: 6 }, { wch: 10 }, ...RAW_TEMPERATURE_POINTS.map(pt => ({ wch: Math.max(10, pt.name.length * 2 + 2) })), { wch: 12 }];
+            wsTemp['!cols'] = [{ wch: 8 }, { wch: 9 }, ...RAW_TEMPERATURE_POINTS.map(pt => ({ wch: Math.max(9, pt.name.length * 2 + 1) })), { wch: 10 }];
+            wsTemp['!merges'] = tempMerges;
             wsTemp['!pageSetup'] = { orientation: 'landscape' };
 
             XLSX.utils.book_append_sheet(wb, wsMatrix, `${monthNum}月剔檔總表(橫表)`);
@@ -11893,20 +11960,24 @@ window._cachedExportDirHandle = null;
         };
 
         // 第 1 步：點擊「核對」後的二次確認提醒
-        window.confirmCheckGalleryStalls = () => {
+window.confirmCheckGalleryStalls = () => {
             const targets = (galleryItems || []).filter(item => {
                 if (item.isDeleted) return false;
                 const normCat = item.category === '收工' ? '提早收工' : item.category;
-                return normCat === '提早收工' || normCat === '清潔';
+                if (normCat !== '提早收工' && normCat !== '清潔') return false;
+                // 排除「清潔」分類中的雞相 (J-XXX)
+                const rawTitle = String(item.title || '').trim();
+                if (normCat === '清潔' && /^#?J[-_\s]*\d/i.test(rawTitle)) return false;
+                return true;
             });
 
             if (!targets.length) {
-                return window.showToast('目前圖庫中沒有「提早收工」或「清潔」相片可核對', true);
+                return window.showToast('目前圖庫中沒有可核對的「提早收工」或「清潔」相片', true);
             }
 
-            window.showConfirm(
+window.showConfirm(
                 '🔍 確認 AI 核對檔號 (gpt-4o)',
-                `篩選出共 ${targets.length} 張「提早收工 / 清潔」相片。\n\n• 按「確定」：立即一次送出核對\n• 按「取消」：可查看或修改 API Key`,
+                `本次核對「提早收工 / 清潔」相片，共 ${targets.length} 張`,
                 () => {
                     window.executeBatchStallCheck(targets);
                 },
@@ -15966,9 +16037,10 @@ box.insertAdjacentHTML('beforeend', `
                                         </div>
                                     </div>
                                 `);
-                            });
+});
                         }
                     }
+                    window.safeCreateIcons({ root: box });
                 }
             });
 
@@ -16207,11 +16279,11 @@ const step = (locId === 'pt_4') ? 80 : 65;
                                 </div>`;
                         }
 
-                        if (marker.parentNode !== container) container.appendChild(marker);
+if (marker.parentNode !== container) container.appendChild(marker);
                         const off = incoming.length > 1 ? (idx - (incoming.length - 1) / 2) * 55 : 0;
                         marker.style.left = `calc(${loc.x}% + ${off}px)`;
-                        marker.style.top = `calc(${loc.y}% - 45px)`;
-                        marker.className = `member-dynamic-marker absolute flex flex-col items-center justify-center transform -translate-x-1/2 pointer-events-none z-20 drop-shadow-xl animate-flag-in`;
+                        marker.style.top = locId === 'pt_1' ? `calc(${loc.y}% + 22px)` : (isCleanMap ? `calc(${loc.y}% + 8px)` : `calc(${loc.y}% - 6px)`);
+marker.className = `member-dynamic-marker absolute flex flex-col items-center justify-end transform -translate-x-1/2 -translate-y-full pointer-events-none z-20 drop-shadow-xl`;
                         marker.dataset.active = "true";
                     });
                 }
