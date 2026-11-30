@@ -9882,7 +9882,16 @@ const excelStartRow = startRowIdx + 1;
             window.open(popUrl.toString(), 'WorkRecordPopup', `width=${w},height=${h},left=${l},top=${t},menubar=no,status=no,toolbar=no,location=no,scrollbars=no,resizable=yes`);
         };
 
-let crRecords = [], crItemTypes = ['海鮮', '肉類', '蔬果', '包裝冰', '其他'], crCurrentSelectedType = '', crCurrentTab = 'active';
+const DEFAULT_CR_STALLS = [
+            { id: 'R-067', name: '陳添友' },
+            { id: 'R-013', name: '譚沛文' },
+            { id: 'R-014', name: '何桂英' },
+            { id: 'R-073', name: '關超文' },
+            { id: 'R-006', name: '周啟朗' }
+        ];
+        let crStallList = getLocal('coldRoomStalls', DEFAULT_CR_STALLS);
+        if (!Array.isArray(crStallList) || !crStallList.length) crStallList = [...DEFAULT_CR_STALLS];
+        let crRecords = [], crItemTypes = ['海鮮', '肉類', '蔬果', '包裝冰', '其他'], crCurrentSelectedType = '', crCurrentTab = 'active';
         // 🌟 24 小時常數（純粹用於卡片計算超時標籤，不觸發聲音或橫幅警報）
         const CR_TIME_LIMIT_MS = 24 * 60 * 60 * 1000;
         // 🌟 判斷雪房存貨是否無限時：有「冰」且無「魚」才免計時；有「魚」字（如魚+冰）強制計時
@@ -15648,7 +15657,7 @@ if (hasUpdated) {
             }, err => console.warn('溫度即時監聽異常:', err));
 
 // 雪房存貨監聽（智慧聯集合併類型，防止新增的貨物類型被其他設備舊快取洗掉而消失）
-            bindSync('coldRoom', 'coldRoomRecords', d => {
+bindSync('coldRoom', 'coldRoomRecords', d => {
                 if (d.records) { crRecords = d.records; safeSetLocal('coldRoomRecords', crRecords); }
                 if (Array.isArray(d.types) && d.types.length > 0) {
                     const delList = getLocal('coldRoomDeletedTypes', []);
@@ -15658,6 +15667,15 @@ if (hasUpdated) {
                         safeSetLocal('coldRoomTypes', crItemTypes);
                     }
                     if ($('crAddModal')?.classList.contains('flex')) window.crRenderTypesInModal();
+                }
+                if (Array.isArray(d.stalls) && d.stalls.length > 0) {
+                    const map = new Map();
+                    [...DEFAULT_CR_STALLS, ...crStallList, ...d.stalls].forEach(s => {
+                        if (s && s.id) map.set(String(s.id).toUpperCase(), s);
+                    });
+                    crStallList = Array.from(map.values());
+                    safeSetLocal('coldRoomStalls', crStallList);
+                    if ($('crAddModal')?.classList.contains('flex')) window.crRenderTenantSelect?.();
                 }
                 if (!$('coldRoomPage')?.classList.contains('hidden')) window.crRenderList();
                 window.checkColdRoomOverdueAlerts();
@@ -21490,7 +21508,42 @@ if (!ps.leftPaintMode) {
 window.crSaveData = () => {
             safeSetLocal('coldRoomRecords', crRecords);
             safeSetLocal('coldRoomTypes', crItemTypes);
-            syncConfig('coldRoom', { records: crRecords, types: crItemTypes }, true);
+            safeSetLocal('coldRoomStalls', crStallList);
+            syncConfig('coldRoom', { records: crRecords, types: crItemTypes, stalls: crStallList }, true);
+        };
+
+        // 渲染「新增存放」檔號下拉選單
+        window.crRenderTenantSelect = (selectedVal = '') => {
+            const sel = $('crInputTenant');
+            if (!sel) return;
+            const cur = selectedVal || sel.value || 'R-067';
+            const list = Array.isArray(crStallList) && crStallList.length ? crStallList : DEFAULT_CR_STALLS;
+            sel.innerHTML = list.map(s =>
+                `<option value="${window.escAttr(s.id)}">${window.esc(s.id)}${s.name ? ' ' + window.esc(s.name) : ''}</option>`
+            ).join('');
+            if (list.some(s => s.id === cur)) sel.value = cur;
+        };
+
+        // 新增其他檔號到下拉選單並同步存檔（自動比對 105 檔名冊補上檔主姓名）
+        window.crAddNewTenant = () => {
+            const inp = $('crInputNewTenant');
+            const raw = (inp?.value || '').trim().toUpperCase();
+            if (!raw) return window.showToast('請輸入要新增的檔號（例：R-020）', true);
+
+            const matchedPatrol = (typeof RAW_PATROL_STALLS !== 'undefined' ? RAW_PATROL_STALLS : []).find(s =>
+                s.id.toUpperCase() === raw || s.id.toUpperCase().replace(/^R-0*/, '') === raw.replace(/^0*/, '')
+            );
+            const finalId = matchedPatrol ? matchedPatrol.id : raw;
+            const finalName = matchedPatrol ? (matchedPatrol.name || '') : '';
+
+            if (!crStallList.some(s => s.id.toUpperCase() === finalId.toUpperCase())) {
+                crStallList.push({ id: finalId, name: finalName });
+                window.crSaveData();
+            }
+            if (inp) inp.value = '';
+            window.crRenderTenantSelect(finalId);
+            if (!$('coldRoomPage')?.classList.contains('hidden')) window.crRenderList();
+            window.showToast(`✅ 已新增檔號「${finalId}${finalName ? ' ' + finalName : ''}」`);
         };
 
 window.crSwitchTab = (tab) => {
@@ -21967,7 +22020,8 @@ window.applySaoHudValue = (field, val) => {
 window.crOpenAddModal = (presetTenant = 'R-067') => {
             const initTenant = (typeof presetTenant === 'string' && presetTenant) ? presetTenant : 'R-067';
             const useSao = window.isSaoMode !== false;
-            if ($('crInputTenant')) $('crInputTenant').value = initTenant;
+            window.crRenderTenantSelect(initTenant);
+            if ($('crInputNewTenant')) $('crInputNewTenant').value = '';
             if ($('crInputNewType')) $('crInputNewType').value = '';
             if ($('crInputQuantity')) $('crInputQuantity').value = '';
             if ($('crInputQuantityDisplay')) $('crInputQuantityDisplay').innerText = '---';
@@ -22080,10 +22134,52 @@ window.crOpenEditModal = (id) => {
             const staffFieldHtml = useSao
                 ? `<input type="hidden" id="crEditStaff" value="${window.esc(r.staff || '')}"><div id="crEditStaffSaoBox"></div>`
                 : `<select id="crEditStaff" class="w-full border border-slate-300 rounded-lg p-2 text-xs focus:border-blue-500 focus:outline-none font-bold text-slate-700 bg-slate-50 text-center"><option value="">未指定</option>${csList.map(m => `<option value="${window.esc(m)}" ${r.staff === m ? 'selected' : ''}>${window.esc(m)}</option>`).join('')}</select>`;
-            const saveBtnCls = useSao
+const saveBtnCls = useSao
                 ? 'px-3 py-1.5 sao-amber-glow border rounded-lg text-xs font-black'
                 : 'px-3 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-lg text-xs font-bold shadow-sm';
-            const modalHtml = `<div id="crEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[300] flex flex-col items-center justify-center p-4" onclick="if(event.target === this) this.remove();"><div class="${cardFrameCls}" onclick="event.stopPropagation()"><h3 class="font-bold text-base mb-3 text-slate-800 flex items-center border-b pb-2"><i data-lucide="edit" class="w-4 h-4 mr-2 ${useSao ? 'text-amber-500' : 'text-blue-500'}"></i> 修改存放內容</h3><div class="space-y-3"><div><label class="text-[10px] font-bold text-slate-500 block mb-1">檔主編號 / 名稱</label><select id="crEditTenant" class="w-full border border-slate-300 rounded-lg p-2 text-xs focus:border-blue-500 focus:outline-none font-bold text-slate-700 bg-slate-50 text-center">${Array.from(new Set([...(r.tenant ? [r.tenant] : []), ...fixedTenants])).map(t => `<option value="${t}" ${r.tenant === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div><div class="flex gap-2"><div class="flex-1"><label class="text-[10px] font-bold text-slate-500 block mb-1">存入日期</label><input type="date" id="crEditDate" value="${date}" class="w-full border border-slate-300 rounded-lg p-1.5 text-xs focus:border-blue-500 focus:outline-none text-center"></div><div class="flex-1"><label class="text-[10px] font-bold text-slate-500 block mb-1">時間</label><input type="time" id="crEditTime" value="${time}" class="w-full border border-slate-300 rounded-lg p-1.5 text-xs focus:border-blue-500 focus:outline-none text-center"></div></div><div><label class="text-[10px] font-bold text-slate-500 block mb-1">經手客服人員</label>${staffFieldHtml}</div><div><label class="text-[10px] font-bold text-slate-500 block mb-1">貨物類型</label><select id="crEditType" class="w-full border border-slate-300 rounded-lg p-2 text-xs focus:border-blue-500 focus:outline-none font-bold text-slate-700 bg-slate-50 text-center">${crItemTypes.map(t => `<option value="${t}" ${r.type === t ? 'selected' : ''}>${t}</option>`).join('')}<option value="未指定" ${!r.type || r.type === '未指定' ? 'selected' : ''}>未指定</option></select></div><div><label class="text-[10px] font-bold text-slate-500 block mb-1">剩餘數量</label><input type="number" id="crEditRemain" value="${r.remainingQuantity}" min="0" class="w-full border border-slate-300 rounded-lg p-2 text-xs focus:border-blue-500 focus:outline-none font-bold text-slate-700 bg-slate-50 text-center"></div></div><div class="mt-4 flex justify-between items-center border-t border-slate-100 pt-3"><button onclick="window.crDeleteRecord('${r.id}'); document.getElementById('crEditModal').remove();" class="text-red-500 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors">刪除紀錄</button><div class="space-x-2 flex"><button onclick="document.getElementById('crEditModal').remove()" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-lg text-xs font-bold">取消</button><button onclick="window.crSaveEditRecord('${r.id}')" class="${saveBtnCls}">儲存</button></div></div></div></div>`;
+            const tenantList = Array.from(new Set([...(r.tenant ? [r.tenant] : []), ...crStallList.map(s => s.id)]));
+            const typeOptions = Array.from(new Set([...(r.type ? [r.type] : []), ...crItemTypes]));
+            const modalHtml = `
+            <div id="crEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[260] flex flex-col items-center justify-center p-4" onclick="if(event.target === this) this.remove()">
+                <div class="${cardFrameCls}" onclick="event.stopPropagation()">
+                    <h3 class="font-bold text-base mb-3 text-slate-800 flex items-center border-b pb-2"><i data-lucide="edit-3" class="w-4 h-4 mr-2 text-blue-500"></i> 修改存放紀錄</h3>
+                    <div class="space-y-3">
+                        <div>
+                            <label class="text-[10px] font-bold text-slate-500 block mb-1">檔主編號 / 名稱</label>
+                            <select id="crEditTenant" class="w-full border border-slate-300 rounded-lg p-2 text-xs focus:border-blue-500 focus:outline-none font-bold text-slate-700 bg-slate-50 text-center">
+                                ${tenantList.map(t => `<option value="${window.escAttr(t)}" ${r.tenant === t ? 'selected' : ''}>${window.esc(t)}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="flex gap-2">
+                            <div class="flex-1"><label class="text-[10px] font-bold text-slate-500 block mb-1">存入日期</label><input type="date" id="crEditDate" value="${date}" class="w-full border border-slate-300 rounded-lg p-1.5 text-xs text-center"></div>
+                            <div class="flex-1"><label class="text-[10px] font-bold text-slate-500 block mb-1">時間</label><input type="time" id="crEditTime" value="${time}" class="w-full border border-slate-300 rounded-lg p-1.5 text-xs text-center"></div>
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-bold text-slate-500 block mb-1">經手客服人員</label>
+                            ${staffFieldHtml}
+                        </div>
+                        <div class="flex gap-2">
+                            <div class="flex-1">
+                                <label class="text-[10px] font-bold text-slate-500 block mb-1">貨物類型</label>
+                                <select id="crEditType" class="w-full border border-slate-300 rounded-lg p-2 text-xs font-bold text-slate-700 bg-slate-50 text-center">
+                                    ${typeOptions.map(t => `<option value="${window.escAttr(t)}" ${r.type === t ? 'selected' : ''}>${window.esc(t)}</option>`).join('')}
+                                </select>
+                            </div>
+                            <div class="w-24">
+                                <label class="text-[10px] font-bold text-slate-500 block mb-1">剩餘箱數</label>
+                                <input type="number" id="crEditRemain" min="0" value="${r.remainingQuantity}" class="w-full border border-slate-300 rounded-lg p-2 text-xs font-mono font-bold text-slate-700 text-center bg-white">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="mt-4 pt-3 border-t border-slate-100 flex justify-between items-center">
+                        <button type="button" onclick="window.crDeleteRecord('${r.id}', event); document.getElementById('crEditModal')?.remove();" class="text-red-500 bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-lg text-xs font-bold">刪除</button>
+                        <div class="flex space-x-2">
+                            <button type="button" onclick="document.getElementById('crEditModal')?.remove()" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-lg text-xs font-bold">取消</button>
+                            <button type="button" onclick="window.crSaveEditRecord('${r.id}')" class="${saveBtnCls}">儲存</button>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
             document.body.insertAdjacentHTML('beforeend', modalHtml);
             if (useSao) window.renderSaoStaffPicker('crEditStaffSaoBox', 'crEditStaff', csList, r.staff || '');
             lucide.createIcons();
@@ -22340,7 +22436,11 @@ window.crDeleteRecord = (id, e) => {
             const filtered = crRecords.filter(r => (r.status === 'completed' ? 'history' : r.status) === crCurrentTab);
             if (crCurrentTab === 'active') $('crActiveCount')?.replaceChildren(document.createTextNode(filtered.length));
 
-            const FIXED_STALLS = [
+            const FIXED_STALLS = (Array.isArray(crStallList) && crStallList.length) ? crStallList : DEFAULT_CR_STALLS;
+
+            // 自動將 R-012 或 琴記 歸入 R-013
+
+const stallsList = [
                 { id: 'R-013', name: '譚沛文' },
                 { id: 'R-067', name: '陳添友' },
                 { id: 'R-006', name: '周啟朗' },
@@ -27376,15 +27476,13 @@ window.recalcInquiryTotal = function() {
     <div class="bg-white rounded-2xl p-4 w-full max-w-[300px] shadow-2xl relative max-h-[85vh] overflow-y-auto scrollbar-hide">
         <h3 class="font-bold text-base mb-3 text-slate-800 flex items-center border-b pb-2"><i data-lucide="package-plus" class="w-4 h-4 mr-2 text-blue-500"></i> 新增存放</h3>
         <div class="space-y-3">
-            <div>
+<div>
     <label class="text-[10px] font-bold text-slate-500 block mb-1">檔主編號 / 名稱</label>
-    <select id="crInputTenant" class="w-full border border-slate-300 rounded-lg p-2 text-xs focus:border-blue-500 focus:outline-none font-bold text-slate-700 bg-slate-50 text-center">
-        <option value="R-067">R-067</option>
-        <option value="R-013">R-013</option>
-        <option value="R-014">R-014</option>
-        <option value="R-073">R-073</option>
-        <option value="R-006">R-006</option>
-    </select>
+    <select id="crInputTenant" class="w-full border border-slate-300 rounded-lg p-2 text-xs focus:border-blue-500 focus:outline-none font-bold text-slate-700 bg-slate-50 text-center"></select>
+    <div class="flex items-center mt-1.5 max-w-[180px] mx-auto">
+        <input type="text" id="crInputNewTenant" placeholder="新增檔號 (例: R-020)" onkeydown="if(event.key==='Enter'){event.preventDefault();window.crAddNewTenant();}" class="flex-1 min-w-0 border border-slate-300 rounded-l-lg px-2 py-1 text-[10px] font-bold text-slate-700 bg-slate-50 text-center">
+        <button type="button" onclick="window.crAddNewTenant()" class="bg-slate-200 hover:bg-slate-300 text-slate-700 px-2.5 py-1 rounded-r-lg border-y border-r border-slate-300 text-[10px] font-bold shrink-0">新增</button>
+    </div>
 </div>
             <div class="flex gap-2">
                 <div class="flex-1"><label class="text-[10px] font-bold text-slate-500 block mb-1">存入日期</label><input type="date" id="crInputDate" class="w-full border border-slate-300 rounded-lg p-1.5 text-xs text-center"></div>
