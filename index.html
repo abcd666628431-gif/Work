@@ -925,8 +925,46 @@ if (document.readyState === 'loading') {
             setTimeout(() => window.restoreMyIdentityOnBoot(), 0);
         }
 
+// 🌟 自動清除超過 7 日未上線的設備用戶名單（保留本機）
+        const DEVICE_IDENTITY_EXPIRE_MS = 7 * 24 * 60 * 60 * 1000;
+        window.pruneExpiredDeviceIdentities = (rawMap = null) => {
+            const srcMap = rawMap || window._latestCloudDevicesMap || {};
+            const nowMs = Date.now();
+            const cleanedMap = {};
+            let removedCount = 0;
+
+            Object.entries(srcMap).forEach(([k, info]) => {
+                if (!info || typeof info !== 'object') return;
+                const isMe = (
+                    k === window.deviceHwKey ||
+                    k === window.clientDeviceId ||
+                    k === window.deviceStorageQuotaTag ||
+                    (currentUser && k === currentUser.uid) ||
+                    info.hwKey === window.deviceHwKey ||
+                    info.deviceId === window.clientDeviceId
+                );
+                const lastActive = Math.max(Number(info.lastSeenAt) || 0, Number(info.updatedAt) || 0);
+                if (!isMe && lastActive > 0 && (nowMs - lastActive) > DEVICE_IDENTITY_EXPIRE_MS) {
+                    removedCount++;
+                    return;
+                }
+                cleanedMap[k] = info;
+            });
+
+            if (removedCount > 0) {
+                window._latestCloudDevicesMap = cleanedMap;
+                if (db && currentUser && navigator.onLine) {
+                    setDoc(cfgDoc('device_identities'), { devices: cleanedMap }).catch(e => {
+                        console.warn('清理逾 7 日設備名單同步失敗:', e);
+                    });
+                }
+            }
+            return cleanedMap;
+        };
+
         // 🌟 5. 操作日誌「設備用戶名單」彈窗（查看所有已識別手機/電腦、即時改名同步雲端、刪除舊紀錄）
         window.openDeviceIdentityListModal = () => {
+            window.pruneExpiredDeviceIdentities();
             document.getElementById('deviceIdentityListModal')?.remove();
 
             const wrapper = document.createElement('div');
@@ -15061,7 +15099,8 @@ onSnapshot(cfgDoc('device_identities'), (snap) => {
                     window.pingDeviceLastOnline(true);
                     return;
                 }
-                const nextDevices = snap.data()?.devices || {};
+                const rawDevices = snap.data()?.devices || {};
+                const nextDevices = window.pruneExpiredDeviceIdentities ? window.pruneExpiredDeviceIdentities(rawDevices) : rawDevices;
                 // 只比對各設備的「名字與顏色」，純粹的 lastSeenAt 上線心跳絕不觸發全頁重繪
                 const nextIdentSig = Object.keys(nextDevices).sort().map(k => `${k}:${nextDevices[k]?.name || ''}:${nextDevices[k]?.color || ''}`).join('|');
                 const isIdentityChanged = nextIdentSig !== window._lastDevicesIdentSig;
@@ -15793,7 +15832,19 @@ if (_galleryChanged) {
                 const LOG_RETENTION_MS = 5 * 24 * 60 * 60 * 1000;
                 const cutoffTs = Date.now() - LOG_RETENTION_MS;
                 const logColRef = collection(db, 'artifacts', appId, 'public', 'data', 'gallery_logs');
-                const logQuery = query(logColRef, where('timestamp', '>=', cutoffTs), orderBy('timestamp', 'desc'), limit(200));
+const logQuery = query(logColRef, where('timestamp', '>=', cutoffTs), orderBy('timestamp', 'desc'), limit(3000));
+
+                // 🌟 背景物理刪除雲端超過 5 天的舊日誌（避免只隱藏沒真刪）
+                if (!window._didPruneCloudOldLogs) {
+                    window._didPruneCloudOldLogs = true;
+                    const expiredLogQuery = query(logColRef, where('timestamp', '<', cutoffTs), limit(400));
+                    getDocs(expiredLogQuery).then(expSnap => {
+                        if (expSnap.empty) return;
+                        const batch = writeBatch(db);
+                        expSnap.forEach(d => batch.delete(d.ref));
+                        return batch.commit();
+                    }).catch(err => console.warn('背景清理逾 5 日雲端日誌略過:', err));
+                }
 
                 onSnapshot(logQuery, (snap) => {
                     let list = [];
