@@ -4183,8 +4183,9 @@ const hasCsDayRoster = !isClean && Object.entries((window.csWeeklyRosterStore &&
                     };
 
 // 同崗位＆同性別互斥＋廁所人力防斷層＋整點優先的錯峰排休
-                    const totalRestLoad = {};
+const totalRestLoad = {};
                     const locRestLoad = {};
+                    const coreRestLoad = {};
                     const genderRestLoad = { '男': {}, '女': {} };
 const availGenderBySlot = { '男': {}, '女': {} };
                     const availToiletPrefBySlot = { pt_8: {}, pt_9: {}, pt_1: {} };
@@ -4224,16 +4225,22 @@ const shMin = shiftIvs[0][0];
                             return list;
                         };
 
-                        const scoreSingleSegment = (cand, segMins, idealAnchor) => {
+const scoreSingleSegment = (cand, segMins, idealAnchor) => {
                             let score = 0;
-                            if (cand % 60 !== 0) score += 28; // 優先整點起休
+                            if (cand % 60 !== 0) score += (segMins <= 30 ? 4 : 28); // 整小時優先整點起休；半小時短休允許 :30 錯峰
 
                             for (let t = cand; t < cand + segMins; t += 30) {
                                 const curTot = totalRestLoad[t] || 0;
                                 score += curTot === 0 ? 0 : (curTot === 1 ? 25 : (curTot === 2 ? 95 : curTot * 260));
 
-                                if (primaryLoc && locRestLoad[primaryLoc]?.[t]) {
+if (primaryLoc && locRestLoad[primaryLoc]?.[t]) {
                                     score += locRestLoad[primaryLoc][t] * 140;
+                                }
+
+                                // 客服核心崗位休息嚴格錯開（避免同時兩人休而被迫派兩人頂位）；非核心崗也盡量避開以便專責頂位
+                                if (!isClean && coreRestLoad[t]) {
+                                    const isCorePost = ['pt_3', 'pt_4', 'pt_5'].includes(primaryLoc);
+                                    score += coreRestLoad[t] * (isCorePost ? 1200 : 180);
                                 }
 
                                 // 清潔性別防斷層：男廁需至少 1 男；女廁＋一樓皆限女，需至少留 2 女
@@ -4258,14 +4265,30 @@ const shMin = shiftIvs[0][0];
                                     }
                                 });
                             }
+// 客服休半小時 PT：優先緊接在另一核心崗休息前後（如 10:00-10:30 接 10:30-11:00），讓同一人連續頂位
+                            if (!isClean && segMins <= 30 && ['pt_3', 'pt_4', 'pt_5'].includes(primaryLoc)) {
+                                if (coreRestLoad[cand - 30] || coreRestLoad[cand + segMins]) {
+                                    score -= 22;
+                                }
+                            }
                             score += Math.abs(cand - idealAnchor) / 40;
                             score += ((cand / 30 + mIdx) % 3) * 0.4;
                             return score;
                         };
 
-                        const pickBestSingle = (segMins) => {
-                            const idealAnchor = shMin <= 9 * 60 ? 11 * 60 : 16 * 60;
-                            let cands = getValidStarts(segMins, avoid2000Block, true);
+const pickBestSingle = (segMins) => {
+                            const isPtHalfRest = segMins > 0 && segMins <= 30;
+                            const idealAnchor = isPtHalfRest ? (10 * 60 + 30) : (shMin <= 9 * 60 ? 11 * 60 : 16 * 60);
+
+                            let cands = [];
+                            // 短班 PT（休半小時）：優先排在 10:00~12:00（且至少上班 30 分鐘後才休）
+                            if (isPtHalfRest) {
+                                const in10to12 = (arr) => arr.filter(c => c >= 10 * 60 && (c + segMins) <= 12 * 60 && c >= shMin + 30);
+                                cands = in10to12(getValidStarts(segMins, avoid2000Block, true));
+                                if (!cands.length) cands = in10to12(getValidStarts(segMins, avoid2000Block, false));
+                            }
+
+                            if (!cands.length) cands = getValidStarts(segMins, avoid2000Block, true);
                             if (!cands.length) cands = getValidStarts(segMins, avoid2000Block, false);
                             if (!cands.length) cands = getValidStarts(segMins, false, false);
                             if (!cands.length) return [];
@@ -4366,7 +4389,10 @@ const recordRestLoad = (restIvs, primaryLoc, gender, prefs = []) => {
                         (restIvs || []).forEach(([rs, re]) => {
                             for (let t = rs; t < re; t += 30) {
                                 totalRestLoad[t] = (totalRestLoad[t] || 0) + 1;
-                                if (primaryLoc) locRestLoad[primaryLoc][t] = (locRestLoad[primaryLoc][t] || 0) + 1;
+if (primaryLoc) locRestLoad[primaryLoc][t] = (locRestLoad[primaryLoc][t] || 0) + 1;
+                                if (!isClean && ['pt_3', 'pt_4', 'pt_5'].includes(primaryLoc)) {
+                                    coreRestLoad[t] = (coreRestLoad[t] || 0) + 1;
+                                }
                                 if (gender && genderRestLoad[gender]) genderRestLoad[gender][t] = (genderRestLoad[gender][t] || 0) + 1;
                                 if (hasMaleToilet) toiletPrefRestLoad.pt_8[t] = (toiletPrefRestLoad.pt_8[t] || 0) + 1;
                                 if (hasFemaleToilet) toiletPrefRestLoad.pt_9[t] = (toiletPrefRestLoad.pt_9[t] || 0) + 1;
@@ -4527,7 +4553,8 @@ return { emptyCores, unplacedList };
                                     ? '13:00-19:30 下午時段（強制換由下午主責搭檔接手）'
                                     : '07:00-13:00 上午時段（由上午主責搭檔駐守）'];
                             }
-                            const { corePosts, pairs, homePostOf, reliefHistory } = csPairCtx;
+const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairCtx;
+                            const restingNowSet = new Set(slotAssigned['pt_7'] || []);
 
                             // 階段 1：優先指派本半日主責搭檔（13:00 前為 pair[0]，13:00 起強制切換為 pair[1]）
                             corePosts.forEach(locId => {
@@ -4542,55 +4569,47 @@ return { emptyCores, unplacedList };
                                 }
                             });
 
-                            // 階段 2：本半日主責尚未上班或正在休息時，由同崗位另一位固定搭檔先頂位／銜接
+                            // 階段 2：主責「未上班／已下班」（非休息）的班次空窗，先由同崗另一位搭檔銜接
                             corePosts.forEach(locId => {
                                 if (slotAssigned[locId].length >= 1) return;
                                 const pair = pairs[locId] || [];
+                                const primaryOwner = isPmHalf ? (pair[1] || pair[0]) : pair[0];
+                                if (primaryOwner && restingNowSet.has(primaryOwner)) return; // 主責休息時交給階段 3 單人專責頂位
                                 const backupOwner = isPmHalf ? pair[0] : pair[1];
                                 if (backupOwner && workingNow.includes(backupOwner) && !placedMembers.has(backupOwner)) {
                                     slotAssigned[locId].push(backupOwner);
                                     placedMembers.add(backupOwner);
-                                    logStep('S2', '階段 2｜同崗搭檔銜接／頂位', 'sky', `${backupOwner} → 【${getLocLabel(locId)}】（主責休／未上班，由搭檔暫代）`);
+                                    logStep('S2', '階段 2｜同崗搭檔銜接班次', 'sky', `${backupOwner} → 【${getLocLabel(locId)}】（主責未上班／已下班，搭檔銜接）`);
                                 }
                             });
 
-                            // 階段 2：原守位者休息或下班時，由該崗位另一位固定搭檔無縫接班
+                            // 階段 3：主責休息中（或雙搭檔皆空窗）→ 全場盡量鎖定由「同 1 位專責頂位員」連續頂完各崗休息
                             corePosts.forEach(locId => {
                                 if (slotAssigned[locId].length >= 1) return;
-                                const pair = pairs[locId] || [];
-                                const availOwner = pair.find(m => workingNow.includes(m) && !placedMembers.has(m));
-                                if (availOwner) {
-                                    slotAssigned[locId].push(availOwner);
-                                    placedMembers.add(availOwner);
-                                    logStep('S2', '階段 2｜固定 2 人搭檔輪換接班', 'sky', `${availOwner} → 【${getLocLabel(locId)}】（固定搭檔接班）`);
-                                }
-                            });
-
-                            // 階段 3：僅當該崗位 2 位搭檔同時休息或尚未上班時，由客服室人員（優先同一人）暫時頂位
-                            corePosts.forEach(locId => {
-                                if (slotAssigned[locId].length >= 1) return;
-                                const reliefSet = reliefHistory[locId] || new Set();
                                 const cands = workingNow
                                     .filter(m => !placedMembers.has(m))
                                     .sort((a, b) => {
-                                        // 1. 若上一段已經在頂此崗位，繼續頂完（避免半小時換人）
-                                        const aCont = prevLocOfMember.get(a) === locId ? 1 : 0;
-                                        const bCont = prevLocOfMember.get(b) === locId ? 1 : 0;
-                                        if (aCont !== bCont) return bCont - aCont;
-                                        // 2. 今日曾頂過此崗位者優先（減少額外陌生人輪入）
-                                        const aHist = reliefSet.has(a) ? 1 : 0;
-                                        const bHist = reliefSet.has(b) ? 1 : 0;
-                                        if (aHist !== bHist) return bHist - aHist;
-                                        // 3. 優先用非其他核心崗搭檔（客服室常駐／備援）
+                                        // 1. 最高優先：沿用今日已出動的專責頂位員（#1 優先於 #2，跨崗也用同一人頂）
+                                        const aRelIdx = globalRelievers.indexOf(a);
+                                        const bRelIdx = globalRelievers.indexOf(b);
+                                        const aRelRank = aRelIdx === -1 ? 999 : aRelIdx;
+                                        const bRelRank = bRelIdx === -1 ? 999 : bRelIdx;
+                                        if (aRelRank !== bRelRank) return aRelRank - bRelRank;
+
+                                        // 2. 優先挑選純客服室／機動人員（不拉扯其他核心崗搭檔）
                                         const aFree = homePostOf.has(a) ? 0 : 1;
                                         const bFree = homePostOf.has(b) ? 0 : 1;
                                         if (aFree !== bFree) return bFree - aFree;
-                                        // 4. 志願包含此崗位者優先
-                                        const aPref = (planMap.get(a)?.prefs || []).indexOf(locId);
-                                        const bPref = (planMap.get(b)?.prefs || []).indexOf(locId);
-                                        const aRank = aPref === -1 ? 99 : aPref;
-                                        const bRank = bPref === -1 ? 99 : bPref;
-                                        if (aRank !== bRank) return aRank - bRank;
+
+                                        // 3. 首次指定頂位員時，選全天能覆蓋最多核心崗休息時段的人（一人頂到底）
+                                        const aCov = relieverScore.get(a) || 0;
+                                        const bCov = relieverScore.get(b) || 0;
+                                        if (aCov !== bCov) return bCov - aCov;
+
+                                        // 4. 次要：延續上段位置 / 志願順序
+                                        const aCont = prevLocOfMember.get(a) === locId ? 1 : 0;
+                                        const bCont = prevLocOfMember.get(b) === locId ? 1 : 0;
+                                        if (aCont !== bCont) return bCont - aCont;
                                         return (memberIndexMap.get(a) ?? 999) - (memberIndexMap.get(b) ?? 999);
                                     });
 
@@ -4598,9 +4617,9 @@ return { emptyCores, unplacedList };
                                     const pick = cands[0];
                                     slotAssigned[locId].push(pick);
                                     placedMembers.add(pick);
-                                    reliefSet.add(pick);
-                                    reliefHistory[locId] = reliefSet;
-                                    logStep('S3', '階段 3｜搭檔空窗暫時頂位', 'amber', `🔄 ${pick} → 【${getLocLabel(locId)}】（2 位固定搭檔皆休／未上班，暫時頂位）`);
+                                    if (!globalRelievers.includes(pick)) globalRelievers.push(pick);
+                                    const relNo = globalRelievers.indexOf(pick) + 1;
+                                    logStep('S3', '階段 3｜單人專責連續頂位', 'amber', `🔄 ${pick} → 【${getLocLabel(locId)}】（專責頂位 #${relNo}）`);
                                 }
                             });
 
@@ -5405,14 +5424,25 @@ const rawDayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStor
                             }
                         });
 
-                        csPairCtx = {
+csPairCtx = {
                             corePosts: csCorePosts,
                             pairs: csPairs,
                             homePostOf: csHomePostOf,
-                            reliefHistory: csReliefHistory
+                            globalRelievers: [],
+                            relieverScore: new Map()
                         };
 
-                        parsedList.forEach(item => {
+                        // 排休順序：核心崗休半小時 PT → 其他核心崗主責 → 客服室／專責頂位員（自然避開核心崗休息時段）
+                        const csRestOrder = [...parsedList].sort((a, b) => {
+                            const getPri = (x) => {
+                                if (x.isOff) return 9;
+                                if (csHomePostOf.has(x.m)) return (x.targetRestMins > 0 && x.targetRestMins <= 30) ? 0 : 1;
+                                return 2;
+                            };
+                            return (getPri(a) - getPri(b)) || (a.mIdx - b.mIdx);
+                        });
+
+                        csRestOrder.forEach(item => {
                             if (item.isOff) {
                                 planMap.set(item.m, { isOff: true, shiftIntervals: [], restIntervals: [], prefs: [], primaryLoc: '' });
                                 traceMembers.push({
@@ -5426,7 +5456,6 @@ const rawDayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStor
                                 });
                                 return;
                             }
-                            // 以「今日固定輪換崗位」作為錯峰依據，確保同一崗位的 2 位搭檔不會撞同一小時休息
                             const pairLoc = csHomePostOf.get(item.m) || item.primaryLoc;
                             const restIntervals = item.manualRest.length > 0
                                 ? item.manualRest
@@ -5441,23 +5470,36 @@ const rawDayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStor
                                 primaryLoc: pairLoc
                             });
 
-const assignedLoc = csHomePostOf.get(item.m);
+                            const assignedLoc = csHomePostOf.get(item.m);
                             const pairArr = assignedLoc ? (csPairs[assignedLoc] || []) : [];
                             const partnerName = pairArr.find(x => x !== item.m) || '';
                             const halfTag = assignedLoc ? (pairArr[0] === item.m ? '上午07-13' : '下午13-19:30') : '';
                             const pairTag = assignedLoc
                                 ? `【${halfTag}：${getLocLabel(assignedLoc)}${partnerName ? ` · 13:00交接 ${partnerName}` : ''}】`
-                                : '【固定：客服室／備援】';
+                                : '【固定：客服室／專責頂位】';
 
                             traceMembers.push({
                                 name: item.m,
                                 gender: '',
                                 shiftText: item.shiftSource ? `${fmtIntervals(item.shiftIntervals)} [${item.shiftSource}]` : fmtIntervals(item.shiftIntervals),
                                 restText: fmtIntervals(restIntervals),
-                                restSource: item.manualRest.length > 0 ? '手動指定' : '同崗搭檔錯峰(避開13-15/19-22)',
+                                restSource: item.manualRest.length > 0 ? '手動指定' : '核心崗錯峰(方便單人連續頂位)',
                                 prefsText: `${pairTag} ${item.prefs.length ? item.prefs.map((l, i) => `${i + 1}.${getLocLabel(l)}`).join(' → ') : ''}`.trim(),
                                 unplacedEvents: []
                             });
+                        });
+
+                        // 計算每位出勤人員能涵蓋多少個「核心崗休息時段」，選出最佳單人專責頂位員
+                        planMap.forEach((pl, m) => {
+                            if (pl.isOff) return;
+                            let coverCnt = 0;
+                            for (let t = AM_START_M; t < PM_END_M; t += 30) {
+                                if (!coreRestLoad[t]) continue;
+                                const onDuty = pl.shiftIntervals.some(([s, e]) => t >= s && (t + 30) <= e);
+                                const onRest = pl.restIntervals.some(([rS, rE]) => t < rE && (t + 30) > rS);
+                                if (onDuty && !onRest) coverCnt++;
+                            }
+                            csPairCtx.relieverScore.set(m, coverCnt);
                         });
 
                         const traceMemberMap = new Map(traceMembers.map(tm => [tm.name, tm]));
