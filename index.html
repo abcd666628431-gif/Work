@@ -25050,29 +25050,76 @@ window._cfState = {
         window._cfDiffDays = (fromStr, toStr) => Math.round((window._cfParseUTC(toStr) - window._cfParseUTC(fromStr)) / 86400000);
         window._cfGetWeekday = (dateStr) => new Date(window._cfParseUTC(dateStr)).getUTCDay();
 
+// 輔助：取得某年某月的指定日期（若當月天數較少如 2 月，自動對齊月底）
+        window._cfGetMonthlyDate = (year, month1Based, dayOfMonth) => {
+            const maxDay = new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
+            return `${year}-${pad(month1Based)}-${pad(Math.min(Math.max(1, dayOfMonth), maxDay))}`;
+        };
+        window._cfIsOnceTask = (task) => task?.repeatMode ? task.repeatMode === 'once' : task?.type === 'date';
+
         // 取得每項任務的「最新狀態、下次到期日、已過期幾日」
         window.getCleanerTaskStatus = (task, todayStr = getTodayDateStr()) => {
             const taskLogs = (window.cleanerFlowData.logs || {})[task.id] || {};
             const doneDates = Object.keys(taskLogs).filter(d => taskLogs[d]?.done).sort();
             const lastDone = doneDates.length ? doneDates[doneDates.length - 1] : null;
             const doneToday = !!taskLogs[todayStr]?.done;
+            const isOnce = window._cfIsOnceTask(task);
 
             if (task.type === 'date') {
-                const target = task.date || todayStr;
-                const isDone = !!taskLogs[target]?.done;
-                const diff = window._cfDiffDays(target, todayStr); // >0 代表過期
+                const startStr = task.date || todayStr;
+                if (isOnce) {
+                    const isDone = !!taskLogs[startStr]?.done;
+                    const diff = window._cfDiffDays(startStr, todayStr);
+                    return {
+                        doneToday: isDone,
+                        overdueDays: (!isDone && diff > 0) ? diff : 0,
+                        overdueDate: (!isDone && diff > 0) ? startStr : null,
+                        nextDueDate: startStr,
+                        remainDays: diff < 0 ? Math.abs(diff) : 0
+                    };
+                }
+
+                // 指定日期＋循環：每月同日
+                if (todayStr < startStr) {
+                    return {
+                        doneToday: false,
+                        overdueDays: 0,
+                        overdueDate: null,
+                        nextDueDate: startStr,
+                        remainDays: window._cfDiffDays(todayStr, startStr)
+                    };
+                }
+                const targetDay = Number(startStr.split('-')[2]) || 1;
+                const [ty, tm] = todayStr.split('-').map(Number);
+                const thisMonthDate = window._cfGetMonthlyDate(ty, tm, targetDay);
+                let lastScheduled = null;
+                let upcomingDate = thisMonthDate;
+
+                if (thisMonthDate <= todayStr) {
+                    lastScheduled = thisMonthDate;
+                    upcomingDate = window._cfGetMonthlyDate(tm === 12 ? ty + 1 : ty, tm === 12 ? 1 : tm + 1, targetDay);
+                } else {
+                    const prevDate = window._cfGetMonthlyDate(tm === 1 ? ty - 1 : ty, tm === 1 ? 12 : tm - 1, targetDay);
+                    if (prevDate >= startStr) lastScheduled = prevDate;
+                }
+
+                const isMissed = !!(lastScheduled && lastScheduled < todayStr && !taskLogs[lastScheduled]?.done);
+                const nextDueDate = (lastScheduled === todayStr && !doneToday) ? todayStr : upcomingDate;
                 return {
-                    doneToday: isDone,
-                    overdueDays: (!isDone && diff > 0) ? diff : 0,
-                    overdueDate: (!isDone && diff > 0) ? target : null,
-                    nextDueDate: target,
-                    remainDays: diff < 0 ? Math.abs(diff) : 0
+                    doneToday,
+                    overdueDays: isMissed ? window._cfDiffDays(lastScheduled, todayStr) : 0,
+                    overdueDate: isMissed ? lastScheduled : null,
+                    nextDueDate,
+                    remainDays: Math.max(0, window._cfDiffDays(todayStr, nextDueDate))
                 };
             }
 
             if (task.type === 'interval') {
                 const n = Math.max(1, parseInt(task.intervalDays, 10) || 7);
-                const anchor = lastDone ? window._cfAddDays(lastDone, n) : (task.startDate || todayStr);
+                if (isOnce && doneDates.length > 0) {
+                    return { doneToday, overdueDays: 0, overdueDate: null, nextDueDate: lastDone, remainDays: 0 };
+                }
+                const anchor = (!isOnce && lastDone) ? window._cfAddDays(lastDone, n) : (task.startDate || todayStr);
                 const diff = window._cfDiffDays(anchor, todayStr);
                 return {
                     doneToday,
@@ -25083,14 +25130,41 @@ window._cfState = {
                 };
             }
 
+if (task.type === 'monthly') {
+                const createdDate = task.createdDate || todayStr;
+                let overdueDays = 0;
+                let overdueDate = null;
+                for (let i = 1; i <= 35; i++) {
+                    const checkD = window._cfAddDays(todayStr, -i);
+                    if (checkD < createdDate) break;
+                    if (window.isCleanerTaskOnDate(task, checkD)) {
+                        if (!taskLogs[checkD]?.done) {
+                            overdueDays = i;
+                            overdueDate = checkD;
+                        }
+                        break;
+                    }
+                }
+                return {
+                    doneToday,
+                    overdueDays,
+                    overdueDate,
+                    nextDueDate: todayStr,
+                    remainDays: 0
+                };
+            }
+
             // type === 'weekday'
             const wds = Array.isArray(task.weekdays) ? task.weekdays : [];
             const createdDate = task.createdDate || todayStr;
+            const onceEnd = window._cfAddDays(createdDate, 7);
             let overdueDays = 0;
             let overdueDate = null;
-            for (let i = 1; i <= 14; i++) {
+            const maxLookback = isOnce ? 30 : 14;
+            for (let i = 1; i <= maxLookback; i++) {
                 const checkD = window._cfAddDays(todayStr, -i);
                 if (checkD < createdDate) break;
+                if (isOnce && checkD >= onceEnd) continue;
                 if (wds.includes(window._cfGetWeekday(checkD))) {
                     if (!taskLogs[checkD]?.done) {
                         overdueDays = i;
@@ -25110,16 +25184,45 @@ window._cfState = {
 
         // 判斷任務是否應顯示在指定日期
         window.isCleanerTaskOnDate = (task, dateStr) => {
-            if (task.type === 'date') return task.date === dateStr;
+            const isOnce = window._cfIsOnceTask(task);
+            if (task.type === 'date') {
+                const startStr = task.date || '';
+                if (isOnce) return startStr === dateStr;
+                if (!startStr || dateStr < startStr) return false;
+                const targetDay = Number(startStr.split('-')[2]) || 1;
+                const [y, m] = dateStr.split('-').map(Number);
+                return dateStr === window._cfGetMonthlyDate(y, m, targetDay);
+            }
+            if (task.type === 'monthly') {
+                const days = Array.isArray(task.monthDays) ? task.monthDays : [];
+                if (!days.length) return false;
+                const [y, m, d] = String(dateStr || '').split('-').map(Number);
+                const maxDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+                const hit = days.some(md => Math.min(Math.max(1, Number(md) || 1), maxDay) === d);
+                if (!hit) return false;
+                if (!isOnce) return true;
+                const start = task.createdDate || getTodayDateStr();
+                const [sy, sm, sd] = start.split('-').map(Number);
+                const endExcl = window._cfGetMonthlyDate(sm === 12 ? sy + 1 : sy, sm === 12 ? 1 : sm + 1, sd);
+                return dateStr >= start && dateStr < endExcl;
+            }
             if (task.type === 'weekday') {
-                return Array.isArray(task.weekdays) && task.weekdays.includes(window._cfGetWeekday(dateStr));
+                if (!Array.isArray(task.weekdays) || !task.weekdays.includes(window._cfGetWeekday(dateStr))) return false;
+                if (!isOnce) return true;
+                const start = task.createdDate || getTodayDateStr();
+                return dateStr >= start && dateStr < window._cfAddDays(start, 7);
             }
             if (task.type === 'interval') {
+                const taskLogs = (window.cleanerFlowData.logs || {})[task.id] || {};
+                if (taskLogs[dateStr]?.done) return true;
+                if (isOnce) {
+                    const hasAnyDone = Object.values(taskLogs).some(v => v?.done);
+                    if (hasAnyDone) return false;
+                    return dateStr === (task.startDate || getTodayDateStr());
+                }
                 const st = window.getCleanerTaskStatus(task, getTodayDateStr());
                 const n = Math.max(1, parseInt(task.intervalDays, 10) || 7);
                 if (dateStr === st.nextDueDate) return true;
-                const taskLogs = (window.cleanerFlowData.logs || {})[task.id] || {};
-                if (taskLogs[dateStr]?.done) return true;
                 const diff = window._cfDiffDays(st.nextDueDate, dateStr);
                 return diff > 0 && diff % n === 0;
             }
@@ -25128,10 +25231,23 @@ window._cfState = {
 
         window.getCleanerRuleLabel = (task) => {
             const wdMap = { 1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 0: '日' };
-            if (task.type === 'date') return `指定 ${task.date}`;
-            if (task.type === 'interval') return `每 ${task.intervalDays || 7} 天`;
+            const isOnce = window._cfIsOnceTask(task);
+            if (task.type === 'date') {
+                if (isOnce) return `單次 · ${task.date}`;
+                const dayNum = Number((task.date || '').split('-')[2]) || 1;
+                return `每月 ${dayNum} 日 (循環)`;
+            }
+            if (task.type === 'monthly') {
+                const days = [...(task.monthDays || [])].sort((a, b) => a - b);
+                const dayText = days.length ? `${days.join('、')} 號` : '未指定';
+                return isOnce ? `單次 · ${dayText}` : `每月 ${dayText} (循環)`;
+            }
+            if (task.type === 'interval') {
+                return isOnce ? `單次 · ${task.startDate || ''}` : `每 ${task.intervalDays || 7} 天 (循環)`;
+            }
             const wds = (task.weekdays || []).map(w => wdMap[w]).filter(Boolean);
-            return wds.length === 7 ? '每日' : `每週${wds.join('、')}`;
+            const wdText = wds.length === 7 ? '每日' : `週${wds.join('、')}`;
+            return isOnce ? `單次 · ${wdText}` : `每${wdText} (循環)`;
         };
 
         window.toggleCleanerTaskDone = (taskId, dateStr) => {
@@ -25454,12 +25570,14 @@ const widthCls = (st.viewMode === 'week' || st.viewMode === 'month') ? 'max-w-[9
             }
         };
 
-        window.openCleanerTaskEditor = (taskId = null) => {
+window.openCleanerTaskEditor = (taskId = null) => {
             document.getElementById('cleanerTaskEditModal')?.remove();
             const existing = taskId ? (window.cleanerFlowData.tasks || []).find(t => t.id === taskId) : null;
             const todayStr = getTodayDateStr();
-            const curType = existing?.type || 'weekday';
+const curType = existing?.type || 'weekday';
+            const curRepeat = existing?.repeatMode || (curType === 'date' ? 'once' : 'repeat');
             const curWds = existing?.weekdays || [1, 2, 3, 4, 5, 6, 0];
+            const curMonthDays = existing?.monthDays || [Number(todayStr.split('-')[2]) || 1];
 
             const wdButtons = [
                 { v: 1, l: '一' }, { v: 2, l: '二' }, { v: 3, l: '三' }, { v: 4, l: '四' },
@@ -25470,9 +25588,15 @@ const widthCls = (st.viewMode === 'week' || st.viewMode === 'month') ? 'max-w-[9
                     <span class="block py-1.5 rounded-lg border text-xs font-black bg-white text-slate-600 border-slate-300 peer-checked:bg-teal-600 peer-checked:text-white peer-checked:border-teal-600">${w.l}</span>
                 </label>`).join('');
 
+            const monthDayButtons = Array.from({ length: 31 }, (_, i) => i + 1).map(d => `
+                <label class="text-center cursor-pointer select-none">
+                    <input type="checkbox" class="cf-md-chk hidden peer" value="${d}" onchange="window.updateCleanerRepeatHint()" ${curMonthDays.includes(d) ? 'checked' : ''}>
+                    <span class="block py-1 rounded-md border text-[11px] font-mono font-black bg-white text-slate-600 border-slate-300 peer-checked:bg-teal-600 peer-checked:text-white peer-checked:border-teal-600 transition-colors">${d}</span>
+                </label>`).join('');
+
             const html = `
             <div id="cleanerTaskEditModal" class="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[1600] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
-                <div class="bg-white rounded-2xl p-4 w-full max-w-[340px] shadow-2xl space-y-3 animate-pop-in" onclick="event.stopPropagation()">
+                <div class="bg-white rounded-2xl p-4 w-full max-w-[340px] max-h-[90vh] overflow-y-auto shadow-2xl space-y-3 animate-pop-in" onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between border-b pb-2">
                         <h3 class="font-black text-sm text-slate-800">${existing ? '編輯清潔排程' : '新增清潔排程'}</h3>
                         <button type="button" onclick="document.getElementById('cleanerTaskEditModal')?.remove()" class="text-slate-400 hover:text-slate-600">✕</button>
@@ -25488,25 +25612,44 @@ const widthCls = (st.viewMode === 'week' || st.viewMode === 'month') ? 'max-w-[9
                         </div>
                         <div>
                             <label class="font-bold text-slate-500 block mb-1">排程模式</label>
-                            <select id="cfEditType" onchange="window.toggleCleanerEditorFields()" class="w-full border border-slate-300 rounded-lg p-2 font-bold bg-slate-50">
-                                <option value="weekday" ${curType === 'weekday' ? 'selected' : ''}>指定星期幾（每週循環）</option>
-                                <option value="date" ${curType === 'date' ? 'selected' : ''}>指定日期（單次）</option>
-                                <option value="interval" ${curType === 'interval' ? 'selected' : ''}>倒數每 N 天一次（循環）</option>
+                            <select id="cfEditType" onchange="window.toggleCleanerEditorFields(true)" class="w-full border border-slate-300 rounded-lg p-2 font-bold bg-slate-50">
+                                <option value="weekday" ${curType === 'weekday' ? 'selected' : ''}>指定星期幾</option>
+                                <option value="monthly" ${curType === 'monthly' ? 'selected' : ''}>每月幾號</option>
+                                <option value="date" ${curType === 'date' ? 'selected' : ''}>指定日期</option>
+                                <option value="interval" ${curType === 'interval' ? 'selected' : ''}>倒數每 N 天一次</option>
                             </select>
+                        </div>
+                        <div>
+                            <label class="font-bold text-slate-500 block mb-1">單次 / 循環</label>
+                            <div class="grid grid-cols-2 gap-1.5">
+                                <label class="cursor-pointer select-none">
+                                    <input type="radio" name="cfRepeatMode" value="once" onchange="window.updateCleanerRepeatHint()" class="hidden peer" ${curRepeat === 'once' ? 'checked' : ''}>
+                                    <span class="block text-center py-1.5 rounded-lg border text-xs font-black bg-white text-slate-600 border-slate-300 peer-checked:bg-amber-500 peer-checked:text-white peer-checked:border-amber-500 transition-colors">單次</span>
+                                </label>
+                                <label class="cursor-pointer select-none">
+                                    <input type="radio" name="cfRepeatMode" value="repeat" onchange="window.updateCleanerRepeatHint()" class="hidden peer" ${curRepeat === 'repeat' ? 'checked' : ''}>
+                                    <span class="block text-center py-1.5 rounded-lg border text-xs font-black bg-white text-slate-600 border-slate-300 peer-checked:bg-teal-600 peer-checked:text-white peer-checked:border-teal-600 transition-colors">循環</span>
+                                </label>
+                            </div>
+                            <div id="cfRepeatHint" class="text-[10.5px] font-bold text-slate-500 mt-1"></div>
                         </div>
                         <div id="cfFieldWeekday" class="${curType === 'weekday' ? '' : 'hidden'}">
                             <label class="font-bold text-slate-500 block mb-1">選擇星期（可複選）</label>
                             <div class="flex gap-1">${wdButtons}</div>
                         </div>
+                        <div id="cfFieldMonthly" class="${curType === 'monthly' ? '' : 'hidden'}">
+                            <label class="font-bold text-slate-500 block mb-1">選擇每月幾號（可複選，遇小月自動對齊月底）</label>
+                            <div class="grid grid-cols-7 gap-1">${monthDayButtons}</div>
+                        </div>
                         <div id="cfFieldDate" class="${curType === 'date' ? '' : 'hidden'}">
                             <label class="font-bold text-slate-500 block mb-1">指定執行日期</label>
-                            <input id="cfEditDate" type="date" value="${existing?.date || todayStr}" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
+                            <input id="cfEditDate" type="date" value="${existing?.date || todayStr}" onchange="window.updateCleanerRepeatHint()" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
                         </div>
                         <div id="cfFieldInterval" class="${curType === 'interval' ? '' : 'hidden'} space-y-2">
                             <div class="flex gap-2">
                                 <div class="flex-1">
                                     <label class="font-bold text-slate-500 block mb-1">每隔幾天一次</label>
-                                    <input id="cfEditInterval" type="number" min="1" max="365" value="${existing?.intervalDays || 7}" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
+                                    <input id="cfEditInterval" type="number" min="1" max="365" value="${existing?.intervalDays || 7}" oninput="window.updateCleanerRepeatHint()" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
                                 </div>
                                 <div class="flex-1">
                                     <label class="font-bold text-slate-500 block mb-1">起始／下次日期</label>
@@ -25525,13 +25668,41 @@ const widthCls = (st.viewMode === 'week' || st.viewMode === 'month') ? 'max-w-[9
                 </div>
             </div>`;
             document.body.insertAdjacentHTML('beforeend', html);
+            window.updateCleanerRepeatHint();
         };
 
-        window.toggleCleanerEditorFields = () => {
+        window.updateCleanerRepeatHint = () => {
+            const hint = $('cfRepeatHint');
+            if (!hint) return;
+            const t = $('cfEditType')?.value || 'weekday';
+            const mode = document.querySelector('input[name="cfRepeatMode"]:checked')?.value || 'repeat';
+            if (t === 'date') {
+                const dNum = Number(($('cfEditDate')?.value || getTodayDateStr()).split('-')[2]) || 1;
+                hint.textContent = mode === 'once' ? '僅在指定日期執行一次' : `每月 ${dNum} 日自動循環執行`;
+            } else if (t === 'monthly') {
+                const picked = Array.from(document.querySelectorAll('.cf-md-chk:checked')).map(el => Number(el.value)).sort((a, b) => a - b);
+                const dText = picked.length ? picked.join('、') + ' 號' : '未選擇';
+                hint.textContent = mode === 'once' ? `僅最近一個月內（${dText}）執行一次` : `每月 ${dText} 固定循環執行`;
+            } else if (t === 'interval') {
+                const n = Math.max(1, parseInt($('cfEditInterval')?.value, 10) || 7);
+                hint.textContent = mode === 'once' ? '執行完成一次後即結束，不再循環' : `每次完成後每隔 ${n} 天自動循環`;
+            } else {
+                hint.textContent = mode === 'once' ? '僅本週內所選星期執行一次' : '每週所選星期固定循環執行';
+            }
+        };
+
+        window.toggleCleanerEditorFields = (autoAdjustRepeat = false) => {
             const t = $('cfEditType')?.value;
             $('cfFieldWeekday')?.classList.toggle('hidden', t !== 'weekday');
+            $('cfFieldMonthly')?.classList.toggle('hidden', t !== 'monthly');
             $('cfFieldDate')?.classList.toggle('hidden', t !== 'date');
             $('cfFieldInterval')?.classList.toggle('hidden', t !== 'interval');
+            if (autoAdjustRepeat) {
+                const targetVal = t === 'date' ? 'once' : 'repeat';
+                const radio = document.querySelector(`input[name="cfRepeatMode"][value="${targetVal}"]`);
+                if (radio) radio.checked = true;
+            }
+            window.updateCleanerRepeatHint();
         };
 
         window.saveCleanerTaskEditor = (taskId = '') => {
@@ -25539,19 +25710,22 @@ const widthCls = (st.viewMode === 'week' || st.viewMode === 'month') ? 'max-w-[9
             if (!title) return window.showToast('請輸入清潔項目名稱', true);
             const note = ($('cfEditNote')?.value || '').trim();
             const type = $('cfEditType')?.value || 'weekday';
+            const repeatMode = document.querySelector('input[name="cfRepeatMode"]:checked')?.value || (type === 'date' ? 'once' : 'repeat');
             const weekdays = Array.from(document.querySelectorAll('.cf-wd-chk:checked')).map(el => Number(el.value));
+            const monthDays = Array.from(document.querySelectorAll('.cf-md-chk:checked')).map(el => Number(el.value)).sort((a, b) => a - b);
             const date = $('cfEditDate')?.value || getTodayDateStr();
             const intervalDays = Math.max(1, parseInt($('cfEditInterval')?.value, 10) || 7);
             const startDate = $('cfEditStartDate')?.value || getTodayDateStr();
 
             if (type === 'weekday' && !weekdays.length) return window.showToast('請至少勾選一天星期', true);
+            if (type === 'monthly' && !monthDays.length) return window.showToast('請至少選擇一個日期（1～31號）', true);
 
             const tasks = window.cleanerFlowData.tasks || [];
             if (taskId) {
                 const idx = tasks.findIndex(t => t.id === taskId);
-                if (idx >= 0) tasks[idx] = { ...tasks[idx], title, note, type, weekdays, date, intervalDays, startDate };
+                if (idx >= 0) tasks[idx] = { ...tasks[idx], title, note, type, repeatMode, weekdays, monthDays, date, intervalDays, startDate };
             } else {
-                tasks.push({ id: 'cf_' + Date.now(), title, note, type, weekdays, date, intervalDays, startDate, createdDate: getTodayDateStr() });
+                tasks.push({ id: 'cf_' + Date.now(), title, note, type, repeatMode, weekdays, monthDays, date, intervalDays, startDate, createdDate: getTodayDateStr() });
             }
             window.cleanerFlowData.tasks = tasks;
             window.saveCleanerFlowData();
