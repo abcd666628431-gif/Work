@@ -15249,10 +15249,10 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 window.scheduleDashboardUpdate?.(); 
             });
 
-            // 🌟 清潔員流程雲端即時同步
+// 🌟 清潔員流程雲端即時同步
             bindSync('cleaner_workflow', 'work_cache_cleaner_workflow', d => {
                 if (d && Array.isArray(d.tasks)) {
-                    window.cleanerFlowData = { tasks: d.tasks, logs: d.logs || {} };
+                    window.cleanerFlowData = { tasks: d.tasks, logs: d.logs || {}, moves: d.moves || {} };
                     safeSetLocal('work_cache_cleaner_workflow', window.cleanerFlowData);
                     if (document.getElementById('cleanerFlowModal')) window.renderCleanerFlowModal();
                 }
@@ -25021,9 +25021,12 @@ window.pushMeetingReportsToAllIframes = (reports) => {
 // ==========================================
         // 🧹 清潔員工作流程（週模式 / 月模式 / 倒數循環 / 過期天數 / 今日打勾）
         // ==========================================
-        window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], logs: {} });
+window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], logs: {}, moves: {} });
         if (!window.cleanerFlowData || !Array.isArray(window.cleanerFlowData.tasks)) {
-            window.cleanerFlowData = { tasks: [], logs: {} };
+            window.cleanerFlowData = { tasks: [], logs: {}, moves: {} };
+        }
+        if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'object') {
+            window.cleanerFlowData.moves = {};
         }
 window._cfState = {
             viewMode: 'day', // 'day' | 'week' | 'month'
@@ -25057,9 +25060,23 @@ window._cfState = {
         };
         window._cfIsOnceTask = (task) => task?.repeatMode ? task.repeatMode === 'once' : task?.type === 'date';
 
-        // 取得每項任務的「最新狀態、下次到期日、已過期幾日」
+// 單次改期輔助：反查原定日期 / 判斷此日是否為手動拖動而來
+        window._cfFindOrigDate = (taskId, displayDate) => {
+            const tm = (window.cleanerFlowData?.moves || {})[taskId] || {};
+            for (const [orig, target] of Object.entries(tm)) {
+                if (target === displayDate) return orig;
+            }
+            return displayDate;
+        };
+        window._cfIsMovedDate = (taskId, displayDate) => {
+            const tm = (window.cleanerFlowData?.moves || {})[taskId] || {};
+            return Object.values(tm).includes(displayDate);
+        };
+
+        // 取得每項任務的「最新狀態、下次到期日、已過期幾日」（已計入單次拖動改期，不改變下次循環）
         window.getCleanerTaskStatus = (task, todayStr = getTodayDateStr()) => {
             const taskLogs = (window.cleanerFlowData.logs || {})[task.id] || {};
+            const taskMoves = (window.cleanerFlowData.moves || {})[task.id] || {};
             const doneDates = Object.keys(taskLogs).filter(d => taskLogs[d]?.done).sort();
             const lastDone = doneDates.length ? doneDates[doneDates.length - 1] : null;
             const doneToday = !!taskLogs[todayStr]?.done;
@@ -25068,75 +25085,25 @@ window._cfState = {
             if (task.type === 'date') {
                 const startStr = task.date || todayStr;
                 if (isOnce) {
-                    const isDone = !!taskLogs[startStr]?.done;
-                    const diff = window._cfDiffDays(startStr, todayStr);
+                    const effDate = taskMoves[startStr] || startStr;
+                    const isDone = !!taskLogs[effDate]?.done;
+                    const diff = window._cfDiffDays(effDate, todayStr);
                     return {
                         doneToday: isDone,
                         overdueDays: (!isDone && diff > 0) ? diff : 0,
-                        overdueDate: (!isDone && diff > 0) ? startStr : null,
-                        nextDueDate: startStr,
+                        overdueDate: (!isDone && diff > 0) ? effDate : null,
+                        nextDueDate: effDate,
                         remainDays: diff < 0 ? Math.abs(diff) : 0
                     };
                 }
 
-                // 指定日期＋循環：每月同日
-                if (todayStr < startStr) {
-                    return {
-                        doneToday: false,
-                        overdueDays: 0,
-                        overdueDate: null,
-                        nextDueDate: startStr,
-                        remainDays: window._cfDiffDays(todayStr, startStr)
-                    };
-                }
-                const targetDay = Number(startStr.split('-')[2]) || 1;
-                const [ty, tm] = todayStr.split('-').map(Number);
-                const thisMonthDate = window._cfGetMonthlyDate(ty, tm, targetDay);
-                let lastScheduled = null;
-                let upcomingDate = thisMonthDate;
-
-                if (thisMonthDate <= todayStr) {
-                    lastScheduled = thisMonthDate;
-                    upcomingDate = window._cfGetMonthlyDate(tm === 12 ? ty + 1 : ty, tm === 12 ? 1 : tm + 1, targetDay);
-                } else {
-                    const prevDate = window._cfGetMonthlyDate(tm === 1 ? ty - 1 : ty, tm === 1 ? 12 : tm - 1, targetDay);
-                    if (prevDate >= startStr) lastScheduled = prevDate;
-                }
-
-                const isMissed = !!(lastScheduled && lastScheduled < todayStr && !taskLogs[lastScheduled]?.done);
-                const nextDueDate = (lastScheduled === todayStr && !doneToday) ? todayStr : upcomingDate;
-                return {
-                    doneToday,
-                    overdueDays: isMissed ? window._cfDiffDays(lastScheduled, todayStr) : 0,
-                    overdueDate: isMissed ? lastScheduled : null,
-                    nextDueDate,
-                    remainDays: Math.max(0, window._cfDiffDays(todayStr, nextDueDate))
-                };
-            }
-
-            if (task.type === 'interval') {
-                const n = Math.max(1, parseInt(task.intervalDays, 10) || 7);
-                if (isOnce && doneDates.length > 0) {
-                    return { doneToday, overdueDays: 0, overdueDate: null, nextDueDate: lastDone, remainDays: 0 };
-                }
-                const anchor = (!isOnce && lastDone) ? window._cfAddDays(lastDone, n) : (task.startDate || todayStr);
-                const diff = window._cfDiffDays(anchor, todayStr);
-                return {
-                    doneToday,
-                    overdueDays: diff > 0 ? diff : 0,
-                    overdueDate: diff > 0 ? anchor : null,
-                    nextDueDate: anchor,
-                    remainDays: diff < 0 ? Math.abs(diff) : 0
-                };
-            }
-
-if (task.type === 'monthly') {
-                const createdDate = task.createdDate || todayStr;
+                // 指定日期＋循環：檢查最近 35 天實際排程（含單次改期）
+                const minBound = [startStr, ...Object.values(taskMoves)].filter(Boolean).sort()[0];
                 let overdueDays = 0;
                 let overdueDate = null;
                 for (let i = 1; i <= 35; i++) {
                     const checkD = window._cfAddDays(todayStr, -i);
-                    if (checkD < createdDate) break;
+                    if (checkD < minBound) break;
                     if (window.isCleanerTaskOnDate(task, checkD)) {
                         if (!taskLogs[checkD]?.done) {
                             overdueDays = i;
@@ -25145,27 +25112,40 @@ if (task.type === 'monthly') {
                         break;
                     }
                 }
+                return { doneToday, overdueDays, overdueDate, nextDueDate: todayStr, remainDays: 0 };
+            }
+
+            if (task.type === 'interval') {
+                const n = Math.max(1, parseInt(task.intervalDays, 10) || 7);
+                if (isOnce && doneDates.length > 0) {
+                    return { doneToday, overdueDays: 0, overdueDate: null, nextDueDate: lastDone, baseDueDate: lastDone, remainDays: 0 };
+                }
+                // 關鍵：完成後用「原定循環日期」推算下一次，確保手動拖動不影響下次循環
+                const logicalDoneDates = doneDates.map(d => window._cfFindOrigDate(task.id, d)).sort();
+                const lastLogicalDone = logicalDoneDates.length ? logicalDoneDates[logicalDoneDates.length - 1] : null;
+                const baseAnchor = (!isOnce && lastLogicalDone) ? window._cfAddDays(lastLogicalDone, n) : (task.startDate || todayStr);
+                const effAnchor = taskMoves[baseAnchor] || baseAnchor;
+                const diff = window._cfDiffDays(effAnchor, todayStr);
                 return {
                     doneToday,
-                    overdueDays,
-                    overdueDate,
-                    nextDueDate: todayStr,
-                    remainDays: 0
+                    overdueDays: diff > 0 ? diff : 0,
+                    overdueDate: diff > 0 ? effAnchor : null,
+                    nextDueDate: effAnchor,
+                    baseDueDate: baseAnchor,
+                    remainDays: diff < 0 ? Math.abs(diff) : 0
                 };
             }
 
-            // type === 'weekday'
-            const wds = Array.isArray(task.weekdays) ? task.weekdays : [];
+            // monthly / weekday：依實際顯示日期（含單次拖動改期）往回檢查未完成逾期
             const createdDate = task.createdDate || todayStr;
-            const onceEnd = window._cfAddDays(createdDate, 7);
+            const minBound = [createdDate, ...Object.values(taskMoves)].filter(Boolean).sort()[0];
+            const maxLookback = task.type === 'monthly' ? 35 : (isOnce ? 30 : 14);
             let overdueDays = 0;
             let overdueDate = null;
-            const maxLookback = isOnce ? 30 : 14;
             for (let i = 1; i <= maxLookback; i++) {
                 const checkD = window._cfAddDays(todayStr, -i);
-                if (checkD < createdDate) break;
-                if (isOnce && checkD >= onceEnd) continue;
-                if (wds.includes(window._cfGetWeekday(checkD))) {
+                if (checkD < minBound) break;
+                if (window.isCleanerTaskOnDate(task, checkD)) {
                     if (!taskLogs[checkD]?.done) {
                         overdueDays = i;
                         overdueDate = checkD;
@@ -25182,8 +25162,8 @@ if (task.type === 'monthly') {
             };
         };
 
-        // 判斷任務是否應顯示在指定日期
-        window.isCleanerTaskOnDate = (task, dateStr) => {
+        // 原始循環排程判斷（不含單次拖動）
+        window._cfIsBaseTaskOnDate = (task, dateStr) => {
             const isOnce = window._cfIsOnceTask(task);
             if (task.type === 'date') {
                 const startStr = task.date || '';
@@ -25222,11 +25202,233 @@ if (task.type === 'monthly') {
                 }
                 const st = window.getCleanerTaskStatus(task, getTodayDateStr());
                 const n = Math.max(1, parseInt(task.intervalDays, 10) || 7);
-                if (dateStr === st.nextDueDate) return true;
-                const diff = window._cfDiffDays(st.nextDueDate, dateStr);
+                const baseDue = st.baseDueDate || st.nextDueDate;
+                if (dateStr === baseDue) return true;
+                const diff = window._cfDiffDays(baseDue, dateStr);
                 return diff > 0 && diff % n === 0;
             }
             return false;
+        };
+
+        // 判斷任務實際是否顯示在指定日期（優先套用單次手動拖動）
+        window.isCleanerTaskOnDate = (task, dateStr) => {
+            const taskMoves = (window.cleanerFlowData.moves || {})[task.id] || {};
+            // 1. 若有某次排程被拖動到此日期 -> 顯示
+            if (Object.values(taskMoves).includes(dateStr)) return true;
+            // 2. 若此日期原本的排程已被拖走 -> 原位隱藏
+            if (taskMoves[dateStr] && taskMoves[dateStr] !== dateStr) return false;
+            // 3. 其餘照原始排程規則顯示
+            return window._cfIsBaseTaskOnDate(task, dateStr);
+        };
+
+        // 執行單次拖動改期（不影響下次循環）
+        window.moveCleanerTaskOccurrence = (taskId, fromDate, toDate) => {
+            if (!taskId || !fromDate || !toDate || fromDate === toDate) return false;
+            const task = (window.cleanerFlowData.tasks || []).find(t => t.id === taskId);
+            if (!task) return false;
+            if (window.isCleanerTaskOnDate(task, toDate)) {
+                window.showToast(`「${task.title}」在 ${toDate} 已有排程，無需重複移動`, true);
+                return false;
+            }
+            if (!window.cleanerFlowData.moves) window.cleanerFlowData.moves = {};
+            if (!window.cleanerFlowData.moves[taskId]) window.cleanerFlowData.moves[taskId] = {};
+
+            const origDate = window._cfFindOrigDate(taskId, fromDate);
+            if (toDate === origDate) {
+                delete window.cleanerFlowData.moves[taskId][origDate];
+                if (!Object.keys(window.cleanerFlowData.moves[taskId]).length) delete window.cleanerFlowData.moves[taskId];
+            } else {
+                window.cleanerFlowData.moves[taskId][origDate] = toDate;
+            }
+
+            // 若原本該日已打勾，一併將該筆完成紀錄移到新日期
+            const tLogs = (window.cleanerFlowData.logs || {})[taskId];
+            if (tLogs && tLogs[fromDate]) {
+                tLogs[toDate] = tLogs[fromDate];
+                delete tLogs[fromDate];
+            }
+
+            window._cfJustDropped = { taskId, dateStr: toDate, at: Date.now() };
+            window.saveCleanerFlowData();
+            window.writeGalleryLog('清潔流程單次改期', task.title, `${fromDate} → ${toDate}`);
+            window.renderCleanerFlowModal();
+            window.showToast(toDate === origDate
+                ? `↩️ 已將「${task.title}」恢復原定日期 (${origDate})`
+                : `📅 已將「${task.title}」單次移至 ${toDate}（不影響下次循環）`);
+            return true;
+        };
+
+        // 拖動過程動畫控制器（支援滑鼠直接拖動＋手機長按 0.18 秒拖動）
+        window.initCleanerFlowDrag = (bodyEl) => {
+            if (!bodyEl || bodyEl.dataset.cfDragReady === '1') return;
+            bodyEl.dataset.cfDragReady = '1';
+
+            bodyEl.addEventListener('pointerdown', (e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                if (e.target.closest('button')) return; // 保留完成/編輯按鈕點擊
+                const dragEl = e.target.closest('[data-cf-drag-task]');
+                if (!dragEl) return;
+
+                const taskId = dragEl.dataset.cfDragTask;
+                const fromDate = dragEl.dataset.cfDragDate;
+                const isTouch = e.pointerType !== 'mouse';
+                const pointerId = e.pointerId;
+                const startX = e.clientX;
+                const startY = e.clientY;
+                let lastX = startX, lastY = startY;
+                let active = false;
+                let ghost = null;
+                let hoveredCell = null;
+                let originLeft = 0, originTop = 0, offX = 0, offY = 0;
+                let holdTimer = null;
+
+                const clearCellHighlight = (cell) => {
+                    if (!cell) return;
+                    cell.style.boxShadow = '';
+                    cell.style.transform = '';
+                };
+
+                const startDrag = (curX, curY) => {
+                    if (active) return;
+                    active = true;
+                    const rect = dragEl.getBoundingClientRect();
+                    originLeft = rect.left;
+                    originTop = rect.top;
+                    offX = curX - rect.left;
+                    offY = curY - rect.top;
+
+                    ghost = dragEl.cloneNode(true);
+                    ghost.style.position = 'fixed';
+                    ghost.style.left = `${originLeft}px`;
+                    ghost.style.top = `${originTop}px`;
+                    ghost.style.width = `${rect.width}px`;
+                    ghost.style.margin = '0';
+                    ghost.style.zIndex = '1700';
+                    ghost.style.pointerEvents = 'none';
+                    ghost.style.boxShadow = '0 18px 34px -8px rgba(15, 23, 42, 0.35), 0 0 0 2px #0d9488';
+                    ghost.style.willChange = 'transform';
+                    ghost.style.transition = 'transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1)';
+                    ghost.style.transform = 'translate3d(0, 0, 0) scale(1.06) rotate(-1.5deg)';
+                    document.body.appendChild(ghost);
+                    setTimeout(() => { if (ghost && active) ghost.style.transition = 'none'; }, 130);
+
+                    dragEl.style.transition = 'opacity 150ms, transform 150ms';
+                    dragEl.style.opacity = '0.28';
+                    dragEl.style.transform = 'scale(0.95)';
+                    document.body.style.userSelect = 'none';
+                    if (isTouch && navigator.vibrate) navigator.vibrate(15);
+                };
+
+                const blockTouchScroll = (ev) => { if (active) ev.preventDefault(); };
+
+                const onMove = (ev) => {
+                    if (ev.pointerId !== pointerId) return;
+                    lastX = ev.clientX;
+                    lastY = ev.clientY;
+
+                    if (!active) {
+                        const dist = Math.hypot(lastX - startX, lastY - startY);
+                        if (isTouch) {
+                            if (dist > 8) cancelAll(); // 手機滑動時視為捲頁
+                        } else if (dist > 6) {
+                            startDrag(lastX, lastY);
+                        }
+                    }
+
+                    if (!active || !ghost) return;
+                    ev.preventDefault();
+                    const dx = (lastX - offX) - originLeft;
+                    const dy = (lastY - offY) - originTop;
+                    ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.06) rotate(-1.5deg)`;
+
+                    const under = document.elementFromPoint(lastX, lastY);
+                    const cell = under?.closest('[data-cf-drop-date]') || null;
+                    if (cell !== hoveredCell) {
+                        clearCellHighlight(hoveredCell);
+                        if (cell && cell.dataset.cfDropDate !== fromDate) {
+                            cell.style.transition = 'transform 150ms, box-shadow 150ms';
+                            cell.style.boxShadow = '0 0 0 2.5px #0d9488, inset 0 0 0 240px rgba(20, 184, 166, 0.13)';
+                            cell.style.transform = 'scale(1.015)';
+                        }
+                        hoveredCell = cell;
+                    }
+                };
+
+                const cleanupListeners = () => {
+                    if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                    window.removeEventListener('pointercancel', onUp);
+                    window.removeEventListener('touchmove', blockTouchScroll);
+                    document.body.style.userSelect = '';
+                };
+
+                const flyBackAndRemove = () => {
+                    if (!ghost) return;
+                    const g = ghost;
+                    ghost = null;
+                    g.style.transition = 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms';
+                    g.style.transform = 'translate3d(0, 0, 0) scale(1) rotate(0deg)';
+                    g.style.opacity = '0.85';
+                    setTimeout(() => {
+                        g.remove();
+                        dragEl.style.opacity = '';
+                        dragEl.style.transform = '';
+                    }, 185);
+                };
+
+                const cancelAll = () => {
+                    cleanupListeners();
+                    clearCellHighlight(hoveredCell);
+                    hoveredCell = null;
+                    active = false;
+                    flyBackAndRemove();
+                };
+
+                const onUp = (ev) => {
+                    if (ev.pointerId !== pointerId) return;
+                    cleanupListeners();
+                    const dropCell = hoveredCell;
+                    clearCellHighlight(dropCell);
+                    hoveredCell = null;
+
+                    if (!active) return;
+                    active = false;
+                    window._cfSuppressClickUntil = Date.now() + 260;
+
+                    const targetDate = dropCell?.dataset?.cfDropDate || '';
+                    const taskObj = (window.cleanerFlowData.tasks || []).find(t => t.id === taskId);
+                    const canDrop = !!(targetDate && targetDate !== fromDate && taskObj && !window.isCleanerTaskOnDate(taskObj, targetDate));
+
+                    if (canDrop && ghost) {
+                        const g = ghost;
+                        ghost = null;
+                        const tRect = dropCell.getBoundingClientRect();
+                        const landDx = (tRect.left + 8) - originLeft;
+                        const landDy = (tRect.top + 28) - originTop;
+                        g.style.transition = 'transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms';
+                        g.style.transform = `translate3d(${landDx}px, ${landDy}px, 0) scale(0.95) rotate(0deg)`;
+                        g.style.opacity = '0.2';
+                        setTimeout(() => {
+                            g.remove();
+                            window.moveCleanerTaskOccurrence(taskId, fromDate, targetDate);
+                        }, 160);
+                    } else {
+                        if (targetDate && targetDate !== fromDate && taskObj) {
+                            window.showToast(`「${taskObj.title}」在 ${targetDate} 已有排程，無需重複移動`, true);
+                        }
+                        flyBackAndRemove();
+                    }
+                };
+
+                if (isTouch) {
+                    holdTimer = setTimeout(() => startDrag(lastX, lastY), 180);
+                }
+                window.addEventListener('pointermove', onMove, { passive: false });
+                window.addEventListener('pointerup', onUp);
+                window.addEventListener('pointercancel', onUp);
+                window.addEventListener('touchmove', blockTouchScroll, { passive: false });
+            });
         };
 
         window.getCleanerRuleLabel = (task) => {
@@ -25425,7 +25627,7 @@ let mainBodyHtml = '';
                         <button type="button" onclick="window._cfState.dayOffset=0; window.renderCleanerFlowModal();" class="text-xs font-mono font-black ${isToday ? 'text-teal-700' : 'text-slate-800'}">${targetDate} (${wdName}) ${isToday ? '· 今日' : ''}</button>
                         <button type="button" onclick="window._cfState.dayOffset++; window.renderCleanerFlowModal();" class="px-2.5 py-1 bg-white rounded-lg text-xs font-black text-slate-700 shadow-2xs active:scale-95">下一日 ▶</button>
                     </div>
-                    <div class="rounded-xl border ${isToday ? 'border-teal-500 ring-2 ring-teal-200/70 bg-teal-50/30' : 'border-slate-200 bg-slate-50/60'} p-2.5 space-y-2">
+<div class="rounded-xl border ${isToday ? 'border-teal-500 ring-2 ring-teal-200/70 bg-teal-50/30' : 'border-slate-400/70 bg-slate-50/60'} p-2.5 space-y-2">
                         <div class="flex items-center justify-between border-b border-slate-200/70 pb-1.5">
                             <span class="text-xs font-black text-slate-800">📋 當日清潔任務</span>
                             <span class="text-[11px] font-mono font-black ${dayTasks.length && doneCnt === dayTasks.length ? 'text-emerald-600' : 'text-slate-500'}">${dayTasks.length ? `${doneCnt}/${dayTasks.length} 完成` : '無排程'}</span>
@@ -25451,11 +25653,13 @@ const renderCompactCard = (task, dateStr) => {
                     const isOverdue = !isDone && dateStr < todayStr;
                     const od = isOverdue ? window._cfDiffDays(dateStr, todayStr) : 0;
 const tCol = window.getCleanerTaskColor(task);
+                    const isMoved = window._cfIsMovedDate(task.id, dateStr);
+                    const origDate = isMoved ? window._cfFindOrigDate(task.id, dateStr) : '';
 
                     return `
-                    <div style="${isDone ? '' : tCol.cardStyle}" class="p-2 rounded-xl border border-l-4 transition-all flex flex-col gap-1.5 ${isDone ? 'bg-emerald-50/80 border-emerald-300 border-l-emerald-500' : (isOverdue ? 'ring-1 ring-rose-500' : 'shadow-2xs')}">
+                    <div data-cf-drag-task="${window.escAttr(task.id)}" data-cf-drag-date="${dateStr}" style="${isDone ? '' : tCol.cardStyle}" class="p-2 rounded-xl border border-l-4 transition-all flex flex-col gap-1.5 cursor-grab active:cursor-grabbing select-none ${isDone ? 'bg-emerald-50/80 border-emerald-300 border-l-emerald-500' : (isOverdue ? 'ring-1 ring-rose-500' : 'shadow-2xs')}">
                         <div class="flex items-start justify-between gap-1">
-                            <span class="text-[11.5px] font-black leading-snug break-words ${isDone ? 'line-through text-slate-400' : 'text-slate-800'}">${window.esc(task.title)}</span>
+                            <span class="text-[11.5px] font-black leading-snug break-words ${isDone ? 'line-through text-slate-400' : 'text-slate-800'}">${isMoved ? `<span title="原定 ${origDate}，單次改期" class="text-teal-700 mr-0.5">↪</span>` : ''}${window.esc(task.title)}</span>
                             <button type="button" onclick="window.openCleanerTaskEditor('${window.jsAttr(task.id)}')" class="p-0.5 text-slate-400 hover:text-blue-600 shrink-0" title="編輯">
                                 <i data-lucide="edit-3" class="w-3 h-3"></i>
                             </button>
@@ -25483,8 +25687,8 @@ const tCol = window.getCleanerTaskColor(task);
                                 const dayTasks = tasks.filter(t => window.isCleanerTaskOnDate(t, day.dStr));
                                 const doneCnt = dayTasks.filter(t => logs[t.id]?.[day.dStr]?.done).length;
                                 return `
-                                <div class="rounded-xl border flex flex-col min-h-[340px] ${day.isToday ? 'border-teal-500 ring-2 ring-teal-200/70 bg-teal-50/40' : 'border-slate-200 bg-slate-50/70'} overflow-hidden">
-                                    <div class="px-2 py-1.5 border-b ${day.isToday ? 'bg-teal-600 text-white border-teal-600' : 'bg-white text-slate-800 border-slate-200'} flex items-center justify-between shrink-0">
+<div data-cf-drop-date="${day.dStr}" class="rounded-xl border flex flex-col min-h-[340px] ${day.isToday ? 'border-teal-500 ring-2 ring-teal-200/70 bg-teal-50/40' : 'border-slate-400/70 bg-slate-50/70'} overflow-hidden">
+                                    <div class="px-2 py-1.5 border-b ${day.isToday ? 'bg-teal-600 text-white border-teal-600' : 'bg-white text-slate-800 border-slate-300'} flex items-center justify-between shrink-0">
                                         <div class="flex items-center gap-1">
                                             <span class="text-xs font-black">${day.wdName}</span>
                                             <span class="text-[10.5px] font-mono ${day.isToday ? 'text-teal-100' : 'text-slate-500'} font-bold">${day.short}</span>
@@ -25506,7 +25710,7 @@ const tCol = window.getCleanerTaskColor(task);
                 const firstWd = new Date(Date.UTC(y, m, 1)).getUTCDay();
                 const daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
                 let cellsHtml = '';
-                for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-slate-50/40 rounded-lg"></div>`;
+for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-slate-100/50 border border-dashed border-slate-300/70 rounded-lg"></div>`;
                 for (let d = 1; d <= daysInMonth; d++) {
                     const dStr = `${y}-${pad(m + 1)}-${pad(d)}`;
                     const dTasks = tasks.filter(t => window.isCleanerTaskOnDate(t, dStr));
@@ -25519,24 +25723,25 @@ const tCol = window.getCleanerTaskColor(task);
                         ? `<span class="text-[9px] font-mono font-black px-1 rounded ${dDone === dTasks.length ? 'bg-emerald-500 text-white' : (hasOverdue ? 'bg-rose-500 text-white' : 'bg-teal-600 text-white')}">${dDone}/${dTasks.length}</span>`
                         : '';
 
-// 每格最多顯示 5 行任務（同名同色，支援自定顏色）
+// 每格最多顯示 5 行任務（同名同色，支援自定顏色＋拖動改期）
                     const taskLinesHtml = dTasks.slice(0, 5).map(t => {
                         const isDone = !!logs[t.id]?.[dStr]?.done;
                         const isOd = !isDone && dStr < todayStr;
+                        const isMoved = window._cfIsMovedDate(t.id, dStr);
                         const tCol = window.getCleanerTaskColor(t);
                         const lineCls = isDone
                             ? 'bg-emerald-50 text-emerald-700 line-through border-emerald-300 opacity-75'
                             : `font-bold ${isOd ? 'ring-1 ring-rose-500' : ''}`;
-                        const prefix = isDone ? '✔ ' : (isOd ? '⚠ ' : '');
-                        return `<div style="${isDone ? '' : tCol.pillStyle}" class="text-[9.5px] leading-tight px-1 py-[1px] rounded border truncate w-full ${lineCls}">${prefix}${window.esc(t.title)}</div>`;
+                        const prefix = (isMoved ? '↪' : '') + (isDone ? '✔ ' : (isOd ? '⚠ ' : ''));
+                        return `<div data-cf-drag-task="${window.escAttr(t.id)}" data-cf-drag-date="${dStr}" style="${isDone ? '' : tCol.pillStyle}" class="text-[9.5px] leading-tight px-1 py-[1px] rounded border truncate w-full cursor-grab active:cursor-grabbing select-none ${lineCls}">${prefix}${window.esc(t.title)}</div>`;
                     }).join('');
                     const moreHtml = dTasks.length > 5
                         ? `<div class="text-[8.5px] font-mono font-black text-teal-600 text-right leading-none">+${dTasks.length - 5} 項</div>`
                         : '';
 
-cellsHtml += `
-                    <button type="button" onclick="window._cfState.selectedDate = (window._cfState.selectedDate === '${dStr}' ? '' : '${dStr}'); window.renderCleanerFlowModal();"
-                        class="min-h-[112px] p-1 rounded-lg border text-left flex flex-col justify-start gap-0.5 transition-all ${isSel ? 'border-teal-600 ring-2 ring-teal-300 bg-teal-50/70' : (isToday ? 'border-blue-400 bg-blue-50/40' : 'border-slate-200 bg-white hover:bg-slate-50')}">
+                    cellsHtml += `
+                    <div role="button" tabindex="0" data-cf-drop-date="${dStr}" onclick="if(Date.now()<(window._cfSuppressClickUntil||0))return; window._cfState.selectedDate = (window._cfState.selectedDate === '${dStr}' ? '' : '${dStr}'); window.renderCleanerFlowModal();"
+                        class="min-h-[112px] p-1 rounded-lg border text-left flex flex-col justify-start gap-0.5 cursor-pointer transition-all ${isSel ? 'border-teal-600 ring-2 ring-teal-300 bg-teal-50/70' : (isToday ? 'border-blue-500 ring-1 ring-blue-200 bg-blue-50/40' : 'border-slate-400/70 bg-white hover:bg-slate-50 hover:border-slate-400')}">
                         <div class="flex items-center justify-between w-full mb-0.5 shrink-0">
                             <span class="text-[11px] font-mono font-black ${isToday ? 'text-blue-600' : 'text-slate-700'}">${d}</span>
                             ${badgeHtml}
@@ -25545,7 +25750,7 @@ cellsHtml += `
                             ${taskLinesHtml}
                             ${moreHtml}
                         </div>
-                    </button>`;
+                    </div>`;
                 }
 
 const selTasks = st.selectedDate ? tasks.filter(t => window.isCleanerTaskOnDate(t, st.selectedDate)) : [];
@@ -25610,13 +25815,31 @@ const widthCls = (st.viewMode === 'week' || st.viewMode === 'month') ? 'max-w-[9
                 btn.className = `px-2.5 py-0.5 rounded-md text-[11px] font-black transition-colors ${isAct ? 'bg-teal-600 text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`;
             });
 
-            // 只更新內容區並保留捲動位置
+// 只更新內容區並保留捲動位置
             const bodyEl = card.querySelector('#cfModalBody');
             if (bodyEl) {
                 const prevScroll = bodyEl.scrollTop;
                 bodyEl.innerHTML = `${overdueBannerHtml}${mainBodyHtml}`;
                 bodyEl.scrollTop = prevScroll;
                 if (window.lucide) lucide.createIcons({ root: bodyEl });
+                window.initCleanerFlowDrag(bodyEl);
+
+                // 剛拖動落地的任務播放短暫彈跳定格動畫
+                if (window._cfJustDropped && (Date.now() - window._cfJustDropped.at) < 1200) {
+                    const { taskId, dateStr } = window._cfJustDropped;
+                    window._cfJustDropped = null;
+                    const landed = bodyEl.querySelector(`[data-cf-drag-task="${CSS.escape(taskId)}"][data-cf-drag-date="${CSS.escape(dateStr)}"]`);
+                    if (landed && landed.animate) {
+                        landed.animate(
+                            [
+                                { transform: 'scale(0.9)', opacity: 0.5 },
+                                { transform: 'scale(1.05)', opacity: 1 },
+                                { transform: 'scale(1)', opacity: 1 }
+                            ],
+                            { duration: 240, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+                        );
+                    }
+                }
             }
         };
 
@@ -25839,8 +26062,9 @@ window.selectCleanerTaskColor = (hex) => {
 
         window.deleteCleanerTask = (taskId) => {
             window.showConfirm('刪除排程', '確定要刪除這個清潔流程項目嗎？', () => {
-                window.cleanerFlowData.tasks = (window.cleanerFlowData.tasks || []).filter(t => t.id !== taskId);
+window.cleanerFlowData.tasks = (window.cleanerFlowData.tasks || []).filter(t => t.id !== taskId);
                 if (window.cleanerFlowData.logs) delete window.cleanerFlowData.logs[taskId];
+                if (window.cleanerFlowData.moves) delete window.cleanerFlowData.moves[taskId];
                 window.saveCleanerFlowData();
                 document.getElementById('cleanerTaskEditModal')?.remove();
                 window.renderCleanerFlowModal();
