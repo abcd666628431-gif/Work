@@ -4074,8 +4074,9 @@ ${isClean ? `
                     .filter(m => !isFilterOn || checkedSet.has(m))
             ));
 
-            if (dutyMembers.length === 0) {
-                if (!silent) window.showToast("⚠️ 請先在「名單」勾選今日出勤人員！", true);
+const hasCsDayRoster = !isClean && Object.values((window.csWeeklyRosterStore && window.csWeeklyRosterStore[targetDateStr]) || {}).some(v => v && String(v).trim() !== '');
+            if (dutyMembers.length === 0 && !hasCsDayRoster) {
+                if (!silent) window.showToast("⚠️ 請先在「名單」勾選今日出勤人員，或在 7日更表填入班次！", true);
                 return;
             }
 
@@ -4431,12 +4432,87 @@ const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8
                             bucket.items.push(msg);
                         };
 
-                        if (slotTrace) {
+if (slotTrace) {
                             const tags = [];
                             if (isEarlyMorningSlot) tags.push('06:30-08:00 早班保障（魚檔3人＋核心各1人，機動可兼崗）');
                             if (isFishUnlimitedSlot) tags.push('尖峰時段（禁休＋魚檔解除3人上限）');
                             if (isEveningGardenOptional) tags.push('19:00-22:00 花園仔無人可留空');
                             slotTrace.ruleTags = tags;
+                        }
+
+                        // 🌙 客服專屬規則：19:30-22:00 只排「一樓大清點 (pt_2)」與「地面層 大清點 (pt_6)」各 1 人
+                        const isCsNightCleanSlot = !isClean && slotStartM >= (19 * 60 + 30) && slotEndM <= (22 * 60);
+                        if (isCsNightCleanSlot) {
+                            if (slotTrace) {
+                                slotTrace.ruleTags = ['19:30-22:00 夜間大清（僅一樓大清、地面大清各 1 人）'];
+                            }
+                            const nightLocs = ['pt_2', 'pt_6'].filter(id => Array.isArray(slotAssigned[id]));
+                            const unplacedList = [];
+
+                            // 1. 優先延續上一段已在大清崗位的人員（確保 19:30~22:00 連續不換位）
+                            nightLocs.forEach(locId => {
+                                if (slotAssigned[locId].length >= 1) return;
+                                const contMember = workingNow.find(m => !placedMembers.has(m) && prevLocOfMember.get(m) === locId);
+                                if (contMember) {
+                                    slotAssigned[locId].push(contMember);
+                                    placedMembers.add(contMember);
+                                    logStep('S1', '夜間大清專屬排班（19:30-22:00）', 'indigo', `${contMember} → 【${getLocLabel(locId)}】（延續上段大清崗位）`);
+                                }
+                            });
+
+                            // 2. 若有人將一樓大清 / 地面大清設為第 1~3 優先，依優先順位補齊
+                            [0, 1, 2].forEach(rankIdx => {
+                                nightLocs.forEach(locId => {
+                                    if (slotAssigned[locId].length >= 1) return;
+                                    const cands = workingNow
+                                        .filter(m => !placedMembers.has(m) && planMap.get(m)?.prefs?.[rankIdx] === locId)
+                                        .sort((a, b) => {
+                                            const aBoard = getBoardOrderIdx(rankIdx, locId, a);
+                                            const bBoard = getBoardOrderIdx(rankIdx, locId, b);
+                                            if (aBoard !== bBoard) return aBoard - bBoard;
+                                            return (memberIndexMap.get(a) ?? 999) - (memberIndexMap.get(b) ?? 999);
+                                        });
+                                    if (cands.length > 0) {
+                                        const pick = cands[0];
+                                        slotAssigned[locId].push(pick);
+                                        placedMembers.add(pick);
+                                        logStep('S1', '夜間大清專屬排班（19:30-22:00）', 'indigo', `${pick} → 【${getLocLabel(locId)}】（第 ${rankIdx + 1} 優先）`);
+                                    }
+                                });
+                            });
+
+                            // 3. 其餘尚缺的大清點，從剩餘在班人員依序補滿各 1 人
+                            nightLocs.forEach(locId => {
+                                if (slotAssigned[locId].length >= 1) return;
+                                const remain = workingNow
+                                    .filter(m => !placedMembers.has(m))
+                                    .sort((a, b) => (memberIndexMap.get(a) ?? 999) - (memberIndexMap.get(b) ?? 999));
+                                if (remain.length > 0) {
+                                    const pick = remain[0];
+                                    slotAssigned[locId].push(pick);
+                                    placedMembers.add(pick);
+                                    logStep('S1', '夜間大清專屬排班（19:30-22:00）', 'teal', `${pick} → 【${getLocLabel(locId)}】（補齊夜間大清 1 人）`);
+                                }
+                            });
+
+                            // 4. 若 19:30-22:00 在班超過 2 人，不排入其他崗位
+                            workingNow.forEach(m => {
+                                if (placedMembers.has(m)) return;
+                                const reason = '19:30-22:00 僅排一樓大清與地面大清各 1 人，其餘崗位不排人';
+                                unplacedList.push({ member: m, reason });
+                                logStep('S1', '夜間大清專屬排班（19:30-22:00）', 'amber', `⏸️ ${m} 未分配：${reason}`);
+                            });
+
+                            const emptyCores = nightLocs.filter(locId => slotAssigned[locId].length < 1);
+                            if (slotTrace) {
+                                slotTrace.emptyCores = emptyCores.map(locId => `${getLocLabel(locId)}(${slotAssigned[locId].length}/1)`);
+                                slotTrace.unplaced = unplacedList;
+                                slotTrace.assignedSnapshot = {};
+                                allLocIds.forEach(locId => {
+                                    slotTrace.assignedSnapshot[locId] = [...(slotAssigned[locId] || [])];
+                                });
+                            }
+                            return { emptyCores, unplacedList };
                         }
 
                         // 機動資格與後備池（清潔：第 1 優先為機動者直接進後備池，絕不搶佔非機動人員崗位）
@@ -5037,39 +5113,90 @@ const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8
                             if (sk.startsWith(`cs_${targetDateStr}_`)) delete splitHoursState[sk];
                         });
 
-                        const activeCsDutyMembers = dutyMembers.filter(m => m !== '周靜儀');
-                        const dayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStore[targetDateStr]) || {};
+const rawDayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStore[targetDateStr]) || {};
+                        const normalizedDayRoster = {};
+                        Object.entries(rawDayRosterMap).forEach(([rawName, shiftVal]) => {
+                            const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(rawName) : String(rawName || '').trim();
+                            const cleanVal = String(shiftVal || '').trim();
+                            if (canon && cleanVal) normalizedDayRoster[canon] = cleanVal;
+                        });
+
+                        const hasDayRoster = Object.keys(normalizedDayRoster).length > 0;
+                        const hasManualChow = Object.keys(preservedChowHalf).length > 0;
+
+                        // 當 7日更表該日有填寫時：以 7日更表人員為優先來源，不受「名單」漏勾限制
+                        const candidateMembers = hasDayRoster
+                            ? Array.from(new Set([...Object.keys(normalizedDayRoster), ...dutyMembers]))
+                            : [...dutyMembers];
+                        const activeCsDutyMembers = candidateMembers.filter(m => {
+                            if (m === '周靜儀') {
+                                // 若畫面上已有手動排定周靜儀，維持原樣保留；否則若 7日更表有排她上班則照更表排
+                                return !hasManualChow && hasDayRoster && normalizedDayRoster[m] && normalizedDayRoster[m] !== 'OFF';
+                            }
+                            return true;
+                        });
+                        activeCsDutyMembers.forEach((m, idx) => {
+                            if (!memberIndexMap.has(m)) memberIndexMap.set(m, idx);
+                        });
+
                         const presetsList = window.getCsShiftPresets ? window.getCsShiftPresets() : [];
                         const planMap = new Map();
 
                         const parsedList = activeCsDutyMembers.map((m, mIdx) => {
                             const prof = window.getMemberProfile(m);
-                            const rosterShiftId = dayRosterMap[m];
-                            if (rosterShiftId === 'OFF') {
-                                return { m, mIdx, isOff: true, shiftIntervals: [], manualRest: [], targetRestMins: 0, prefs: [], primaryLoc: '' };
+                            const rosterShiftId = normalizedDayRoster[m] || '';
+
+                            // 1. 7日更表標記 OFF → 休假
+                            if (rosterShiftId.toUpperCase() === 'OFF') {
+                                return { m, mIdx, isOff: true, offReason: '7日更表：OFF（休假）', shiftIntervals: [], manualRest: [], targetRestMins: 0, prefs: [], primaryLoc: '' };
+                            }
+                            // 2. 該日已有填寫 7日更表，但此人當天留空 → 視為未排班，不亂塞預設班次
+                            if (hasDayRoster && !rosterShiftId) {
+                                return { m, mIdx, isOff: true, offReason: '7日更表：當日未排班', shiftIntervals: [], manualRest: [], targetRestMins: 0, prefs: [], primaryLoc: '' };
                             }
 
                             let shiftIntervals = [];
                             let restDurHours = null;
+                            let shiftSource = '';
 
-                            const matchedPreset = presetsList.find(p => p.id === rosterShiftId);
-                            if (matchedPreset && matchedPreset.time) {
-                                shiftIntervals = parseTimePairs(matchedPreset.time);
-                                restDurHours = parseFloat(matchedPreset.rest) || 0;
+                            // 3. 優先匹配 7日更表班次（支援 ID、班次名稱或直接寫時間區間）
+                            if (rosterShiftId) {
+                                const matchedPreset = presetsList.find(p =>
+                                    p.id === rosterShiftId ||
+                                    String(p.code || '').trim().toLowerCase() === rosterShiftId.toLowerCase()
+                                );
+                                if (matchedPreset && matchedPreset.time) {
+                                    const normPresetTime = window._normalizeCsTimeRange ? (window._normalizeCsTimeRange(matchedPreset.time) || matchedPreset.time) : matchedPreset.time;
+                                    shiftIntervals = parseTimePairs(normPresetTime);
+                                    const parsedRest = parseFloat(matchedPreset.rest);
+                                    restDurHours = !isNaN(parsedRest) ? parsedRest : null;
+                                    shiftSource = `7日更表·${matchedPreset.code}`;
+                                } else {
+                                    const directNorm = window._normalizeCsTimeRange ? (window._normalizeCsTimeRange(rosterShiftId) || rosterShiftId) : rosterShiftId;
+                                    const directPairs = parseTimePairs(directNorm);
+                                    if (directPairs.length > 0) {
+                                        shiftIntervals = directPairs;
+                                        shiftSource = '7日更表·自訂時段';
+                                    }
+                                }
                             }
 
-                            const specialSched = (prof.futureSchedules || []).find(sc => sc.date === targetDateStr);
-                            if (specialSched) {
-                                if (specialSched.shiftTime) {
-                                    const pairs = parseTimePairs(specialSched.shiftTime);
-                                    if (pairs.length > 0) shiftIntervals = pairs;
+                            // 4. 只有「7日更表沒有指定時段」時，才退回個人特殊排程 / 固定時間 / 預設班次
+                            if (shiftIntervals.length === 0) {
+                                const specialSched = (prof.futureSchedules || []).find(sc => sc.date === targetDateStr);
+                                if (specialSched) {
+                                    if (specialSched.shiftTime) {
+                                        const pairs = parseTimePairs(specialSched.shiftTime);
+                                        if (pairs.length > 0) { shiftIntervals = pairs; shiftSource = '個人特殊排程'; }
+                                    }
+                                    const spRest = specialSched.restDurationNum || parseFloat(specialSched.restHours) || 0;
+                                    if (spRest > 0) restDurHours = spRest;
                                 }
-                                const spRest = specialSched.restDurationNum || parseFloat(specialSched.restHours) || 0;
-                                if (spRest > 0) restDurHours = spRest;
                             }
 
                             if (shiftIntervals.length === 0 && prof.fixedShiftTime) {
                                 shiftIntervals = parseTimePairs(prof.fixedShiftTime);
+                                if (shiftIntervals.length > 0) shiftSource = '個人固定班次';
                             }
                             if (restDurHours === null && prof.fixedRestHours !== undefined && prof.fixedRestHours !== '' && !isNaN(parseFloat(prof.fixedRestHours))) {
                                 restDurHours = parseFloat(prof.fixedRestHours);
@@ -5082,6 +5209,7 @@ const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8
                                 ];
                                 const [defIvs, defR] = defaultShifts[mIdx % defaultShifts.length];
                                 shiftIntervals = defIvs;
+                                shiftSource = '預設輪班';
                                 if (restDurHours === null) restDurHours = defR;
                             }
                             if (restDurHours === null) {
@@ -5098,6 +5226,7 @@ const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8
                                 m,
                                 mIdx,
                                 isOff: false,
+                                shiftSource,
                                 shiftIntervals,
                                 manualRest,
                                 targetRestMins: Math.round(restDurHours * 60),
@@ -5112,9 +5241,9 @@ const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8
                                 traceMembers.push({
                                     name: item.m,
                                     gender: '',
-                                    shiftText: 'OFF（休假）',
+                                    shiftText: item.offReason || 'OFF（休假）',
                                     restText: '—',
-                                    restSource: '更表休假',
+                                    restSource: '7日更表',
                                     prefsText: '—',
                                     unplacedEvents: []
                                 });
@@ -5136,7 +5265,7 @@ const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8
                             traceMembers.push({
                                 name: item.m,
                                 gender: '',
-                                shiftText: fmtIntervals(item.shiftIntervals),
+                                shiftText: item.shiftSource ? `${fmtIntervals(item.shiftIntervals)} [${item.shiftSource}]` : fmtIntervals(item.shiftIntervals),
                                 restText: fmtIntervals(restIntervals),
                                 restSource: item.manualRest.length > 0 ? '手動指定' : '系統錯峰(避開13-15/19-22)',
                                 prefsText: item.prefs.length ? item.prefs.map((l, i) => `${i + 1}.${getLocLabel(l)}`).join(' → ') : '未設定',
@@ -16591,28 +16720,108 @@ window._csRosterDebounceTimer = null;
             `;
         };
 
-        // 🌟 產生班次時間設定面板 HTML
+// 靜態色系表（供新增自訂時段輪替，避免動態拼接造成閃白）
+        const CS_PRESET_COLOR_THEMES = [
+            { bg: 'bg-sky-100',     cellBg: 'bg-sky-50',     text: 'text-sky-800',     border: 'border-sky-300',     activeRing: 'ring-sky-500' },
+            { bg: 'bg-emerald-100', cellBg: 'bg-emerald-50', text: 'text-emerald-800', border: 'border-emerald-300', activeRing: 'ring-emerald-500' },
+            { bg: 'bg-purple-100',  cellBg: 'bg-purple-50',  text: 'text-purple-800',  border: 'border-purple-300',  activeRing: 'ring-purple-500' },
+            { bg: 'bg-amber-100',   cellBg: 'bg-amber-50',   text: 'text-amber-900',   border: 'border-amber-300',   activeRing: 'ring-amber-500' },
+            { bg: 'bg-rose-100',    cellBg: 'bg-rose-50',    text: 'text-rose-800',    border: 'border-rose-300',    activeRing: 'ring-rose-500' },
+            { bg: 'bg-teal-100',    cellBg: 'bg-teal-50',    text: 'text-teal-800',    border: 'border-teal-300',    activeRing: 'ring-teal-500' },
+            { bg: 'bg-indigo-100',  cellBg: 'bg-indigo-50',  text: 'text-indigo-800',  border: 'border-indigo-300',  activeRing: 'ring-indigo-500' },
+            { bg: 'bg-orange-100',  cellBg: 'bg-orange-50',  text: 'text-orange-900',  border: 'border-orange-300',  activeRing: 'ring-orange-500' },
+            { bg: 'bg-cyan-100',    cellBg: 'bg-cyan-50',    text: 'text-cyan-900',    border: 'border-cyan-300',    activeRing: 'ring-cyan-500' },
+            { bg: 'bg-fuchsia-100', cellBg: 'bg-fuchsia-50', text: 'text-fuchsia-800', border: 'border-fuchsia-300', activeRing: 'ring-fuchsia-500' }
+        ];
+
+        window.calcCsWorkHoursText = (timeStr, restStr) => {
+            const norm = String(timeStr || '').replace(/[～~—–－至到]/g, '-').replace(/：/g, ':');
+            const m = norm.match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
+            if (!m) return '7h';
+            const startM = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+            let endM = parseInt(m[3], 10) * 60 + parseInt(m[4], 10);
+            if (endM <= startM) endM += 1440;
+            const restH = parseFloat(restStr) || 0;
+            return `${Math.max(0, parseFloat(((endM - startM) / 60 - restH).toFixed(1)))}h`;
+        };
+
+        window.addCsPresetItem = () => {
+            const presets = window.getCsShiftPresets();
+            const theme = CS_PRESET_COLOR_THEMES[presets.length % CS_PRESET_COLOR_THEMES.length];
+            const newId = 'S_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 4);
+            const newItem = {
+                id: newId,
+                code: `班次${presets.length + 1}`,
+                time: '09:00-17:00',
+                work: '7h',
+                rest: '1h',
+                ...theme
+            };
+            presets.push(newItem);
+            window.activeCsShiftBrush = newId;
+            window.saveCsWeeklyRosterData();
+
+            const panel = document.getElementById('csRosterPresetPanel');
+            if (panel) panel.innerHTML = window.buildCsPresetsPanelHtml();
+            const brushBox = document.getElementById('csRosterBrushContainer');
+            if (brushBox) brushBox.innerHTML = window.buildCsBrushButtonsHtml();
+            window.showToast(`✅ 已新增「${newItem.code}」，可直接修改名稱與時間`);
+        };
+
+        window.removeCsPresetItem = (idx) => {
+            const presets = window.getCsShiftPresets();
+            if (presets.length <= 1) return window.showToast('⚠️ 至少需保留 1 個班次時段', true);
+            const target = presets[idx];
+            if (!target) return;
+
+            window.showConfirm('刪除班次時段', `確定要刪除「${target.code} (${target.time})」嗎？`, () => {
+                const removed = presets.splice(idx, 1)[0];
+                if (removed && window.activeCsShiftBrush === removed.id) {
+                    window.activeCsShiftBrush = presets[0]?.id || 'OFF';
+                }
+                window.saveCsWeeklyRosterData();
+                const panel = document.getElementById('csRosterPresetPanel');
+                if (panel) panel.innerHTML = window.buildCsPresetsPanelHtml();
+                const brushBox = document.getElementById('csRosterBrushContainer');
+                if (brushBox) brushBox.innerHTML = window.buildCsBrushButtonsHtml();
+                window.refreshCsRosterViewOnly();
+                window.showToast(`🗑️ 已刪除班次「${removed?.code || ''}」`);
+            });
+        };
+
+        // 🌟 產生班次時間設定面板 HTML（含刪除與「＋ 新增其他時段」）
         window.buildCsPresetsPanelHtml = () => {
             const presets = window.getCsShiftPresets();
-            return presets.map((p, idx) => `
-                <div class="p-2 rounded-lg border ${p.border} ${p.bg} space-y-1.5">
-                    <div class="flex items-center justify-between">
-                        <span class="text-[10.5px] font-black ${p.text}">班次名稱：</span>
-                        <input type="text" value="${p.code}" oninput="window.updateCsPresetItem(${idx}, 'code', this.value)" class="w-20 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-xs font-black text-center text-slate-800 focus:outline-none focus:border-indigo-500">
+            const cardsHtml = presets.map((p, idx) => `
+                <div class="p-2 rounded-lg border ${p.border} ${p.bg} space-y-1.5 relative">
+                    <div class="flex items-center justify-between gap-1">
+                        <span class="text-[10.5px] font-black ${p.text} shrink-0">班次名稱：</span>
+                        <div class="flex items-center gap-1">
+                            <input type="text" value="${window.escAttr(p.code)}" oninput="window.updateCsPresetItem(${idx}, 'code', this.value)" class="w-20 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-xs font-black text-center text-slate-800 focus:outline-none focus:border-indigo-500">
+                            ${presets.length > 1 ? `<button type="button" onclick="window.removeCsPresetItem(${idx})" class="w-5 h-5 rounded bg-white/80 hover:bg-rose-500 hover:text-white text-slate-400 border border-slate-200 text-[10px] font-black flex items-center justify-center shrink-0 transition-colors" title="刪除此時段">✕</button>` : ''}
+                        </div>
                     </div>
                     <div class="flex items-center justify-between">
                         <span class="text-[10.5px] font-bold ${p.text}">起訖時間：</span>
-                        <input type="text" value="${p.time}" placeholder="07:00-15:00" oninput="window.updateCsPresetItem(${idx}, 'time', this.value)" class="w-28 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-center text-slate-800 focus:outline-none focus:border-indigo-500">
+                        <input type="text" value="${window.escAttr(p.time)}" placeholder="07:00-15:00" oninput="window.updateCsPresetItem(${idx}, 'time', this.value)" class="w-28 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-center text-slate-800 focus:outline-none focus:border-indigo-500">
                     </div>
                     <div class="flex items-center justify-between">
                         <span class="text-[10.5px] font-bold ${p.text}">休息時數：</span>
                         <div class="flex items-center gap-1">
-                            <input type="text" value="${p.rest}" placeholder="1h" oninput="window.updateCsPresetItem(${idx}, 'rest', this.value)" class="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-center text-slate-800 focus:outline-none focus:border-indigo-500">
+                            <input type="text" value="${window.escAttr(p.rest)}" placeholder="1h" oninput="window.updateCsPresetItem(${idx}, 'rest', this.value)" class="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-center text-slate-800 focus:outline-none focus:border-indigo-500">
                             <span id="cs-preset-work-label-${idx}" class="text-[10px] font-mono font-black ${p.text}">(上${p.work})</span>
                         </div>
                     </div>
                 </div>
             `).join('');
+
+            const addCardHtml = `
+                <button type="button" onclick="window.addCsPresetItem()" class="min-h-[86px] p-2 rounded-lg border-2 border-dashed border-indigo-300 bg-indigo-50/40 hover:bg-indigo-50 hover:border-indigo-500 text-indigo-700 flex flex-col items-center justify-center gap-1 transition-all active:scale-95">
+                    <span class="w-6 h-6 rounded-full bg-indigo-600 text-white text-sm font-black flex items-center justify-center leading-none">＋</span>
+                    <span class="text-xs font-black">新增其他時段</span>
+                </button>`;
+
+            return cardsHtml + addCardHtml;
         };
 
         // 🌟 產生 7 日表頭與表身 HTML（使用原生 SVG 閃電圖示，絕不觸發 lucide 重繪閃爍）
@@ -16841,12 +17050,472 @@ window.clearCurrentWeekCsRoster = () => {
             modal.classList.add('flex');
         };
 
-        window.closeCsWeeklyRosterModal = () => {
+window.closeCsWeeklyRosterModal = () => {
             const modal = $('csWeeklyRosterModal');
             if (modal) {
                 modal.classList.add('hidden');
                 modal.classList.remove('flex');
             }
+        };
+
+        // ==========================================
+        // 📥 客服 7日班次更表匯入引擎（支援 CSV / Excel / JSON / 直接貼上）
+        // ==========================================
+        window._csImportParsedCache = null;
+
+        window._normalizeCsTimeRange = (rawStr) => {
+            const norm = String(rawStr || '').replace(/[～~—–－至到]/g, '-').replace(/：/g, ':');
+            const mColon = norm.match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
+            if (mColon) {
+                return `${pad(Number(mColon[1]))}:${pad(Number(mColon[2]))}-${pad(Number(mColon[3]))}:${pad(Number(mColon[4]))}`;
+            }
+            const mCompact = norm.match(/\b(\d{2})(\d{2})\s*-\s*(\d{2})(\d{2})\b/);
+            if (mCompact) {
+                return `${mCompact[1]}:${mCompact[2]}-${mCompact[3]}:${mCompact[4]}`;
+            }
+            return '';
+        };
+
+        window._parseCsImportDateHeader = (rawHeader, weekDays) => {
+            const s = String(rawHeader || '').trim();
+            if (!s) return '';
+            const fullM = s.match(/(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
+            if (fullM) return `${fullM[1]}-${pad(Number(fullM[2]))}-${pad(Number(fullM[3]))}`;
+
+            const mdM = s.match(/(\d{1,2})[\/\-月.](\d{1,2})/);
+            if (mdM) {
+                const mNum = Number(mdM[1]), dNum = Number(mdM[2]);
+                if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+                    const hitInWeek = weekDays.find(w => w.shortDate === `${pad(mNum)}/${pad(dNum)}`);
+                    if (hitInWeek) return hitInWeek.dateStr;
+                    const baseYear = Number(weekDays[0]?.dateStr?.slice(0, 4)) || new Date().getFullYear();
+                    return `${baseYear}-${pad(mNum)}-${pad(dNum)}`;
+                }
+            }
+
+            const wdMap = { '一': 0, '二': 1, '三': 2, '四': 3, '五': 4, '六': 5, '日': 6, '天': 6, 'mon': 0, 'tue': 1, 'wed': 2, 'thu': 3, 'fri': 4, 'sat': 5, 'sun': 6 };
+            const low = s.toLowerCase();
+            for (const [k, idx] of Object.entries(wdMap)) {
+                if (low === k || low === `週${k}` || low === `星期${k}` || low === `周${k}`) {
+                    return weekDays[idx]?.dateStr || '';
+                }
+            }
+            return '';
+        };
+
+        window._parseCsvLinesSafe = (text) => {
+            const rows = [];
+            const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim() !== '');
+            const sep = (lines[0] && lines[0].includes('\t') && !lines[0].includes(',')) ? '\t' : ',';
+            for (const line of lines) {
+                const cols = [];
+                let cur = '', inQ = false;
+                for (let i = 0; i < line.length; i++) {
+                    const ch = line[i];
+                    if (ch === '"') {
+                        if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+                        else inQ = !inQ;
+                    } else if (ch === sep && !inQ) {
+                        cols.push(cur.trim());
+                        cur = '';
+                    } else {
+                        cur += ch;
+                    }
+                }
+                cols.push(cur.trim());
+                rows.push(cols);
+            }
+            return rows;
+        };
+
+        window.parseCsRosterImportText = (rawText) => {
+            const cleaned = String(rawText || '')
+                .replace(/^\uFEFF/, '')
+                .trim()
+                .replace(/^```(?:json|csv|txt)?\s*/i, '')
+                .replace(/\s*```$/i, '')
+                .trim();
+
+            if (!cleaned) return { ok: false, error: '請先上傳檔案或貼上更表內容' };
+
+            const weekDays = window.getCsWeekDates(window.csRosterWeekOffset);
+            const existingPresets = window.getCsShiftPresets();
+            const existingMembers = (Array.isArray(csMembersStore) && csMembersStore.length) ? csMembersStore : teamMembers;
+            const rawEntries = []; // { dateStr, memberName, rawToken }
+            const incomingPresetDefs = []; // { code, time, rest }
+
+            if (cleaned.startsWith('{') || cleaned.startsWith('[')) {
+                let obj;
+                try {
+                    obj = JSON.parse(cleaned);
+                } catch (e) {
+                    return { ok: false, error: `JSON 格式語法錯誤：${e.message}` };
+                }
+
+                if (Array.isArray(obj.presets)) {
+                    obj.presets.forEach(p => {
+                        if (p && (p.code || p.time)) {
+                            incomingPresetDefs.push({
+                                code: String(p.code || '').trim(),
+                                time: window._normalizeCsTimeRange(p.time || ''),
+                                rest: String(p.rest || '').trim()
+                            });
+                        }
+                    });
+                }
+
+                const rosterNode = (obj && typeof obj === 'object' && !Array.isArray(obj) && obj.roster && typeof obj.roster === 'object') ? obj.roster : obj;
+                if (Array.isArray(rosterNode)) {
+                    rosterNode.forEach(row => {
+                        if (!row || typeof row !== 'object') return;
+                        const nameKey = Object.keys(row).find(k => /^(姓名|人名|成員|員工|name|staff)$/i.test(k.trim()));
+                        const rawName = nameKey ? String(row[nameKey] || '').trim() : '';
+                        if (!rawName) return;
+                        Object.entries(row).forEach(([k, v]) => {
+                            if (k === nameKey) return;
+                            const dStr = window._parseCsImportDateHeader(k, weekDays);
+                            if (dStr) rawEntries.push({ dateStr: dStr, memberName: rawName, rawToken: String(v ?? '').trim() });
+                        });
+                    });
+                } else if (rosterNode && typeof rosterNode === 'object') {
+                    Object.entries(rosterNode).forEach(([k1, v1]) => {
+                        if (!v1 || typeof v1 !== 'object' || k1 === 'presets') return;
+                        const k1Date = window._parseCsImportDateHeader(k1, weekDays);
+                        if (k1Date) {
+                            Object.entries(v1).forEach(([mName, tok]) => {
+                                if (mName.trim()) rawEntries.push({ dateStr: k1Date, memberName: mName.trim(), rawToken: String(tok ?? '').trim() });
+                            });
+                        } else {
+                            Object.entries(v1).forEach(([dKey, tok]) => {
+                                const dStr = window._parseCsImportDateHeader(dKey, weekDays);
+                                if (dStr) rawEntries.push({ dateStr: dStr, memberName: k1.trim(), rawToken: String(tok ?? '').trim() });
+                            });
+                        }
+                    });
+                }
+            } else {
+                const rows = window._parseCsvLinesSafe(cleaned);
+                if (rows.length < 2) return { ok: false, error: 'CSV 至少需要 1 行日期表頭與 1 行人員資料' };
+                const headerIdx = rows.findIndex(r => r.slice(1).some(c => !!window._parseCsImportDateHeader(c, weekDays)));
+                if (headerIdx === -1) return { ok: false, error: '找不到有效的日期表頭（請用 YYYY-MM-DD 或 MM/DD）' };
+
+                const headers = rows[headerIdx];
+                const colDates = headers.map((h, i) => (i === 0 ? '' : window._parseCsImportDateHeader(h, weekDays)));
+
+                for (let r = headerIdx + 1; r < rows.length; r++) {
+                    const row = rows[r];
+                    const mName = String(row[0] || '').trim();
+                    if (!mName || /^(姓名|人名|成員|日期|備註|合計|小計)/.test(mName)) continue;
+                    for (let c = 1; c < colDates.length; c++) {
+                        if (!colDates[c]) continue;
+                        rawEntries.push({ dateStr: colDates[c], memberName: mName, rawToken: String(row[c] ?? '').trim() });
+                    }
+                }
+            }
+
+            if (!rawEntries.length) return { ok: false, error: '未解析到任何有效排班資料，請檢查日期與格式' };
+
+            // 建立暫存班次表（含既有＋準備自動新增的自訂時段）
+            const workingPresets = existingPresets.map(p => ({ ...p, _normTime: window._normalizeCsTimeRange(p.time) }));
+            const newPresetsToCreate = [];
+            const warnings = [];
+            const parsedEntries = [];
+            const dateSet = new Set();
+            const memberSet = new Set();
+            const newMemberSet = new Set();
+
+            const ensurePresetForDef = (code, normTime, restStr) => {
+                let found = workingPresets.find(p => (code && p.code === code) || (normTime && p._normTime === normTime));
+                if (found) return found;
+                const restVal = restStr || (() => {
+                    const [s, e] = (normTime || '09:00-17:00').split('-');
+                    const [sh, sm] = s.split(':').map(Number), [eh, em] = e.split(':').map(Number);
+                    let mins = (eh * 60 + em) - (sh * 60 + sm);
+                    if (mins <= 0) mins += 1440;
+                    return mins >= 780 ? '2h' : (mins >= 360 ? '1h' : '0h');
+                })();
+                const theme = CS_PRESET_COLOR_THEMES[workingPresets.length % CS_PRESET_COLOR_THEMES.length];
+                const finalCode = code || `${normTime.slice(0, 5)}班`;
+                const created = {
+                    id: 'S_imp_' + Date.now().toString(36) + '_' + newPresetsToCreate.length,
+                    code: finalCode,
+                    time: normTime,
+                    work: window.calcCsWorkHoursText(normTime, restVal),
+                    rest: restVal,
+                    ...theme,
+                    _normTime: normTime
+                };
+                workingPresets.push(created);
+                newPresetsToCreate.push(created);
+                return created;
+            };
+
+            // 先處理 JSON 中明確定義的 presets
+            incomingPresetDefs.forEach(def => {
+                if (def.time) ensurePresetForDef(def.code, def.time, def.rest);
+            });
+
+            const offRe = /^(off|o|休|例休|休息|放假|假|年假|病假|補假|勞假|al|sl|ph|rest|day\s*off)$/i;
+
+            rawEntries.forEach(({ dateStr, memberName, rawToken }) => {
+                const canonName = window.resolveMemberIdentity ? window.resolveMemberIdentity(memberName) : memberName;
+                if (!canonName) return;
+                if (!rawToken || /^(-|--|—|無|空白)$/.test(rawToken)) return;
+
+                dateSet.add(dateStr);
+                memberSet.add(canonName);
+                if (!existingMembers.includes(canonName)) newMemberSet.add(canonName);
+
+                if (offRe.test(rawToken)) {
+                    parsedEntries.push({ dateStr, memberName: canonName, shiftId: 'OFF', display: '例休' });
+                    return;
+                }
+
+                // 1. 直接比對現有班次 ID 或名稱（例：早班、中班、晚班、長班）
+                const exactByCode = workingPresets.find(p => p.id.toLowerCase() === rawToken.toLowerCase() || p.code.toLowerCase() === rawToken.toLowerCase());
+                if (exactByCode) {
+                    parsedEntries.push({ dateStr, memberName: canonName, shiftId: exactByCode.id, display: exactByCode.code });
+                    return;
+                }
+
+                // 2. 抽取時間區間（支援「08:30-16:30」、「特早(08:30-16:30)」、「08:30-16:30/1h」）
+                const normTime = window._normalizeCsTimeRange(rawToken);
+                if (normTime) {
+                    const restMatch = rawToken.match(/(?:休|\/)\s*(\d+(?:\.\d+)?)\s*h?/i);
+                    const restStr = restMatch ? `${restMatch[1]}h` : '';
+                    const prefixCodeMatch = rawToken.match(/^([^\d(\s\/\-]+)\s*[\(\[]?/);
+                    const customCode = prefixCodeMatch ? prefixCodeMatch[1].trim() : '';
+                    const matchedOrCreated = ensurePresetForDef(customCode, normTime, restStr);
+                    parsedEntries.push({ dateStr, memberName: canonName, shiftId: matchedOrCreated.id, display: matchedOrCreated.code });
+                    return;
+                }
+
+                warnings.push(`${dateStr} ${canonName}：無法辨識「${rawToken}」`);
+            });
+
+            if (!parsedEntries.length) {
+                return { ok: false, error: warnings[0] || '沒有可寫入的班次，請確認班次名稱或時間格式（例：早班 / 07:00-15:00 / OFF）' };
+            }
+
+            const sortedDates = Array.from(dateSet).sort();
+            return {
+                ok: true,
+                entries: parsedEntries,
+                dates: sortedDates,
+                members: Array.from(memberSet),
+                newMembers: Array.from(newMemberSet),
+                newPresets: newPresetsToCreate,
+                warnings
+            };
+        };
+
+        window.downloadCsRosterTemplateCsv = () => {
+            const weekDays = window.getCsWeekDates(window.csRosterWeekOffset);
+            const csList = (Array.isArray(csMembersStore) && csMembersStore.length) ? csMembersStore : teamMembers;
+            const header = ['姓名', ...weekDays.map(d => d.dateStr)].join(',');
+            const rows = csList.map(m => [m, ...weekDays.map(d => {
+                const sid = window.csWeeklyRosterStore?.[d.dateStr]?.[m] || '';
+                if (sid === 'OFF') return 'OFF';
+                const p = window.getCsShiftPresets().find(x => x.id === sid);
+                return p ? p.code : '';
+            })].join(','));
+            const csv = '\uFEFF' + [header, ...rows].join('\n');
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `客服更表範本_${weekDays[0].dateStr}.csv`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            window.showToast('📄 已下載本週更表 CSV 範本');
+        };
+
+        window.openCsRosterImportModal = () => {
+            document.getElementById('csRosterImportModal')?.remove();
+            window._csImportParsedCache = null;
+
+            const modal = document.createElement('div');
+            modal.id = 'csRosterImportModal';
+            modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[310] flex items-center justify-center p-3 sm:p-4';
+            modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+            modal.innerHTML = `
+                <div class="bg-white rounded-2xl p-4 w-full max-w-[460px] max-h-[90vh] shadow-2xl border border-slate-200 flex flex-col gap-2.5 animate-pop-in" onclick="event.stopPropagation()">
+                    <div class="flex items-center justify-between pb-2 border-b border-slate-100 shrink-0">
+                        <div class="flex items-center gap-1.5">
+                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                            <h3 class="font-black text-sm text-slate-800">匯入客服 7日班次更表</h3>
+                        </div>
+                        <button type="button" onclick="document.getElementById('csRosterImportModal')?.remove()" class="text-slate-400 hover:text-slate-600 p-1 font-black">✕</button>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-2 shrink-0">
+                        <label class="flex-1 py-2 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-2 border-dashed border-emerald-300 rounded-xl text-xs font-black text-center cursor-pointer active:scale-95 transition-all">
+                            📂 選擇檔案（支援 .csv / .xlsx / .json）
+                            <input type="file" accept=".csv,.json,.txt,.xlsx,.xls" onchange="window.handleCsRosterImportFile(this)" class="hidden">
+                        </label>
+                        <button type="button" onclick="window.downloadCsRosterTemplateCsv()" class="py-2 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-[11px] font-black shrink-0 active:scale-95">
+                            📄 範本
+                        </button>
+                    </div>
+
+                    <div class="text-[11px] font-bold text-slate-500 shrink-0">
+                        或直接貼上其他 AI 轉好的 <b>CSV / JSON</b> 內容（支援班名、時間如 <code>08:30-16:30</code> 與 <code>OFF</code>）：
+                    </div>
+
+                    <textarea id="csImportTextarea" oninput="window.previewCsRosterImport()" placeholder="姓名,2026-12-07,2026-12-08,2026-12-09&#10;蔣開紅,早班,08:30-16:30,OFF&#10;何雪芬,中班,晚班,長班" class="w-full h-36 bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-[11px] font-mono font-bold text-slate-800 leading-relaxed focus:outline-none focus:border-emerald-500 resize-none"></textarea>
+
+                    <div class="flex flex-wrap items-center gap-3 text-[11px] font-bold text-slate-600 shrink-0">
+                        <label class="inline-flex items-center gap-1 cursor-pointer select-none">
+                            <input type="checkbox" id="csImportAutoAddMembers" checked class="rounded text-emerald-600">
+                            <span>自動加入名單外的新成員</span>
+                        </label>
+                        <label class="inline-flex items-center gap-1 cursor-pointer select-none">
+                            <input type="checkbox" id="csImportOverwrite" checked class="rounded text-emerald-600">
+                            <span>覆蓋同日原有班次</span>
+                        </label>
+                    </div>
+
+                    <div id="csImportPreviewBox" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] max-h-36 overflow-y-auto text-slate-400 font-bold">
+                        尚未載入檔案或內容
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-100 flex items-center justify-end gap-1.5 shrink-0">
+                        <button type="button" onclick="document.getElementById('csRosterImportModal')?.remove()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-bold">取消</button>
+                        <button type="button" id="csImportConfirmBtn" onclick="window.confirmCsRosterImport()" disabled class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-xs active:scale-95 transition-all">
+                            ✔ 確認匯入並同步
+                        </button>
+                    </div>
+                </div>`;
+            document.body.appendChild(modal);
+        };
+
+        window.handleCsRosterImportFile = async (input) => {
+            const file = input?.files?.[0];
+            if (!file) return;
+            try {
+                let text = '';
+                if (/\.(xlsx|xls)$/i.test(file.name)) {
+                    await window.ensureXlsxLoaded();
+                    const buf = await file.arrayBuffer();
+                    const wb = XLSX.read(buf, { type: 'array' });
+                    const firstSheet = wb.Sheets[wb.SheetNames[0]];
+                    text = XLSX.utils.sheet_to_csv(firstSheet);
+                } else {
+                    text = await file.text();
+                }
+                const ta = document.getElementById('csImportTextarea');
+                if (ta) ta.value = text;
+                window.previewCsRosterImport();
+            } catch (err) {
+                console.error('讀取更表檔案失敗:', err);
+                window.showToast(`⚠️ 讀取檔案失敗：${err.message || '格式不支援'}`, true);
+            } finally {
+                input.value = '';
+            }
+        };
+
+        window.previewCsRosterImport = () => {
+            const box = document.getElementById('csImportPreviewBox');
+            const btn = document.getElementById('csImportConfirmBtn');
+            const text = document.getElementById('csImportTextarea')?.value || '';
+            if (!box) return;
+
+            if (!text.trim()) {
+                window._csImportParsedCache = null;
+                box.className = 'p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] max-h-36 overflow-y-auto text-slate-400 font-bold';
+                box.textContent = '尚未載入檔案或內容';
+                if (btn) btn.disabled = true;
+                return;
+            }
+
+            const res = window.parseCsRosterImportText(text);
+            window._csImportParsedCache = res.ok ? res : null;
+            if (btn) btn.disabled = !res.ok;
+
+            if (!res.ok) {
+                box.className = 'p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-[11px] max-h-36 overflow-y-auto text-rose-700 font-bold';
+                box.textContent = `⚠️ ${res.error}`;
+                return;
+            }
+
+            box.className = 'p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-xl text-[11px] max-h-36 overflow-y-auto text-slate-700 space-y-1';
+            box.innerHTML = `
+                <div class="font-black text-emerald-800">✅ 解析成功：共 ${res.entries.length} 格班次（${res.members.length} 位人員，${res.dates[0]} ～ ${res.dates[res.dates.length - 1]}）</div>
+                ${res.newPresets.length ? `<div class="text-indigo-700 font-bold">🆕 將自動新增 ${res.newPresets.length} 個新時段：${res.newPresets.map(p => `${window.esc(p.code)}(${window.esc(p.time)})`).join('、')}</div>` : ''}
+                ${res.newMembers.length ? `<div class="text-amber-700 font-bold">👤 偵測到新成員（${res.newMembers.length} 人）：${window.esc(res.newMembers.join('、'))}</div>` : ''}
+                ${res.warnings.length ? `<div class="text-rose-600 font-bold">⚠️ 略過 ${res.warnings.length} 格無法辨識：${window.esc(res.warnings.slice(0, 3).join('；'))}${res.warnings.length > 3 ? '…' : ''}</div>` : ''}
+            `;
+        };
+
+        window.confirmCsRosterImport = () => {
+            const res = window._csImportParsedCache;
+            if (!res || !res.ok) return window.showToast('⚠️ 尚未有可匯入的資料', true);
+
+            const autoAddMembers = !!document.getElementById('csImportAutoAddMembers')?.checked;
+            const overwrite = !!document.getElementById('csImportOverwrite')?.checked;
+
+            // 1. 新增自動偵測到的其他時段
+            if (res.newPresets.length > 0) {
+                const presets = window.getCsShiftPresets();
+                res.newPresets.forEach(np => {
+                    const cleanPreset = { ...np };
+                    delete cleanPreset._normTime;
+                    if (!presets.some(p => p.id === cleanPreset.id)) presets.push(cleanPreset);
+                });
+            }
+
+            // 2. 若有新成員則自動加入客服名單
+            if (autoAddMembers && res.newMembers.length > 0) {
+                let memberAdded = false;
+                res.newMembers.forEach(m => {
+                    if (!csMembersStore.includes(m)) {
+                        csMembersStore.push(m);
+                        memberAdded = true;
+                    }
+                });
+                if (memberAdded) {
+                    safeSetLocal('work_cache_team_members', csMembersStore);
+                    syncConfig('team_members', { members: csMembersStore });
+                    if (window.currentMapRole !== 'clean') teamMembers = [...csMembersStore];
+                }
+            }
+
+            // 3. 寫入 7 日班次更表
+            let appliedCount = 0;
+            res.entries.forEach(({ dateStr, memberName, shiftId }) => {
+                if (!window.csWeeklyRosterStore[dateStr]) window.csWeeklyRosterStore[dateStr] = {};
+                if (!overwrite && window.csWeeklyRosterStore[dateStr][memberName]) return;
+                window.csWeeklyRosterStore[dateStr][memberName] = shiftId;
+                appliedCount++;
+            });
+
+            // 4. 自動跳轉至匯入首日所屬週次
+            if (res.dates.length > 0) {
+                const now = window.getNow ? window.getNow() : new Date();
+                const curDay = now.getDay();
+                const diffToMon = curDay === 0 ? -6 : (1 - curDay);
+                const thisMonUTC = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + diffToMon);
+                const [iy, im, id] = res.dates[0].split('-').map(Number);
+                const impDateUTC = Date.UTC(iy, im - 1, id);
+                const impDay = new Date(impDateUTC).getUTCDay();
+                const impDiffToMon = impDay === 0 ? -6 : (1 - impDay);
+                const impMonUTC = impDateUTC + impDiffToMon * 86400000;
+                window.csRosterWeekOffset = Math.round((impMonUTC - thisMonUTC) / (7 * 86400000));
+            }
+
+            window.saveCsWeeklyRosterData();
+            document.getElementById('csRosterImportModal')?.remove();
+
+            const brushBox = document.getElementById('csRosterBrushContainer');
+            if (brushBox) brushBox.innerHTML = window.buildCsBrushButtonsHtml();
+            const panel = document.getElementById('csRosterPresetPanel');
+            if (panel && !panel.classList.contains('hidden')) panel.innerHTML = window.buildCsPresetsPanelHtml();
+            window.refreshCsRosterViewOnly();
+
+            window.writeGalleryLog('匯入客服更表', `${res.dates[0]} ～ ${res.dates[res.dates.length - 1]}`, `匯入 ${appliedCount} 筆班次`);
+            window.showToast(`✅ 已成功匯入 ${appliedCount} 筆客服班次並同步雲端！`);
         };
 
         window.selectCsShiftBrush = (brushId) => {
@@ -16943,6 +17612,9 @@ window.clearCurrentWeekCsRoster = () => {
                                 <button type="button" onclick="window.changeCsRosterWeek(1)" class="px-2 py-1 hover:bg-white rounded-lg text-xs font-black text-slate-700 active:scale-95 transition-colors" title="下一週">▶</button>
                             </div>
 
+<button type="button" onclick="window.openCsRosterImportModal()" class="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-300 rounded-xl text-[11px] font-black flex items-center active:scale-95 transition-colors">
+                                <svg class="w-3 h-3 mr-1 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2M7 10l5-5 5 5M12 5v10"/></svg>匯入更表
+                            </button>
                             <button type="button" onclick="window.copyPrevWeekCsRoster()" class="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-[11px] font-black flex items-center active:scale-95 transition-colors">
                                 <svg class="w-3 h-3 mr-1 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" stroke-width="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" stroke-width="2" stroke-linecap="round"/></svg>複製上週
                             </button>
@@ -16968,8 +17640,8 @@ window.clearCurrentWeekCsRoster = () => {
                             </button>
                         </div>
 
-                        <!-- 展開式：自訂固定班次時間與休息時數設定面板 -->
-                        <div id="csRosterPresetPanel" class="${window.isEditingCsPresets ? '' : 'hidden'} p-2.5 bg-white rounded-xl border border-indigo-200 shadow-inner grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
+<!-- 展開式：自訂固定班次時間與休息時數設定面板 -->
+                        <div id="csRosterPresetPanel" class="${window.isEditingCsPresets ? '' : 'hidden'} p-2.5 bg-white rounded-xl border border-indigo-200 shadow-inner grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2 max-h-[210px] overflow-y-auto">
                             ${window.buildCsPresetsPanelHtml()}
                         </div>
                     </div>
