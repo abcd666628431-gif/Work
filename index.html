@@ -4074,7 +4074,7 @@ ${isClean ? `
                     .filter(m => !isFilterOn || checkedSet.has(m))
             ));
 
-const hasCsDayRoster = !isClean && Object.values((window.csWeeklyRosterStore && window.csWeeklyRosterStore[targetDateStr]) || {}).some(v => v && String(v).trim() !== '');
+const hasCsDayRoster = !isClean && Object.entries((window.csWeeklyRosterStore && window.csWeeklyRosterStore[targetDateStr]) || {}).some(([nm, v]) => String(nm || '').trim() !== '周靜儀' && v && String(v).trim() !== '');
             if (dutyMembers.length === 0 && !hasCsDayRoster) {
                 if (!silent) window.showToast("⚠️ 請先在「名單」勾選今日出勤人員，或在 7日更表填入班次！", true);
                 return;
@@ -4204,13 +4204,15 @@ const availGenderBySlot = { '男': {}, '女': {} };
                             ]
                             : [];
 
-                        const shMin = shiftIvs[0][0];
+const shMin = shiftIvs[0][0];
                         const shMax = shiftIvs[shiftIvs.length - 1][1];
+                        const isCsLongShift = !isClean && (sumIntervalsMins(shiftIvs) >= 11 * 60 || targetRestMins >= 120);
+                        const minAllowedRestStart = isCsLongShift ? 11 * 60 : 0;
 
                         const getValidStarts = (segMins, respect2000, padEdge) => {
                             const list = [];
                             shiftIvs.forEach(([ivS, ivE]) => {
-                                const startBound = ivS + (padEdge ? 60 : 0);
+                                const startBound = Math.max(ivS + (padEdge ? 60 : 0), minAllowedRestStart);
                                 const endBound = ivE - segMins - (padEdge ? 30 : 0);
                                 for (let cand = startBound; cand <= endBound; cand += 30) {
                                     const cEnd = cand + segMins;
@@ -4295,7 +4297,7 @@ const availGenderBySlot = { '男': {}, '女': {} };
                                     const starts2 = getValidStarts(seg2, tier.respect2000, tier.padEdge);
                                     if (!starts1.length || !starts2.length) return;
 
-                                    const anchor1 = Math.max(shMin + 120, 10 * 60);
+const anchor1 = Math.max(shMin + 120, 10 * 60, minAllowedRestStart);
                                     const anchor2 = Math.min(shMax - seg2 - 60, 16 * 60);
 
                                     starts1.forEach(s1 => {
@@ -4407,7 +4409,9 @@ const getLocLabel = (locId) => mapData.points[locId]?.name || locId;
                     const fmtMins = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
                     const fmtIntervals = (ivs) => (ivs && ivs.length) ? ivs.map(([s, e]) => `${fmtMins(s)}-${fmtMins(e)}`).join(', ') : '無';
 
-// 共用核心：單一時段嚴格優先度分配引擎（沒有崗位的人優先於機動＋魚檔優先＋機動為純後備不夠人才補位）
+let csPairCtx = null;
+
+                    // 共用核心：單一時段嚴格優先度分配引擎（沒有崗位的人優先於機動＋魚檔優先＋機動為純後備不夠人才補位）
                     const assignSingleSlot = (workingNow, slotAssigned, placedMembers, planMap, prevLocOfMember, memberIndexMap, slotStartM = -1, slotEndM = -1, slotTrace = null) => {
 const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8 * 60;
                         const isEveningGardenOptional = isClean && slotStartM >= 19 * 60 && slotEndM <= 22 * 60;
@@ -4512,7 +4516,113 @@ if (slotTrace) {
                                     slotTrace.assignedSnapshot[locId] = [...(slotAssigned[locId] || [])];
                                 });
                             }
-                            return { emptyCores, unplacedList };
+return { emptyCores, unplacedList };
+                        }
+
+// 🔄 客服日間專屬規則（07:00-19:30）：以 13:00 為分界線，每崗固定 2 人分上／下午主責輪換
+                        if (!isClean && csPairCtx) {
+                            const isPmHalf = slotStartM >= 13 * 60;
+                            if (slotTrace) {
+                                slotTrace.ruleTags = [isPmHalf
+                                    ? '13:00-19:30 下午時段（強制換由下午主責搭檔接手）'
+                                    : '07:00-13:00 上午時段（由上午主責搭檔駐守）'];
+                            }
+                            const { corePosts, pairs, homePostOf, reliefHistory } = csPairCtx;
+
+                            // 階段 1：優先指派本半日主責搭檔（13:00 前為 pair[0]，13:00 起強制切換為 pair[1]）
+                            corePosts.forEach(locId => {
+                                if (slotAssigned[locId].length >= 1) return;
+                                const pair = pairs[locId] || [];
+                                const primaryOwner = isPmHalf ? (pair[1] || pair[0]) : pair[0];
+                                if (primaryOwner && workingNow.includes(primaryOwner) && !placedMembers.has(primaryOwner)) {
+                                    slotAssigned[locId].push(primaryOwner);
+                                    placedMembers.add(primaryOwner);
+                                    const halfDesc = isPmHalf ? '下午主責(13:00換班)' : '上午主責(07:00-13:00)';
+                                    logStep('S1', '階段 1｜13:00 分界主責上崗', 'indigo', `${primaryOwner} → 【${getLocLabel(locId)}】（${halfDesc}）`);
+                                }
+                            });
+
+                            // 階段 2：本半日主責尚未上班或正在休息時，由同崗位另一位固定搭檔先頂位／銜接
+                            corePosts.forEach(locId => {
+                                if (slotAssigned[locId].length >= 1) return;
+                                const pair = pairs[locId] || [];
+                                const backupOwner = isPmHalf ? pair[0] : pair[1];
+                                if (backupOwner && workingNow.includes(backupOwner) && !placedMembers.has(backupOwner)) {
+                                    slotAssigned[locId].push(backupOwner);
+                                    placedMembers.add(backupOwner);
+                                    logStep('S2', '階段 2｜同崗搭檔銜接／頂位', 'sky', `${backupOwner} → 【${getLocLabel(locId)}】（主責休／未上班，由搭檔暫代）`);
+                                }
+                            });
+
+                            // 階段 2：原守位者休息或下班時，由該崗位另一位固定搭檔無縫接班
+                            corePosts.forEach(locId => {
+                                if (slotAssigned[locId].length >= 1) return;
+                                const pair = pairs[locId] || [];
+                                const availOwner = pair.find(m => workingNow.includes(m) && !placedMembers.has(m));
+                                if (availOwner) {
+                                    slotAssigned[locId].push(availOwner);
+                                    placedMembers.add(availOwner);
+                                    logStep('S2', '階段 2｜固定 2 人搭檔輪換接班', 'sky', `${availOwner} → 【${getLocLabel(locId)}】（固定搭檔接班）`);
+                                }
+                            });
+
+                            // 階段 3：僅當該崗位 2 位搭檔同時休息或尚未上班時，由客服室人員（優先同一人）暫時頂位
+                            corePosts.forEach(locId => {
+                                if (slotAssigned[locId].length >= 1) return;
+                                const reliefSet = reliefHistory[locId] || new Set();
+                                const cands = workingNow
+                                    .filter(m => !placedMembers.has(m))
+                                    .sort((a, b) => {
+                                        // 1. 若上一段已經在頂此崗位，繼續頂完（避免半小時換人）
+                                        const aCont = prevLocOfMember.get(a) === locId ? 1 : 0;
+                                        const bCont = prevLocOfMember.get(b) === locId ? 1 : 0;
+                                        if (aCont !== bCont) return bCont - aCont;
+                                        // 2. 今日曾頂過此崗位者優先（減少額外陌生人輪入）
+                                        const aHist = reliefSet.has(a) ? 1 : 0;
+                                        const bHist = reliefSet.has(b) ? 1 : 0;
+                                        if (aHist !== bHist) return bHist - aHist;
+                                        // 3. 優先用非其他核心崗搭檔（客服室常駐／備援）
+                                        const aFree = homePostOf.has(a) ? 0 : 1;
+                                        const bFree = homePostOf.has(b) ? 0 : 1;
+                                        if (aFree !== bFree) return bFree - aFree;
+                                        // 4. 志願包含此崗位者優先
+                                        const aPref = (planMap.get(a)?.prefs || []).indexOf(locId);
+                                        const bPref = (planMap.get(b)?.prefs || []).indexOf(locId);
+                                        const aRank = aPref === -1 ? 99 : aPref;
+                                        const bRank = bPref === -1 ? 99 : bPref;
+                                        if (aRank !== bRank) return aRank - bRank;
+                                        return (memberIndexMap.get(a) ?? 999) - (memberIndexMap.get(b) ?? 999);
+                                    });
+
+                                if (cands.length > 0) {
+                                    const pick = cands[0];
+                                    slotAssigned[locId].push(pick);
+                                    placedMembers.add(pick);
+                                    reliefSet.add(pick);
+                                    reliefHistory[locId] = reliefSet;
+                                    logStep('S3', '階段 3｜搭檔空窗暫時頂位', 'amber', `🔄 ${pick} → 【${getLocLabel(locId)}】（2 位固定搭檔皆休／未上班，暫時頂位）`);
+                                }
+                            });
+
+                            // 階段 4：其餘在班人員（含另一位等待接班的搭檔）一律駐守客服室 (pt_1)
+                            workingNow.forEach(m => {
+                                if (placedMembers.has(m)) return;
+                                if (slotAssigned['pt_1']) slotAssigned['pt_1'].push(m);
+                                placedMembers.add(m);
+                                const ownPost = homePostOf.get(m);
+                                logStep('S4', '階段 4｜客服室駐守／待命', 'purple', `${m} → 【${getLocLabel('pt_1')}】${ownPost ? `（${getLocLabel(ownPost)}搭檔待命）` : '（駐守客服室）'}`);
+                            });
+
+                            const emptyCores = corePosts.filter(locId => (slotAssigned[locId]?.length || 0) < 1);
+                            if (slotTrace) {
+                                slotTrace.emptyCores = emptyCores.map(locId => `${getLocLabel(locId)}(0/1)`);
+                                slotTrace.unplaced = [];
+                                slotTrace.assignedSnapshot = {};
+                                allLocIds.forEach(locId => {
+                                    slotTrace.assignedSnapshot[locId] = [...(slotAssigned[locId] || [])];
+                                });
+                            }
+                            return { emptyCores, unplacedList: [] };
                         }
 
                         // 機動資格與後備池（清潔：第 1 優先為機動者直接進後備池，絕不搶佔非機動人員崗位）
@@ -5118,23 +5228,17 @@ const rawDayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStor
                         Object.entries(rawDayRosterMap).forEach(([rawName, shiftVal]) => {
                             const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(rawName) : String(rawName || '').trim();
                             const cleanVal = String(shiftVal || '').trim();
-                            if (canon && cleanVal) normalizedDayRoster[canon] = cleanVal;
+                            // 周靜儀存在於系統但不參與自動排班
+                            if (canon && canon !== '周靜儀' && cleanVal) normalizedDayRoster[canon] = cleanVal;
                         });
 
                         const hasDayRoster = Object.keys(normalizedDayRoster).length > 0;
-                        const hasManualChow = Object.keys(preservedChowHalf).length > 0;
 
-                        // 當 7日更表該日有填寫時：以 7日更表人員為優先來源，不受「名單」漏勾限制
+                        // 當 7日更表該日有填寫時：以 7日更表人員為優先來源，且永遠排除周靜儀
                         const candidateMembers = hasDayRoster
                             ? Array.from(new Set([...Object.keys(normalizedDayRoster), ...dutyMembers]))
                             : [...dutyMembers];
-                        const activeCsDutyMembers = candidateMembers.filter(m => {
-                            if (m === '周靜儀') {
-                                // 若畫面上已有手動排定周靜儀，維持原樣保留；否則若 7日更表有排她上班則照更表排
-                                return !hasManualChow && hasDayRoster && normalizedDayRoster[m] && normalizedDayRoster[m] !== 'OFF';
-                            }
-                            return true;
-                        });
+                        const activeCsDutyMembers = candidateMembers.filter(m => m !== '周靜儀');
                         activeCsDutyMembers.forEach((m, idx) => {
                             if (!memberIndexMap.has(m)) memberIndexMap.set(m, idx);
                         });
@@ -5235,6 +5339,79 @@ const rawDayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStor
                             };
                         });
 
+// 🌟 每日每核心崗位（花園仔 / 魚檔 / 整體巡邏）以 13:00 為界，分選「上午主責 (07-13)」＋「下午主責 (13-19:30)」
+                        const csCorePosts = ['pt_3', 'pt_4', 'pt_5'].filter(id => allLocIds.includes(id));
+                        const csPairs = {};
+                        const csReliefHistory = {};
+                        csCorePosts.forEach(id => { csPairs[id] = []; csReliefHistory[id] = new Set(); });
+                        const csHomePostOf = new Map();
+                        const usedInCsPair = new Set();
+
+                        const AM_START_M = 7 * 60;
+                        const SPLIT_NOON_M = 13 * 60;
+                        const PM_END_M = 19 * 60 + 30;
+                        const countCov = (ivs, sBound, eBound) => {
+                            let c = 0;
+                            for (let t = sBound; t < eBound; t += 30) {
+                                if ((ivs || []).some(([s, e]) => t >= s && (t + 30) <= e)) c++;
+                            }
+                            return c;
+                        };
+                        const workingPlans = parsedList.filter(x => !x.isOff && x.shiftIntervals.length > 0);
+
+                        // 第 1 輪：各崗位選出「上午主責 (07:00-13:00)」（優先早班與個人志願，把下午班／長班留給下午接棒）
+                        csCorePosts.forEach(locId => {
+                            let best = null, bestScore = -Infinity;
+                            workingPlans.forEach(p => {
+                                if (usedInCsPair.has(p.m)) return;
+                                const amCov = countCov(p.shiftIntervals, AM_START_M, SPLIT_NOON_M);
+                                if (amCov === 0) return;
+                                const pmCov = countCov(p.shiftIntervals, SPLIT_NOON_M, PM_END_M);
+                                const prefIdx = p.prefs.indexOf(locId);
+                                const prefScore = prefIdx === 0 ? 500 : (prefIdx === 1 ? 360 : (prefIdx === 2 ? 220 : 0));
+                                const csRoomPenalty = (prefIdx === -1 && p.prefs[0] === 'pt_1') ? -150 : 0;
+                                const startAt7Bonus = countCov(p.shiftIntervals, AM_START_M, AM_START_M + 30) > 0 ? 140 : 0;
+                                const pureAmBonus = pmCov <= 4 ? 90 : 0; // 早班(07-15)優先排上午，長班/中班留給下午
+                                const boardPen = prefIdx >= 0 ? Math.min(50, getBoardOrderIdx(prefIdx, locId, p.m)) : 0;
+                                const sc = prefScore + csRoomPenalty + (amCov * 65) + startAt7Bonus + pureAmBonus - boardPen;
+                                if (sc > bestScore) { bestScore = sc; best = p; }
+                            });
+                            if (best) {
+                                csPairs[locId].push(best.m);
+                                usedInCsPair.add(best.m);
+                                csHomePostOf.set(best.m, locId);
+                            }
+                        });
+
+                        // 第 2 輪：各崗位選出「下午主責 (13:00-19:30)」（優先涵蓋 13:00 後全段＋準時於 13:00 接班者）
+                        csCorePosts.forEach(locId => {
+                            let best = null, bestScore = -Infinity;
+                            workingPlans.forEach(p => {
+                                if (usedInCsPair.has(p.m)) return;
+                                const pmCov = countCov(p.shiftIntervals, SPLIT_NOON_M, PM_END_M);
+                                if (pmCov === 0) return;
+                                const prefIdx = p.prefs.indexOf(locId);
+                                const prefScore = prefIdx === 0 ? 500 : (prefIdx === 1 ? 360 : (prefIdx === 2 ? 220 : 0));
+                                const csRoomPenalty = (prefIdx === -1 && p.prefs[0] === 'pt_1') ? -150 : 0;
+                                const onTime1300Bonus = countCov(p.shiftIntervals, SPLIT_NOON_M, SPLIT_NOON_M + 30) > 0 ? 120 : 0;
+                                const boardPen = prefIdx >= 0 ? Math.min(50, getBoardOrderIdx(prefIdx, locId, p.m)) : 0;
+                                const sc = prefScore + csRoomPenalty + (pmCov * 75) + onTime1300Bonus - boardPen;
+                                if (sc > bestScore) { bestScore = sc; best = p; }
+                            });
+                            if (best) {
+                                csPairs[locId].push(best.m);
+                                usedInCsPair.add(best.m);
+                                csHomePostOf.set(best.m, locId);
+                            }
+                        });
+
+                        csPairCtx = {
+                            corePosts: csCorePosts,
+                            pairs: csPairs,
+                            homePostOf: csHomePostOf,
+                            reliefHistory: csReliefHistory
+                        };
+
                         parsedList.forEach(item => {
                             if (item.isOff) {
                                 planMap.set(item.m, { isOff: true, shiftIntervals: [], restIntervals: [], prefs: [], primaryLoc: '' });
@@ -5249,26 +5426,36 @@ const rawDayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStor
                                 });
                                 return;
                             }
+                            // 以「今日固定輪換崗位」作為錯峰依據，確保同一崗位的 2 位搭檔不會撞同一小時休息
+                            const pairLoc = csHomePostOf.get(item.m) || item.primaryLoc;
                             const restIntervals = item.manualRest.length > 0
                                 ? item.manualRest
-                                : pickAutoRestIntervals(item.shiftIntervals, item.targetRestMins, item.primaryLoc, '女', item.mIdx, false);
-                            if (item.manualRest.length === 0) recordRestLoad(restIntervals, item.primaryLoc, '女');
+                                : pickAutoRestIntervals(item.shiftIntervals, item.targetRestMins, pairLoc, '女', item.mIdx, false);
+                            if (item.manualRest.length === 0) recordRestLoad(restIntervals, pairLoc, '女');
 
                             planMap.set(item.m, {
                                 isOff: false,
                                 shiftIntervals: item.shiftIntervals,
                                 restIntervals,
                                 prefs: item.prefs,
-                                primaryLoc: item.primaryLoc
+                                primaryLoc: pairLoc
                             });
+
+const assignedLoc = csHomePostOf.get(item.m);
+                            const pairArr = assignedLoc ? (csPairs[assignedLoc] || []) : [];
+                            const partnerName = pairArr.find(x => x !== item.m) || '';
+                            const halfTag = assignedLoc ? (pairArr[0] === item.m ? '上午07-13' : '下午13-19:30') : '';
+                            const pairTag = assignedLoc
+                                ? `【${halfTag}：${getLocLabel(assignedLoc)}${partnerName ? ` · 13:00交接 ${partnerName}` : ''}】`
+                                : '【固定：客服室／備援】';
 
                             traceMembers.push({
                                 name: item.m,
                                 gender: '',
                                 shiftText: item.shiftSource ? `${fmtIntervals(item.shiftIntervals)} [${item.shiftSource}]` : fmtIntervals(item.shiftIntervals),
                                 restText: fmtIntervals(restIntervals),
-                                restSource: item.manualRest.length > 0 ? '手動指定' : '系統錯峰(避開13-15/19-22)',
-                                prefsText: item.prefs.length ? item.prefs.map((l, i) => `${i + 1}.${getLocLabel(l)}`).join(' → ') : '未設定',
+                                restSource: item.manualRest.length > 0 ? '手動指定' : '同崗搭檔錯峰(避開13-15/19-22)',
+                                prefsText: `${pairTag} ${item.prefs.length ? item.prefs.map((l, i) => `${i + 1}.${getLocLabel(l)}`).join(' → ') : ''}`.trim(),
                                 unplacedEvents: []
                             });
                         });
@@ -9304,27 +9491,411 @@ window.jumpToPatrolStall = (targetFloor, targetId) => {
             window.selectPatrolSearchResult(targetFloor, targetId);
         };
 
-        window.openScheduleManager = () => {
-            const modal = $('scheduleManageModal');
-            if (modal) {
-                modal.classList.remove('hidden');
-                modal.classList.add('flex');
+// ==========================================
+        // 📤 客服排班 Excel 格式導出＆一鍵複製（對齊官方橫向 4 崗位表格）
+        // ==========================================
+        window._csExportState = { dateStr: '', includeStdNotes: true };
+
+        window.getCsExcelExportColumns = () => {
+            const cols = [];
+            for (let h = 7; h < 19; h++) {
+                cols.push({ label: `${h}:00-${h + 1}:00`, startM: h * 60, endM: (h + 1) * 60 });
             }
+            cols.push({ label: '19:00-19:30', startM: 19 * 60, endM: 19 * 60 + 30 });
+            cols.push({ label: '19:30-20:00', startM: 19 * 60 + 30, endM: 20 * 60 });
+            cols.push({ label: '20:00-21:00', startM: 20 * 60, endM: 21 * 60 });
+            cols.push({ label: '21:00-22:00', startM: 21 * 60, endM: 22 * 60 });
+            return cols;
+        };
+
+        window.buildCsExcelMatrix = (dateStr, includeStdNotes = true) => {
+            if ($('scheduleManageModal')?.classList.contains('flex') && typeof window.captureAll5DayDomValues === 'function') {
+                window.captureAll5DayDomValues();
+            }
+
+            const cols = window.getCsExcelExportColumns();
+            const fmtHm = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+            const toMins = (t) => {
+                const [h, mi] = String(t || '00:00').split(':').map(Number);
+                return (h || 0) * 60 + (mi || 0);
+            };
+
+            // 1. 收集當日 07:00~22:00 每 30 分鐘的「人員 → 崗位集合」
+            const locIds = ['pt_1', 'pt_2', 'pt_3', 'pt_4', 'pt_5', 'pt_6', 'pt_7'];
+            const slotPersonLocs = {}; // slotStartM -> Map<name, Set<locId>>
+            const allNamesOrder = [];
+            const addAssign = (slotM, rawName, locId) => {
+                const name = window.resolveMemberIdentity ? window.resolveMemberIdentity(rawName) : String(rawName || '').trim();
+                if (!name) return;
+                if (!allNamesOrder.includes(name)) allNamesOrder.push(name);
+                if (!slotPersonLocs[slotM]) slotPersonLocs[slotM] = new Map();
+                if (!slotPersonLocs[slotM].has(name)) slotPersonLocs[slotM].set(name, new Set());
+                slotPersonLocs[slotM].get(name).add(locId);
+            };
+
+            const hasTempForDate = window._tempGridValues && Object.keys(window._tempGridValues).some(k => k.startsWith(`${dateStr}_`));
+            if (hasTempForDate) {
+                for (let h = 7; h < 22; h++) {
+                    const hStr = pad(h), nextHStr = pad(h + 1);
+                    locIds.forEach(locId => {
+                        const isSp = !!splitHoursState[`cs_${dateStr}_${locId}_${hStr}:00`];
+                        if (isSp) {
+                            const n1 = window.splitMemberNamesSafe(window._tempGridValues[`${dateStr}_${locId}_${hStr}:00_${hStr}:30`] || '');
+                            const n2 = window.splitMemberNamesSafe(window._tempGridValues[`${dateStr}_${locId}_${hStr}:30_${nextHStr}:00`] || '');
+                            n1.forEach(n => addAssign(h * 60, n, locId));
+                            n2.forEach(n => addAssign(h * 60 + 30, n, locId));
+                        } else {
+                            const nAll = window.splitMemberNamesSafe(window._tempGridValues[`${dateStr}_${locId}_${hStr}:00_${nextHStr}:00`] || '');
+                            nAll.forEach(n => {
+                                addAssign(h * 60, n, locId);
+                                addAssign(h * 60 + 30, n, locId);
+                            });
+                        }
+                    });
+                }
+            } else {
+                const dayList = (csMultiDaySchedules && csMultiDaySchedules[dateStr]) || [];
+                dayList.forEach(sc => {
+                    if (!sc || !sc.name || !sc.locationId) return;
+                    const sM = toMins(sc.start);
+                    let eM = toMins(sc.end);
+                    if (eM <= sM) eM += 1440;
+                    for (let t = 7 * 60; t < 22 * 60; t += 30) {
+                        if (t >= sM && (t + 30) <= eM) addAssign(t, sc.name, sc.locationId);
+                    }
+                });
+            }
+
+            // 依客服名單順序整理成員次序
+            const baseOrder = Array.isArray(csMembersStore) ? csMembersStore : [];
+            const sortNames = (arr) => [...arr].sort((a, b) => {
+                const ia = baseOrder.indexOf(a), ib = baseOrder.indexOf(b);
+                if (ia !== -1 && ib !== -1) return ia - ib;
+                if (ia !== -1) return -1;
+                if (ib !== -1) return 1;
+                return allNamesOrder.indexOf(a) - allNamesOrder.indexOf(b);
+            });
+
+            // 2. 合併每位人員的連續休息區間 (pt_7)，並判定歸屬哪一列與哪一欄顯示
+            const restMapByRowCol = { pt_3: {}, pt_4: {}, pt_5: {}, mobile: {} }; // rowKey -> colIdx -> [{ name, text }]
+            const getFirstWorkLocAt = (name, slotM) => {
+                const set = slotPersonLocs[slotM]?.get(name);
+                if (!set) return '';
+                for (const id of ['pt_3', 'pt_4', 'pt_5', 'pt_2', 'pt_6', 'pt_1']) {
+                    if (set.has(id)) return id;
+                }
+                return '';
+            };
+
+            sortNames(allNamesOrder).forEach(name => {
+                const restSlots = [];
+                for (let t = 7 * 60; t < 22 * 60; t += 30) {
+                    if (slotPersonLocs[t]?.get(name)?.has('pt_7')) restSlots.push(t);
+                }
+                if (!restSlots.length) return;
+
+                // 合併相連 30 分鐘休息成完整起訖區間（例：18:30-19:30）
+                const intervals = [];
+                restSlots.forEach(t => {
+                    const last = intervals[intervals.length - 1];
+                    if (last && t === last[1]) last[1] = t + 30;
+                    else intervals.push([t, t + 30]);
+                });
+
+                intervals.forEach(([rStart, rEnd]) => {
+                    const colIdx = cols.findIndex(c => rStart >= c.startM && rStart < c.endM);
+                    if (colIdx === -1) return;
+
+                    let homeLoc = getFirstWorkLocAt(name, rStart - 30);
+                    if (!homeLoc) homeLoc = getFirstWorkLocAt(name, rEnd);
+                    const rowKey = ['pt_3', 'pt_4', 'pt_5'].includes(homeLoc) ? homeLoc : 'mobile';
+
+                    if (!restMapByRowCol[rowKey][colIdx]) restMapByRowCol[rowKey][colIdx] = [];
+                    restMapByRowCol[rowKey][colIdx].push({
+                        name,
+                        text: `${name}(${fmtHm(rStart)}-${fmtHm(rEnd)}休)`
+                    });
+                });
+            });
+
+            // 3. 逐欄組裝 4 列文字（花園仔、魚檔、整體巡邏、機動）
+            const rowDefs = [
+                { key: 'pt_3', label: '花園仔' },
+                { key: 'pt_4', label: '魚檔' },
+                { key: 'pt_5', label: '整體巡邏' },
+                { key: 'mobile', label: '機動' }
+            ];
+
+            const [, mm, dd] = String(dateStr || getTodayDateStr()).split('-').map(Number);
+            const dateHeader = `${mm}月${dd}日`;
+            const headerRow = [dateHeader, ...cols.map(c => c.label)];
+            const bodyRows = rowDefs.map(r => [r.label]);
+
+            cols.forEach((col, colIdx) => {
+                const slotsInCol = [];
+                for (let t = col.startM; t < col.endM; t += 30) slotsInCol.push(t);
+
+                const shownInCoreThisCol = new Set();
+
+                // 先處理前 3 列：花園仔 (pt_3)、魚檔 (pt_4)、整體巡邏 (pt_5)
+                ['pt_3', 'pt_4', 'pt_5'].forEach((locId, rIdx) => {
+                    const restItems = restMapByRowCol[locId][colIdx] || [];
+                    const restNames = new Set(restItems.map(x => x.name));
+                    const workersSet = new Set();
+                    slotsInCol.forEach(t => {
+                        slotPersonLocs[t]?.forEach((set, name) => {
+                            if (set.has(locId)) workersSet.add(name);
+                        });
+                    });
+
+                    const lines = [];
+                    restItems.forEach(ri => {
+                        lines.push(ri.text);
+                        shownInCoreThisCol.add(ri.name);
+                    });
+
+                    const hasRestInCell = restItems.length > 0;
+                    sortNames(Array.from(workersSet)).forEach(wName => {
+                        shownInCoreThisCol.add(wName);
+                        if (restNames.has(wName)) return;
+                        lines.push(hasRestInCell ? `${wName}(頂)` : wName);
+                    });
+
+                    // 整體巡邏固定備註（可於預覽彈窗勾選開關）
+                    if (includeStdNotes && locId === 'pt_5' && lines.length > 0) {
+                        if (col.startM === 11 * 60) lines.push('(巡邏後衛生巡查)');
+                        else if (col.startM === 13 * 60 || col.startM === 14 * 60) lines.push('(巡邏後跟地面大清)');
+                    }
+
+                    bodyRows[rIdx].push(lines.join('\n'));
+                });
+
+                // 處理第 4 列：機動（含客服室 pt_1、一樓大清 pt_2、地面大清 pt_6、機動組休息）
+                const mobileRestItems = restMapByRowCol.mobile[colIdx] || [];
+                const mobileRestMap = new Map(mobileRestItems.map(x => [x.name, x.text]));
+                const floor1Set = new Set();
+                const groundSet = new Set();
+                const csRoomSet = new Set();
+
+                slotsInCol.forEach(t => {
+                    slotPersonLocs[t]?.forEach((set, name) => {
+                        if (set.has('pt_2')) floor1Set.add(name);
+                        if (set.has('pt_6')) groundSet.add(name);
+                        if (set.has('pt_1')) csRoomSet.add(name);
+                    });
+                });
+
+                const mobileLines = [];
+                const usedMobile = new Set();
+                const isNightCol = col.startM >= (19 * 60 + 30);
+
+                if (isNightCol) {
+                    // 夜間 19:30-22:00：一樓大清優先、地面大清在後
+                    sortNames(Array.from(floor1Set)).forEach(n => { mobileLines.push(`${n}(跟一樓大清)`); usedMobile.add(n); });
+                    sortNames(Array.from(groundSet)).forEach(n => { if (!usedMobile.has(n)) { mobileLines.push(`${n}(跟地面大清)`); usedMobile.add(n); } });
+                    sortNames(Array.from(csRoomSet)).forEach(n => { if (!usedMobile.has(n) && !shownInCoreThisCol.has(n)) { mobileLines.push(mobileRestMap.get(n) || n); usedMobile.add(n); } });
+                } else {
+                    const candidateMobile = new Set([...floor1Set, ...groundSet, ...csRoomSet, ...mobileRestMap.keys()]);
+                    sortNames(Array.from(candidateMobile)).forEach(n => {
+                        if (usedMobile.has(n)) return;
+                        if (floor1Set.has(n)) {
+                            mobileLines.push(`${n}(跟一樓大清)`);
+                            usedMobile.add(n);
+                        } else if (groundSet.has(n)) {
+                            mobileLines.push(`${n}(跟地面大清)`);
+                            usedMobile.add(n);
+                        } else if (mobileRestMap.has(n)) {
+                            mobileLines.push(mobileRestMap.get(n));
+                            usedMobile.add(n);
+                        } else if (csRoomSet.has(n) && !shownInCoreThisCol.has(n)) {
+                            mobileLines.push(n);
+                            usedMobile.add(n);
+                        }
+                    });
+                }
+
+                bodyRows[3].push(mobileLines.join('\n'));
+            });
+
+            return [headerRow, ...bodyRows];
+        };
+
+        window.readCsExportPreviewMatrix = () => {
+            const tbl = document.getElementById('csExportPreviewTable');
+            if (!tbl) return window.buildCsExcelMatrix(window._csExportState.dateStr || getTodayDateStr(), window._csExportState.includeStdNotes);
+            return Array.from(tbl.querySelectorAll('tr')).map(tr =>
+                Array.from(tr.querySelectorAll('th, td')).map(cell =>
+                    (cell.innerText || '').replace(/\r\n/g, '\n').replace(/\n+$/g, '').trim()
+                )
+            );
+        };
+
+        window.buildCsExportClipboardPayload = (matrix) => {
+            const escCellHtml = (text) => String(text || '')
+                .split('\n')
+                .map(line => window.esc(line))
+                .join('<br style="mso-data-placement:same-cell;">');
+
+            const rowsHtml = matrix.map((row, rIdx) => {
+                const cellsHtml = row.map((val, cIdx) => {
+                    const isHeader = rIdx === 0;
+                    const isFirstCol = cIdx === 0;
+                    const align = isFirstCol ? 'right' : 'left';
+                    const wrapStyle = (isHeader || isFirstCol) ? 'white-space:nowrap;' : 'white-space:pre-wrap;';
+                    const style = `border:1px solid #000000;padding:4px 6px;text-align:${align};vertical-align:middle;font-family:'Microsoft JhengHei','PingFang TC',Arial,sans-serif;font-size:11pt;color:#000000;mso-number-format:'\\@';${wrapStyle}`;
+                    return `<td style="${style}">${escCellHtml(val)}</td>`;
+                }).join('');
+                return `<tr>${cellsHtml}</tr>`;
+            }).join('');
+
+            const html = `<html><head><meta charset="utf-8"><style>br{mso-data-placement:same-cell;}</style></head><body><table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse;border:1px solid #000000;">${rowsHtml}</table></body></html>`;
+
+            const tsv = matrix.map(row => row.map(val => {
+                const s = String(val || '');
+                return (s.includes('\n') || s.includes('\t') || s.includes('"'))
+                    ? `"${s.replace(/"/g, '""')}"`
+                    : s;
+            }).join('\t')).join('\n');
+
+            return { html, tsv };
+        };
+
+        window.copyCsScheduleForExcel = async () => {
+            const matrix = window.readCsExportPreviewMatrix();
+            const { html, tsv } = window.buildCsExportClipboardPayload(matrix);
 
             try {
-                window.renderScheduleManager();
+                if (navigator.clipboard && window.ClipboardItem) {
+                    await navigator.clipboard.write([
+                        new ClipboardItem({
+                            'text/html': new Blob([html], { type: 'text/html' }),
+                            'text/plain': new Blob([tsv], { type: 'text/plain' })
+                        })
+                    ]);
+                    window.showToast('📋 已複製帶框線 Excel 表格，直接到 Excel 按 Ctrl+V 貼上即可！');
+                    return;
+                }
             } catch (err) {
-                console.error("排班表渲染出錯：", err);
-                window.showToast("⚠️ 排班表載入遇到錯誤，請查看 Console", true);
+                console.warn('ClipboardItem 複製降級為選取複製:', err);
             }
 
-            setTimeout(() => {
-                const todayStr = getNowInputStrs().date;
-                const todayCard = document.getElementById(`sched-day-card-${todayStr}`);
-                if (todayCard) {
-                    todayCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }
-            }, 100);
+            // 降級方案：仍保留完整 HTML 表格框線與換行
+            const host = document.createElement('div');
+            host.style.cssText = 'position:fixed;left:-99999px;top:0;background:#fff;';
+            host.innerHTML = html;
+            document.body.appendChild(host);
+            const range = document.createRange();
+            range.selectNodeContents(host.querySelector('table') || host);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            try {
+                document.execCommand('copy');
+                window.showToast('📋 已複製帶框線 Excel 表格，直接到 Excel 按 Ctrl+V 貼上即可！');
+            } catch (e) {
+                window.showToast('⚠️ 複製失敗，請改用「下載 Excel」', true);
+            } finally {
+                sel.removeAllRanges();
+                host.remove();
+            }
+        };
+
+        window.downloadCsScheduleExcelFile = async () => {
+            try { await window.ensureXlsxLoaded(); } catch (e) { return window.showToast(e.message, true); }
+            const dateStr = window._csExportState.dateStr || getTodayDateStr();
+            const matrix = window.readCsExportPreviewMatrix();
+
+            const wb = XLSX.utils.book_new();
+            const ws = XLSX.utils.aoa_to_sheet(matrix);
+            ws['!cols'] = [
+                { wch: 11 },
+                ...Array(matrix[0].length - 1).fill({ wch: 18 })
+            ];
+            ws['!rows'] = matrix.map((row, idx) => {
+                if (idx === 0) return { hpt: 22 };
+                const maxLines = Math.max(2, ...row.map(v => String(v || '').split('\n').length));
+                return { hpt: maxLines * 17 + 8 };
+            });
+            ws['!pageSetup'] = { orientation: 'landscape' };
+
+            XLSX.utils.book_append_sheet(wb, ws, `${matrix[0][0] || dateStr}排班`);
+            XLSX.writeFile(wb, `${dateStr}_客服排班表.xlsx`);
+            window.writeGalleryLog('導出報表', `客服排班表 (${dateStr})`, '導出橫向排班 Excel');
+            window.showToast(`✅ 已下載 ${dateStr}_客服排班表.xlsx！`);
+        };
+
+        window.renderCsScheduleExportModalBody = () => {
+            const modal = document.getElementById('csScheduleExportModal');
+            if (!modal) return;
+            const dateStr = window._csExportState.dateStr || getTodayDateStr();
+            const includeNotes = !!window._csExportState.includeStdNotes;
+            const matrix = window.buildCsExcelMatrix(dateStr, includeNotes);
+            const fiveDays = window.get5DayScheduleDates ? window.get5DayScheduleDates() : [{ dateStr, shortDate: dateStr.slice(5), weekDay: '' }];
+
+            const dayTabsHtml = fiveDays.map(d => {
+                const isAct = d.dateStr === dateStr;
+                return `<button type="button" onclick="window._csExportState.dateStr='${d.dateStr}'; window.renderCsScheduleExportModalBody();" class="px-2.5 py-1 rounded-lg text-[11px] font-black border transition-all ${isAct ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">${d.shortDate} ${d.weekDay}${d.isToday ? '(今)' : ''}</button>`;
+            }).join('');
+
+            const tableHtml = `
+                <table id="csExportPreviewTable" class="border-collapse bg-white text-[11px] text-black select-text min-w-[1480px]">
+                    <thead>
+                        <tr>
+                            ${matrix[0].map((cell, idx) => `<th contenteditable="true" class="border border-black px-2 py-1 font-normal whitespace-nowrap ${idx === 0 ? 'text-right bg-slate-50' : 'text-left bg-slate-50'}">${window.esc(cell)}</th>`).join('')}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${matrix.slice(1).map(row => `
+                            <tr>
+                                ${row.map((cell, idx) => `<td contenteditable="true" class="border border-black px-2 py-1.5 align-middle leading-snug ${idx === 0 ? 'text-right whitespace-nowrap font-normal bg-slate-50/40' : 'text-left whitespace-pre-wrap min-w-[92px]'}">${window.esc(cell)}</td>`).join('')}
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>`;
+
+            modal.innerHTML = `
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[96vw] max-h-[90vh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <header class="px-3.5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                            <h3 class="font-black text-sm text-slate-800">客服排班 Excel 預覽與導出</h3>
+                            <div class="flex items-center gap-1 flex-wrap">${dayTabsHtml}</div>
+                        </div>
+                        <button type="button" onclick="document.getElementById('csScheduleExportModal')?.remove()" class="text-slate-400 hover:text-slate-600 px-2 py-0.5 text-sm font-black">✕</button>
+                    </header>
+
+                    <div class="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                        <label class="inline-flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer select-none">
+                            <input type="checkbox" ${includeNotes ? 'checked' : ''} onchange="window._csExportState.includeStdNotes=this.checked; window.renderCsScheduleExportModalBody();" class="rounded text-emerald-600">
+                            <span>附帶整體巡邏固定備註（11:00 巡邏後衛生巡查、13:00-15:00 巡邏後跟地面大清）</span>
+                        </label>
+                        <span class="text-[11px] font-bold text-slate-400">💡 點任意儲存格可直接微調文字，完成後按下方複製或下載</span>
+                    </div>
+
+                    <div class="flex-1 overflow-auto p-3 bg-white">
+                        ${tableHtml}
+                    </div>
+
+                    <footer class="px-4 py-2.5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                        <span class="text-[11px] font-bold text-slate-500">支援直接 Ctrl+V 貼到 Excel / Google 試算表（自動保留黑框線與格內換行）</span>
+                        <div class="flex items-center gap-2">
+                            <button type="button" onclick="document.getElementById('csScheduleExportModal')?.remove()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-bold">關閉</button>
+                            <button type="button" onclick="window.downloadCsScheduleExcelFile()" class="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-xs active:scale-95 transition-all">📥 下載 Excel (.xlsx)</button>
+                            <button type="button" onclick="window.copyCsScheduleForExcel()" class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-sm active:scale-95 transition-all">📋 複製貼到 Excel</button>
+                        </div>
+                    </footer>
+                </div>`;
+        };
+
+        window.openCsScheduleExportModal = (dateStr = '') => {
+            document.getElementById('csScheduleExportModal')?.remove();
+            window._csExportState.dateStr = dateStr || getNowInputStrs().date;
+            const modal = document.createElement('div');
+            modal.id = 'csScheduleExportModal';
+            modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[340] flex items-center justify-center p-2 sm:p-4';
+            modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+            document.body.appendChild(modal);
+            window.renderCsScheduleExportModalBody();
         };
 
         window.buildPatrolCardHtml = (stall, idx) => {
@@ -10023,25 +10594,45 @@ const excelStartRow = startRowIdx + 1;
         // 已移除：demoFillCurrentPatrolSlot（測試用的隨機快填）。
         // 它會把當日剔檔隨機亂填並鎖定，之後照片自動填 0 永遠無法修正，屬於「測試資料蓋過正式資料」的來源。
 
+// 16 組高辨識度色盤（色相大幅錯開：亮黃→天藍→珊瑚紅→翠綠→亮紫→鮮橘→奶茶棕→芭比粉→草綠→銀灰→靛藍→青碧→洋紅→橄欖金→磚紅→藍灰）
         const memberColorPalettes = [
-            { bg: 'bg-rose-100', text: 'text-rose-700', border: 'border-rose-300', activeBg: 'bg-rose-500' },
-            { bg: 'bg-sky-100', text: 'text-sky-700', border: 'border-sky-300', activeBg: 'bg-sky-500' },
-            { bg: 'bg-emerald-100', text: 'text-emerald-700', border: 'border-emerald-300', activeBg: 'bg-emerald-500' },
-            { bg: 'bg-amber-100', text: 'text-amber-800', border: 'border-amber-300', activeBg: 'bg-amber-500' },
-            { bg: 'bg-violet-100', text: 'text-violet-700', border: 'border-violet-300', activeBg: 'bg-violet-500' },
-            { bg: 'bg-teal-100', text: 'text-teal-700', border: 'border-teal-300', activeBg: 'bg-teal-500' },
-            { bg: 'bg-orange-100', text: 'text-orange-700', border: 'border-orange-300', activeBg: 'bg-orange-500' },
-            { bg: 'bg-indigo-100', text: 'text-indigo-700', border: 'border-indigo-300', activeBg: 'bg-indigo-500' },
-            { bg: 'bg-pink-100', text: 'text-pink-700', border: 'border-pink-300', activeBg: 'bg-pink-500' },
-            { bg: 'bg-lime-100', text: 'text-lime-800', border: 'border-lime-300', activeBg: 'bg-lime-500' },
-            { bg: 'bg-cyan-100', text: 'text-cyan-800', border: 'border-cyan-300', activeBg: 'bg-cyan-500' },
-            { bg: 'bg-fuchsia-100', text: 'text-fuchsia-700', border: 'border-fuchsia-300', activeBg: 'bg-fuchsia-500' }
+            { bg: 'bg-yellow-300', text: 'text-yellow-950', border: 'border-yellow-500', activeBg: 'bg-yellow-500' },
+            { bg: 'bg-sky-300',    text: 'text-sky-950',    border: 'border-sky-500',    activeBg: 'bg-sky-600' },
+            { bg: 'bg-red-300',    text: 'text-red-950',    border: 'border-red-500',    activeBg: 'bg-red-600' },
+            { bg: 'bg-emerald-300',text: 'text-emerald-950',border: 'border-emerald-500',activeBg: 'bg-emerald-600' },
+            { bg: 'bg-purple-300', text: 'text-purple-950', border: 'border-purple-500', activeBg: 'bg-purple-600' },
+            { bg: 'bg-orange-300', text: 'text-orange-950', border: 'border-orange-500', activeBg: 'bg-orange-500' },
+            { bg: 'bg-[#d6b588]',  text: 'text-stone-950',  border: 'border-[#a47c48]',  activeBg: 'bg-[#8c6239]' },
+            { bg: 'bg-pink-300',   text: 'text-pink-950',   border: 'border-pink-500',   activeBg: 'bg-pink-600' },
+            { bg: 'bg-lime-300',   text: 'text-lime-950',   border: 'border-lime-600',   activeBg: 'bg-lime-600' },
+            { bg: 'bg-slate-300',  text: 'text-slate-900',  border: 'border-slate-500',  activeBg: 'bg-slate-600' },
+            { bg: 'bg-indigo-300', text: 'text-indigo-950', border: 'border-indigo-500', activeBg: 'bg-indigo-600' },
+            { bg: 'bg-teal-300',   text: 'text-teal-950',   border: 'border-teal-600',   activeBg: 'bg-teal-600' },
+            { bg: 'bg-fuchsia-300',text: 'text-fuchsia-950',border: 'border-fuchsia-500',activeBg: 'bg-fuchsia-600' },
+            { bg: 'bg-[#d9d27e]',  text: 'text-stone-950',  border: 'border-[#9e9438]',  activeBg: 'bg-[#807724]' },
+            { bg: 'bg-[#e2a396]',  text: 'text-stone-950',  border: 'border-[#b56252]',  activeBg: 'bg-[#a04c3c]' },
+            { bg: 'bg-[#9db4c0]',  text: 'text-slate-950',  border: 'border-[#5c7887]',  activeBg: 'bg-[#466170]' }
         ];
 
         window.getMemberColorClass = (name) => {
             if (!name) return { bg: 'bg-slate-100', text: 'text-slate-700', border: 'border-slate-200', activeBg: 'bg-blue-500' };
-            let seed = 0; for (let i = 0; i < name.length; i++) seed += name.charCodeAt(i);
-            return memberColorPalettes[Math.abs(seed) % memberColorPalettes.length];
+            const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(name) : String(name).trim();
+            const isClean = window.currentMapRole === 'clean';
+            const primaryList = isClean
+                ? (Array.isArray(cleanMembersStore) && cleanMembersStore.length ? cleanMembersStore : teamMembers)
+                : (Array.isArray(csMembersStore) && csMembersStore.length ? csMembersStore : teamMembers);
+
+            let idx = primaryList.indexOf(canon);
+            if (idx === -1) {
+                const allMembers = Array.from(new Set([...(csMembersStore || []), ...(cleanMembersStore || []), ...(teamMembers || [])]));
+                idx = allMembers.indexOf(canon);
+            }
+            if (idx === -1) {
+                let seed = 0;
+                for (let i = 0; i < canon.length; i++) seed = (seed * 31 + canon.charCodeAt(i)) | 0;
+                idx = Math.abs(seed);
+            }
+            return memberColorPalettes[idx % memberColorPalettes.length];
         };
 
         window.openAsPopout = () => {
@@ -20398,6 +20989,12 @@ window.exportClean0630StationSummaryText = (targetDateStr) => {
             menu.className = 'fixed z-[10060] bg-white rounded-xl shadow-2xl border border-slate-200 p-1.5 min-w-[144px] space-y-1 animate-pop-in select-none';
             menu.onclick = (ev) => ev.stopPropagation();
 
+const csExcelBtnHtml = !isClean ? `
+                <button type="button" onclick="window.closeDayCardActionMenu(); window.openCsScheduleExportModal('${dStr}');"
+                    class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-black text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 flex items-center gap-2 transition-colors text-left">
+                    <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i><span>導出 Excel 橫表</span>
+                </button>` : '';
+
             const clean0630BtnHtml = isClean ? `
                 <button type="button" onclick="window.closeDayCardActionMenu(); window.exportClean0630StationSummaryText('${dStr}');"
                     class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-black text-cyan-800 hover:bg-cyan-50 flex items-center gap-2 transition-colors text-left">
@@ -20405,9 +21002,10 @@ window.exportClean0630StationSummaryText = (targetDateStr) => {
                 </button>` : '';
 
             menu.innerHTML = `
+                ${csExcelBtnHtml}
                 <button type="button" onclick="window.closeDayCardActionMenu(); window.exportDayStationSummaryText('${dStr}');"
                     class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-black text-teal-700 hover:bg-teal-50 flex items-center gap-2 transition-colors text-left">
-                    <i data-lucide="clipboard-list" class="w-3.5 h-3.5 text-teal-600 shrink-0"></i><span>導出崗位</span>
+                    <i data-lucide="clipboard-list" class="w-3.5 h-3.5 text-teal-600 shrink-0"></i><span>${isClean ? '導出崗位' : '導出崗位(文字)'}</span>
                 </button>
                 ${clean0630BtnHtml}
                 <button type="button" onclick="window.closeDayCardActionMenu(); window.exportDayBreakScheduleText('${dStr}');"
