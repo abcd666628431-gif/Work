@@ -11348,6 +11348,16 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
             }
         };
 
+let _resolveAuthReady = null;
+        window._authReadyPromise = new Promise((res) => { _resolveAuthReady = res; });
+        window.waitForAuthReady = (timeoutMs = 8000) => {
+            if (currentUser) return Promise.resolve(currentUser);
+            return Promise.race([
+                window._authReadyPromise,
+                new Promise((res) => setTimeout(() => res(null), timeoutMs))
+            ]);
+        };
+
         const getFullImageUrlAsync = async (item, onProgress = null) => {
             const id = item.id;
             const verKey = `${id}_v_${item.updatedAt || item.createdAt || 0}`;
@@ -11364,6 +11374,12 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
                 memoryImageCache.set(verKey, idbCached);
                 onProgress?.(94);
                 return idbCached;
+            }
+
+            // 重整初期若尚未完成 Firebase 驗證，先等待連線完成再抓切片（避免直接放棄變灰格）
+            if (!currentUser && navigator.onLine) {
+                onProgress?.(4);
+                await window.waitForAuthReady(8000);
             }
 
             // 若有網路或雲端，平行抓取各塊切片並逐塊回報進度（8% -> 84% -> 94%）
@@ -11831,13 +11847,23 @@ window._isRotatingFullscreen = false;
 
 
         // ====== 放大鏡專屬全域函式 ======
-        window.viewHdImage = async (id, e) => {
+window.viewHdImage = async (id, e) => {
             if (e) e.stopPropagation();
             const item = galleryItems.find(x => x.id === id);
             if (!item) return;
             const fullSrc = await getFullImageUrlAsync(item);
             if (fullSrc) {
                 window.openFullscreenImg(fullSrc, item.id);
+                const cardImg = document.getElementById(`gallery-img-${item.id}`);
+                if (cardImg && cardImg.dataset.thumbLoaded !== '1') {
+                    getLowResThumbUrlAsync(item).then(thumb => {
+                        if (thumb && cardImg) {
+                            cardImg.src = thumb;
+                            cardImg.dataset.thumbLoaded = '1';
+                            window.updateGalleryThumbProgress(item.id, 100);
+                        }
+                    }).catch(() => {});
+                }
             } else {
                 window.showToast("無法載入原圖", true);
             }
@@ -14324,6 +14350,7 @@ window._gallerySearchTimer = null;
             });
 
 if (window._lastRenderFingerprint === currentFingerprint && grid.children.length > 0) {
+                window.retryMissingGalleryThumbs?.();
                 return;
             }
             const myRenderSeq = (window._galleryRenderSeq = (window._galleryRenderSeq || 0) + 1);
@@ -14417,8 +14444,10 @@ if (window._lastRenderFingerprint === currentFingerprint && grid.children.length
 <!-- 圖片本體（左下角白底時間＋未載入時顯示圓形進度環） -->
                         <div class="w-full h-20 sm:h-24 bg-slate-100 overflow-hidden relative cursor-pointer" 
                              onclick="${!window.isGallerySelectMode ? `window.viewHdImage('${i.id}', event)` : ''}">
-                            <img id="gallery-img-${i.id}"
-                                 src="${thumbSrc || 'data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'100\' height=\'100\' fill=\'%23e2e8f0\'><rect width=\'100\' height=\'100\'/></svg>'}" 
+<img id="gallery-img-${i.id}"
+                                 data-item-id="${i.id}"
+                                 data-thumb-loaded="${thumbSrc ? '1' : '0'}"
+                                 src="${thumbSrc || 'data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'100\' height=\'100\' fill=\'%23e2e8f0\'><rect width=\'100\' height=\'100\'/></svg>'}"
                                  loading="lazy" 
                                  decoding="async" 
                                  draggable="${!window.isGallerySelectMode}" 
@@ -14460,8 +14489,11 @@ try {
                                 window.updateGalleryThumbProgress(target.id, -1);
                                 continue;
                             }
-                            const img = document.getElementById(`gallery-img-${target.id}`);
-                            if (img && img.src !== src) img.src = src;
+const img = document.getElementById(`gallery-img-${target.id}`);
+                            if (img) {
+                                if (img.src !== src) img.src = src;
+                                img.dataset.thumbLoaded = '1';
+                            }
                             window.updateGalleryThumbProgress(target.id, 100);
                         } catch (err) {
                             window.updateGalleryThumbProgress(target.id, -1);
@@ -14480,9 +14512,44 @@ window.safeCreateIcons({ root: grid });
                     ? "bg-blue-600 text-white border border-blue-600 px-2 py-1.5 rounded-lg flex items-center justify-center active:scale-95 text-xs font-bold transition-all shadow-xs shrink-0"
                     : "bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200 px-2 py-1.5 rounded-lg flex items-center justify-center active:scale-95 text-xs font-bold transition-all shadow-xs shrink-0";
             }
-            const bar = $('gallerySelectionBar');
+const bar = $('gallerySelectionBar');
             if (bar) bar.classList.toggle('hidden', !window.isGallerySelectMode);
             window.updateGallerySelectionUI();
+        };
+
+        // 補抓目前畫面上仍停留在灰底的縮圖（不重繪整頁圖庫）
+        window.retryMissingGalleryThumbs = () => {
+            if (!currentUser || !db || !navigator.onLine) return;
+            const pendingImgs = Array.from(document.querySelectorAll('#galleryGrid img[data-thumb-loaded="0"]'));
+            if (!pendingImgs.length) return;
+            const targets = pendingImgs
+                .map(img => galleryItems.find(x => String(x.id) === String(img.dataset.itemId)))
+                .filter(Boolean);
+            if (!targets.length) return;
+
+            let cursor = 0;
+            const runWorker = async () => {
+                while (cursor < targets.length) {
+                    const target = targets[cursor++];
+                    try {
+                        const src = await getLowResThumbUrlAsync(target);
+                        if (!src) {
+                            window.updateGalleryThumbProgress(target.id, -1);
+                            continue;
+                        }
+                        const img = document.getElementById(`gallery-img-${target.id}`);
+                        if (img) {
+                            if (img.src !== src) img.src = src;
+                            img.dataset.thumbLoaded = '1';
+                        }
+                        window.updateGalleryThumbProgress(target.id, 100);
+                    } catch (err) {
+                        window.updateGalleryThumbProgress(target.id, -1);
+                    }
+                }
+            };
+            const workers = Math.min(4, targets.length);
+            for (let w = 0; w < workers; w++) runWorker();
         };
 
        window.selectPrefixOption = (tempId, prefixVal) => {
@@ -15689,10 +15756,11 @@ window.addEventListener('online', () => {
             if (hasPatrolPending) {
                 window.resumePatrolUploadQueue(true);
             }
-            window.flushPendingGalleryLogs?.();
+window.flushPendingGalleryLogs?.();
             window.flushGalleryMetadataPatches?.();
             window.flushPendingTempSync?.();
             window._flushSyncQueue?.();
+            window.retryMissingGalleryThumbs?.();
         });
 
         // 螢幕喚醒／切換回前景時，若已有網路也自動補傳未完成的剔檔
@@ -26185,11 +26253,13 @@ window.recoverIdentityByFingerprint = async () => {
             }
         };
 
-        onAuthStateChanged(auth, (user) => {
+onAuthStateChanged(auth, (user) => {
             currentUser = user; const dot = $('connectionDot'), st = $('connectionStatus');
             if (user) { 
+                if (typeof _resolveAuthReady === 'function') { _resolveAuthReady(user); _resolveAuthReady = null; }
                 dot?.classList.replace('bg-red-500', 'bg-green-500'); 
                 if (st) st.textContent = '系統已連線並同步'; 
+                window.retryMissingGalleryThumbs?.();
 setupPureRealtimeSync();
                 // 剔檔連線排進閒置佇列，不和首屏圖庫搶頻寬
                 if (window._deferredSyncFlushed) setupPatrolSync();
