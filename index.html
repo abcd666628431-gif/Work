@@ -10575,30 +10575,106 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
             return canvas.toDataURL('image/jpeg', 0.82);
         };
 
-        const getFullImageUrlAsync = async (item) => {
+// ====== 單張圖片圓形進度環（純 SVG 局部更新，不重繪整頁圖庫） ======
+        const GALLERY_RING_CIRC = 100.53; // 2 * π * 16
+        window._galleryLoadProgressMap = window._galleryLoadProgressMap || new Map();
+
+        window.buildGalleryProgressRingHtml = (itemId) => {
+            const pct = window._galleryLoadProgressMap.get(String(itemId)) || 0;
+            const offset = (GALLERY_RING_CIRC * (1 - pct / 100)).toFixed(2);
+            return `
+                <div id="gallery-ring-${itemId}" class="absolute inset-0 z-[5] bg-slate-100/90 flex items-center justify-center pointer-events-none transition-opacity duration-200">
+                    <div class="relative w-11 h-11 flex items-center justify-center">
+                        <svg class="w-11 h-11 -rotate-90" viewBox="0 0 40 40">
+                            <circle cx="20" cy="20" r="16" fill="none" stroke="#cbd5e1" stroke-width="3.5"></circle>
+                            <circle data-ring-bar cx="20" cy="20" r="16" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linecap="round"
+                                stroke-dasharray="${GALLERY_RING_CIRC}" stroke-dashoffset="${offset}"
+                                style="transition: stroke-dashoffset 0.25s ease-out;"></circle>
+                        </svg>
+                        <span data-ring-text class="absolute text-[9.5px] font-mono font-black text-blue-700 leading-none">${pct}%</span>
+                    </div>
+                </div>`;
+        };
+
+        window.updateGalleryThumbProgress = (itemId, percent) => {
+            const idStr = String(itemId);
+            const ring = document.getElementById(`gallery-ring-${idStr}`);
+            if (percent < 0) {
+                window._galleryLoadProgressMap.delete(idStr);
+                if (ring) ring.remove();
+                return;
+            }
+            const pct = Math.max(0, Math.min(100, Math.round(percent)));
+            const prev = window._galleryLoadProgressMap.get(idStr) || 0;
+            const safePct = Math.max(prev, pct);
+            window._galleryLoadProgressMap.set(idStr, safePct);
+
+            if (!ring || ring.dataset.done === '1') {
+                if (safePct >= 100) window._galleryLoadProgressMap.delete(idStr);
+                return;
+            }
+            const bar = ring.querySelector('[data-ring-bar]');
+            const txt = ring.querySelector('[data-ring-text]');
+            if (bar) bar.style.strokeDashoffset = (GALLERY_RING_CIRC * (1 - safePct / 100)).toFixed(2);
+            if (txt) txt.textContent = `${safePct}%`;
+
+            if (safePct >= 100) {
+                ring.dataset.done = '1';
+                window._galleryLoadProgressMap.delete(idStr);
+                setTimeout(() => {
+                    ring.classList.add('opacity-0');
+                    setTimeout(() => ring.remove(), 200);
+                }, 100);
+            }
+        };
+
+        const getFullImageUrlAsync = async (item, onProgress = null) => {
             const id = item.id;
             const verKey = `${id}_v_${item.updatedAt || item.createdAt || 0}`;
 
             // 優先檢查當前版本的記憶體快取
-            if (memoryImageCache.has(verKey)) return memoryImageCache.get(verKey);
+            if (memoryImageCache.has(verKey)) {
+                onProgress?.(94);
+                return memoryImageCache.get(verKey);
+            }
 
             // 檢查 IndexedDB 中對應此版本號的快取
             const idbCached = await idbGet(verKey);
-            if (idbCached) { 
-                memoryImageCache.set(verKey, idbCached); 
-                return idbCached; 
+            if (idbCached) {
+                memoryImageCache.set(verKey, idbCached);
+                onProgress?.(94);
+                return idbCached;
             }
 
-            // 若有網路或雲端，從雲端抓取最新切片並合併
+            // 若有網路或雲端，平行抓取各塊切片並逐塊回報進度（8% -> 84% -> 94%）
             if (currentUser && db) {
                 try {
-                    const snap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(id), 'chunks'));
-                    const chunkList = [];
-                    snap.forEach(d => chunkList.push(d.data()));
+                    const totalChunks = Math.max(1, Number(item.chunkCount) || 4);
+                    let loadedCount = 0;
+                    onProgress?.(8);
+
+                    const chunkResults = await Promise.all(
+                        Array.from({ length: totalChunks }, (_, idx) =>
+                            getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(id), 'chunks', `part_${idx}`))
+                                .then(dSnap => {
+                                    loadedCount++;
+                                    onProgress?.(8 + Math.round((loadedCount / totalChunks) * 76));
+                                    return dSnap.exists() ? dSnap.data() : null;
+                                })
+                        )
+                    );
+
+                    let chunkList = chunkResults.filter(Boolean);
+                    if (!chunkList.length) {
+                        const snap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(id), 'chunks'));
+                        snap.forEach(d => chunkList.push(d.data()));
+                        onProgress?.(84);
+                    }
                     chunkList.sort((a, b) => a.index - b.index);
 
                     if (chunkList.length) {
                         const mergedUrl = await merge4ChunksAsync(chunkList.map(c => c.data));
+                        onProgress?.(94);
                         memoryImageCache.set(verKey, mergedUrl);
                         await idbSet(verKey, mergedUrl);
                         return mergedUrl;
@@ -10641,15 +10717,21 @@ window._inflightThumbMap = window._inflightThumbMap || new Map();
             if (thumbImageCache.has(verKey)) return thumbImageCache.get(verKey);
             if (window._inflightThumbMap.has(verKey)) return window._inflightThumbMap.get(verKey);
 
-            const task = (async () => {
+const task = (async () => {
                 const idbThumb = await idbGet(verKey);
                 if (idbThumb) {
                     thumbImageCache.set(verKey, idbThumb);
+                    window.updateGalleryThumbProgress(id, 100);
                     return idbThumb;
                 }
 
-                const fullSrc = await getFullImageUrlAsync(item);
-                if (!fullSrc) return '';
+                const fullSrc = await getFullImageUrlAsync(item, (pct) => {
+                    window.updateGalleryThumbProgress(id, pct);
+                });
+                if (!fullSrc) {
+                    window.updateGalleryThumbProgress(id, -1);
+                    return '';
+                }
 
                 return new Promise((resolve) => {
                     const img = new Image();
@@ -10671,9 +10753,13 @@ window._inflightThumbMap = window._inflightThumbMap || new Map();
                         const lowResUrl = cvs.toDataURL('image/jpeg', 0.75);
                         thumbImageCache.set(verKey, lowResUrl);
                         await idbSet(verKey, lowResUrl);
+                        window.updateGalleryThumbProgress(id, 100);
                         resolve(lowResUrl);
                     };
-                    img.onerror = () => resolve(fullSrc);
+                    img.onerror = () => {
+                        window.updateGalleryThumbProgress(id, 100);
+                        resolve(fullSrc);
+                    };
                     img.src = fullSrc;
                 });
             })().finally(() => {
@@ -13608,7 +13694,7 @@ if (window._lastRenderFingerprint === currentFingerprint && grid.children.length
                             `}
                         </div>
 
-                        <!-- 圖片本體（左下角白底時間） -->
+<!-- 圖片本體（左下角白底時間＋未載入時顯示圓形進度環） -->
                         <div class="w-full h-20 sm:h-24 bg-slate-100 overflow-hidden relative cursor-pointer" 
                              onclick="${!window.isGallerySelectMode ? `window.viewHdImage('${i.id}', event)` : ''}">
                             <img id="gallery-img-${i.id}"
@@ -13620,6 +13706,7 @@ ondragstart="window.handleImageDragStart(event, '${safeTitleEscaped}')"
 onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${i.id}', createdAt: ${i.createdAt || 0}, updatedAt: ${i.updatedAt || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
                                  class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
                                  alt="${window.esc(i.title || '圖片')}">
+                            ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(i.id)}
                             <span class="absolute bottom-1 left-1 z-10 text-[11px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.5 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${i.time || '12:00'}</span>
                         </div>
 
@@ -13647,12 +13734,17 @@ grid.innerHTML = `${overlayHtml}<div class="grid grid-cols-3 gap-1.5">${cameraSl
                 const runWorker = async () => {
                     while (cursor < needThumbs.length) {
                         const target = needThumbs[cursor++];
-                        try {
+try {
                             const src = await getLowResThumbUrlAsync(target);
-                            if (!src) continue;
+                            if (!src) {
+                                window.updateGalleryThumbProgress(target.id, -1);
+                                continue;
+                            }
                             const img = document.getElementById(`gallery-img-${target.id}`);
                             if (img && img.src !== src) img.src = src;
+                            window.updateGalleryThumbProgress(target.id, 100);
                         } catch (err) {
+                            window.updateGalleryThumbProgress(target.id, -1);
                             console.error('縮圖載入失敗：', target.id, err);
                         }
                     }
