@@ -15066,84 +15066,124 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
         // 🐔 雞相自動判向引擎（384px 低畫質縮圖 + gpt-4o，自動偵測 0/90/180/270 度並轉正）
         window._activeOrientationFixes = window._activeOrientationFixes || new Set();
 
-window.detectPhotoRotateAngleWithAi = async (dataUrl) => {
-            const apiKey = window.getAiAuditApiKey ? window.getAiAuditApiKey() : '';
-            if (!apiKey || !navigator.onLine) return 0;
+// 🐔 動態載入本機 jsQR 掃碼套件（不佔頁面初始載入，載入後可離線重複使用）
+        window._jsQrLoadPromise = null;
+        window.ensureJsQrLoaded = () => {
+            if (typeof window.jsQR === 'function') return Promise.resolve(true);
+            if (window._jsQrLoadPromise) return window._jsQrLoadPromise;
 
-            const smallUrl = window.resizeImageForStallCheck
-                ? await window.resizeImageForStallCheck(dataUrl, 768)
-                : dataUrl;
+            const urls = [
+                'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js',
+                'https://unpkg.com/jsqr@1.4.0/dist/jsQR.js'
+            ];
+            const loadScript = (src) => new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                s.src = src;
+                s.async = true;
+                const timer = setTimeout(() => { s.remove(); reject(new Error('jsQR-timeout')); }, 6000);
+                s.onload = () => { clearTimeout(timer); typeof window.jsQR === 'function' ? resolve(true) : reject(new Error('jsQR-missing')); };
+                s.onerror = () => { clearTimeout(timer); s.remove(); reject(new Error('jsQR-error')); };
+                document.head.appendChild(s);
+            });
 
-            const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), 12000);
-            try {
-                const resp = await fetch('https://api.chatanywhere.org/v1/chat/completions', {
-                    method: 'POST',
-                    signal: ctrl.signal,
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${apiKey}`
-                    },
-                    body: JSON.stringify({
-                        model: 'gpt-4o',
-                        temperature: 0,
-                        max_tokens: 90,
-                        response_format: { type: 'json_object' },
-                        messages: [{
-                            role: 'user',
-                            content: [
-                                {
-                                    type: 'text',
-                                    text: '這是一張俯拍的包裝生鮮雞／冰鮮雞相片（沒有天花板或地面），請完全根據「包裝標籤上的印刷文字」（如產品名稱、生產日期、品名、條碼下方數字）判斷目前文字方向：\n1. sample_text：隨便寫出你在標籤上看到的一小段文字（例如 "正宗文昌雞" 或 "2026.12.04"）。\n2. text_orientation：標籤上的橫排文字目前是哪種狀態？只能填以下四選一：\n   - "upright"：文字完全正立、從左到右正常閱讀，條碼數字在條碼正下方。\n   - "upside_down"：文字上下顛倒（倒轉180度），條碼數字在條碼正上方。\n   - "left_top"：文字直躺，每個字的「字頭（頂部）」朝向圖片左邊（需順時針轉90度才變正立）。\n   - "right_top"：文字直躺，每個字的「字頭（頂部）」朝向圖片右邊（需逆時針轉90度才變正立）。\n3. char_top_edge：標籤文字的「字頭（頂部）」目前朝向圖片哪一條邊？只能填 "top"、"bottom"、"left"、"right"。\n4. confidence：能清楚辨識文字方向填 "high"，看不清填 "low"。\n只回傳 JSON：{"sample_text":"","text_orientation":"upright","char_top_edge":"top","confidence":"high"}'
-                                },
-                                { type: 'image_url', image_url: { url: smallUrl, detail: 'high' } }
-                            ]
-                        }]
-                    })
-                });
-                if (!resp.ok) return 0;
-                const data = await resp.json();
-                const raw = (data?.choices?.[0]?.message?.content || '{}').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-                const parsed = JSON.parse(raw);
-
-                const orient = String(parsed?.text_orientation || '').trim().toLowerCase();
-                const topEdge = String(parsed?.char_top_edge || '').trim().toLowerCase();
-                const confidence = String(parsed?.confidence || '').trim().toLowerCase();
-
-                // 雙重交叉驗證：閱讀狀態與字頭朝向必須一致，且為高信心度才旋轉
-                const expectedEdge = {
-                    upright: 'top',
-                    upside_down: 'bottom',
-                    left_top: 'left',
-                    right_top: 'right'
-                };
-                if (confidence !== 'high' || !expectedEdge[orient] || expectedEdge[orient] !== topEdge) {
-                    return 0;
+            window._jsQrLoadPromise = (async () => {
+                for (const url of urls) {
+                    try {
+                        await loadScript(url);
+                        return true;
+                    } catch (e) {}
                 }
-
-                // 換算順時針旋轉角度（upside_down→180°、字頭朝左→順時針90°、字頭朝右→順時針270°）
-                const orientToCwDeg = { upright: 0, left_top: 90, upside_down: 180, right_top: 270 };
-                return orientToCwDeg[orient] ?? 0;
-            } catch (err) {
-                console.warn('雞相自動判向略過:', err?.message || err);
-                return 0;
-            } finally {
-                clearTimeout(timer);
-            }
+                window._jsQrLoadPromise = null;
+                return false;
+            })();
+            return window._jsQrLoadPromise;
         };
 
-        window.autoFixChickenUploadItems = (targetItems) => {
+        // 🐔 雞相 QR Code 三角定位點純幾何判向（掃到即 100% 精準，掃不到保守回傳 0 不亂轉）
+        window.detectPhotoRotateAngleByQr = async (dataUrl) => {
+            const loaded = await window.ensureJsQrLoaded();
+            if (!loaded || typeof window.jsQR !== 'function') return 0;
+
+            let img = null;
+            try {
+                img = await new Promise((resolve, reject) => {
+                    const im = new Image();
+                    im.onload = () => resolve(im);
+                    im.onerror = reject;
+                    im.src = dataUrl;
+                });
+            } catch (e) {
+                return 0;
+            }
+
+            const iw = img.naturalWidth || img.width;
+            const ih = img.naturalHeight || img.height;
+            if (!iw || !ih) return 0;
+
+            const scanAt = (maxDim, boostContrast) => {
+                const scale = Math.min(1, maxDim / Math.max(iw, ih));
+                const w = Math.max(1, Math.round(iw * scale));
+                const h = Math.max(1, Math.round(ih * scale));
+                const cvs = document.createElement('canvas');
+                cvs.width = w;
+                cvs.height = h;
+                const ctx = cvs.getContext('2d', { willReadFrequently: true });
+                if (!ctx) return null;
+
+                ctx.drawImage(img, 0, 0, w, h);
+                const imgData = ctx.getImageData(0, 0, w, h);
+
+                if (boostContrast) {
+                    const d = imgData.data;
+                    for (let i = 0; i < d.length; i += 4) {
+                        const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+                        const v = Math.max(0, Math.min(255, (gray - 128) * 1.65 + 128));
+                        d[i] = d[i + 1] = d[i + 2] = v;
+                    }
+                }
+
+                const code = window.jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' });
+                cvs.width = 0;
+                cvs.height = 0;
+                return code;
+            };
+
+            // 三道漸進掃描：1000px 快速 → 1600px 細節 → 1200px 抗保鮮紙反光增強
+            const code = scanAt(1000, false) || scanAt(1600, false) || scanAt(1200, true);
+            if (!code || !code.location) return 0;
+
+            const loc = code.location;
+            const tl = loc.topLeftFinderPattern || loc.topLeftCorner;
+            const tr = loc.topRightFinderPattern || loc.topRightCorner;
+            const bl = loc.bottomLeftFinderPattern || loc.bottomLeftCorner;
+            if (!tl || !tr || !bl) return 0;
+
+            // 防呆：確認三個定位點尺寸合理、非雜訊誤判
+            const v1x = tr.x - tl.x, v1y = tr.y - tl.y;
+            const v2x = bl.x - tl.x, v2y = bl.y - tl.y;
+            const len1 = Math.hypot(v1x, v1y);
+            const len2 = Math.hypot(v2x, v2y);
+            if (len1 < 12 || len2 < 12) return 0;
+            if (Math.min(len1, len2) / Math.max(len1, len2) < 0.6) return 0;
+
+            // 計算 QR 頂邊向量 (TL → TR) 角度並換算成轉正所需的順時針角度
+            const curDeg = Math.atan2(v1y, v1x) * (180 / Math.PI);
+            const snapped = Math.round(curDeg / 90) * 90;
+            const rotateCwDeg = ((360 - snapped) % 360 + 360) % 360;
+            return [0, 90, 180, 270].includes(rotateCwDeg) ? rotateCwDeg : 0;
+        };
+
+window.autoFixChickenUploadItems = (targetItems) => {
             const list = (targetItems || []).filter(it => it && it.src && !it._orientationChecked && !it._orientationFixing);
-            if (!list.length || !navigator.onLine) return;
+            if (!list.length) return;
 
             const task = (async () => {
                 list.forEach(it => { it._orientationFixing = true; });
-                window.showToast(`🐔 正在自動檢查雞相方向（${list.length} 張）...`);
                 let rotatedCount = 0;
 
                 for (const it of list) {
                     try {
-                        const deg = await window.detectPhotoRotateAngleWithAi(it.src);
+                        const deg = await window.detectPhotoRotateAngleByQr(it.src);
                         if (deg === 90 || deg === 180 || deg === 270) {
                             const rotatedUrl = await window.rotateDataUrlByAngle(it.src, deg);
                             const blob = dataURLToBlob(rotatedUrl);
@@ -15153,7 +15193,7 @@ window.detectPhotoRotateAngleWithAi = async (dataUrl) => {
                             rotatedCount++;
                         }
                     } catch (err) {
-                        console.warn('雞相自動轉正失敗:', err);
+                        console.warn('雞相 QR 自動轉正失敗:', err);
                     } finally {
                         it._orientationFixing = false;
                         it._orientationChecked = true;
@@ -15165,7 +15205,7 @@ window.detectPhotoRotateAngleWithAi = async (dataUrl) => {
                     if (modal && !modal.classList.contains('hidden')) {
                         window.renderUploadBatchList();
                     }
-                    window.showToast(`✅ 已自動轉正 ${rotatedCount} 張雞相方向！`);
+                    window.showToast(`✅ 已依 QR 定位自動轉正 ${rotatedCount} 張雞相！`);
                 }
             })().finally(() => {
                 window._activeOrientationFixes.delete(task);
@@ -26215,15 +26255,15 @@ window.updateMemoCountdowns = () => {
             });
         };
 
-        window.openMemoEditor = () => {
+window.openMemoEditor = () => {
             const { date, time } = getNowInputStrs();
-            const modalHtml = `<div id="memoEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-4" onclick="if(event.target === this) this.remove();"><div class="bg-white rounded-2xl p-5 w-full max-w-[320px] shadow-2xl relative" onclick="event.stopPropagation()"><h3 class="font-bold text-lg mb-4 text-slate-800 flex items-center"><i data-lucide="calendar-plus" class="w-5 h-5 mr-2 text-blue-500"></i>新增備忘錄</h3><div class="space-y-3"><div><label class="text-[11px] font-bold text-slate-500 block mb-1">任務標題</label><input type="text" id="memoTitle" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center"></div><div><label class="text-[11px] font-bold text-slate-500 block mb-1">詳細內容 (選填)</label><textarea id="memoContent" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none h-20 resize-none"></textarea></div><div class="flex gap-2"><div class="flex-1"><label class="text-[11px] font-bold text-slate-500 block mb-1">日期</label><input type="date" id="memoDate" value="${date}" class="w-full border border-slate-300 rounded-lg p-1.5 text-xs focus:border-blue-500 focus:outline-none text-center"></div><div class="flex-1"><label class="text-[11px] font-bold text-slate-500 block mb-1">時間</label><input type="time" id="memoTime" value="${time}" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center"></div></div></div><div class="mt-5 flex justify-end space-x-2 border-t border-slate-100 pt-4"><button onclick="document.getElementById('memoEditModal').remove()" class="px-4 py-2 bg-slate-100 text-slate-600 rounded-lg text-sm font-bold">取消</button><button onclick="window.saveMemo()" class="px-4 py-2 bg-blue-500 text-white rounded-lg text-sm font-bold shadow-sm">儲存</button></div></div></div>`;
+            const modalHtml = `<div id="memoEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-4"><div class="bg-white rounded-2xl p-5 w-full max-w-[320px] shadow-2xl relative" onclick="event.stopPropagation()"><h3 class="font-bold text-lg mb-4 text-slate-800 flex items-center"><i data-lucide="calendar-plus" class="w-5 h-5 mr-2 text-blue-500"></i>新增備忘錄</h3><div class="space-y-3"><div><label class="text-[11px] font-bold text-slate-500 block mb-1">任務標題</label><input type="text" id="memoTitle" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center"></div><div><label class="text-[11px] font-bold text-slate-500 block mb-1">詳細內容 (選填)</label><textarea id="memoContent" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none h-20 resize-none"></textarea></div><div class="flex gap-2"><div class="flex-1"><label class="text-[11px] font-bold text-slate-500 block mb-1">日期</label><input type="date" id="memoDate" value="${date}" class="w-full border border-slate-300 rounded-lg p-1.5 text-xs focus:border-blue-500 focus:outline-none text-center"></div><div class="flex-1"><label class="text-[11px] font-bold text-slate-500 block mb-1">時間</label><input type="time" id="memoTime" value="${time}" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center"></div></div></div><div class="mt-5 flex justify-end space-x-2 border-t border-slate-100 pt-4"><button onclick="document.getElementById('memoEditModal').remove()" class="px-4 py-2 bg-slate-100 text-slate-600 rounded-lg text-sm font-bold">取消</button><button onclick="window.saveMemo()" class="px-4 py-2 bg-blue-500 text-white rounded-lg text-sm font-bold shadow-sm">儲存</button></div></div></div>`;
             document.body.insertAdjacentHTML('beforeend', modalHtml); lucide.createIcons();
         };
 
         window.openMemoEditorForEdit = (id) => {
             const m = futureMemos.find(x => x.id === id); if (!m) return;
-            const modalHtml = `<div id="memoEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-4" onclick="if(event.target === this) this.remove();"><div class="bg-white rounded-2xl p-5 w-full max-w-[320px] shadow-2xl relative" onclick="event.stopPropagation()"><h3 class="font-bold text-lg mb-4 text-slate-800 flex items-center"><i data-lucide="edit" class="w-5 h-5 mr-2 text-blue-500"></i>修改備忘錄</h3><div class="space-y-3"><div><label class="text-[11px] font-bold text-slate-500 block mb-1">任務標題</label><input type="text" id="memoTitle" value="${window.esc(m.title)}" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center font-bold"></div><div><label class="text-[11px] font-bold text-slate-500 block mb-1">詳細內容 (選填)</label><textarea id="memoContent" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none h-20 resize-none">${window.esc(m.content || '')}</textarea></div><div class="flex gap-2"><div class="flex-1"><label class="text-[11px] font-bold text-slate-500 block mb-1">日期</label><input type="date" id="memoDate" value="${m.date}" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center"></div><div class="flex-1"><label class="text-[11px] font-bold text-slate-500 block mb-1">時間</label><input type="time" id="memoTime" value="${m.time || '09:00'}" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center"></div></div></div><div class="mt-5 flex justify-between items-center border-t border-slate-100 pt-4"><button onclick="window.deleteMemo('${m.id}'); document.getElementById('memoEditModal').remove();" class="text-red-500 bg-red-50 hover:bg-red-100 px-3 py-2 rounded-lg text-xs font-bold">刪除</button><div class="space-x-2 flex"><button onclick="document.getElementById('memoEditModal').remove()" class="px-3 py-2 bg-slate-100 text-slate-600 rounded-lg text-xs font-bold">取消</button><button onclick="window.saveEditMemo('${m.id}')" class="px-4 py-2 bg-blue-500 text-white rounded-lg text-xs font-bold shadow-sm">儲存</button></div></div></div></div>`;
+            const modalHtml = `<div id="memoEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-4"><div class="bg-white rounded-2xl p-5 w-full max-w-[320px] shadow-2xl relative" onclick="event.stopPropagation()"><h3 class="font-bold text-lg mb-4 text-slate-800 flex items-center"><i data-lucide="edit" class="w-5 h-5 mr-2 text-blue-500"></i>修改備忘錄</h3><div class="space-y-3"><div><label class="text-[11px] font-bold text-slate-500 block mb-1">任務標題</label><input type="text" id="memoTitle" value="${window.esc(m.title)}" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center font-bold"></div><div><label class="text-[11px] font-bold text-slate-500 block mb-1">詳細內容 (選填)</label><textarea id="memoContent" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none h-20 resize-none">${window.esc(m.content || '')}</textarea></div><div class="flex gap-2"><div class="flex-1"><label class="text-[11px] font-bold text-slate-500 block mb-1">日期</label><input type="date" id="memoDate" value="${m.date}" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center"></div><div class="flex-1"><label class="text-[11px] font-bold text-slate-500 block mb-1">時間</label><input type="time" id="memoTime" value="${m.time || '09:00'}" class="w-full border border-slate-300 rounded-lg p-2 text-sm focus:border-blue-500 focus:outline-none text-center"></div></div></div><div class="mt-5 flex justify-between items-center border-t border-slate-100 pt-4"><button onclick="window.deleteMemo('${m.id}'); document.getElementById('memoEditModal').remove();" class="text-red-500 bg-red-50 hover:bg-red-100 px-3 py-2 rounded-lg text-xs font-bold">刪除</button><div class="space-x-2 flex"><button onclick="document.getElementById('memoEditModal').remove()" class="px-3 py-2 bg-slate-100 text-slate-600 rounded-lg text-xs font-bold">取消</button><button onclick="window.saveEditMemo('${m.id}')" class="px-4 py-2 bg-blue-500 text-white rounded-lg text-xs font-bold shadow-sm">儲存</button></div></div></div></div>`;
             document.body.insertAdjacentHTML('beforeend', modalHtml); lucide.createIcons();
         };
 
