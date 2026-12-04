@@ -11478,11 +11478,14 @@ window.updateGalleryThumbProgress = (itemId, percent, forceReset = false) => {
             ring.innerHTML = `<span class="text-[10px] font-black text-slate-500">載入逾時</span><span class="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-black shadow-2xs">↻ 點擊重試</span>`;
         };
 
+// 圖片畫面專屬版本號：只有旋轉圖片才變動，改名／改分類／還原不觸發圖片重載
+        window.getGalleryImgVer = (item) => Number(item?.imgVersion || item?.createdAt || 0);
+
         window.retrySingleGalleryThumb = async (itemId, e) => {
             if (e) e.stopPropagation();
             const item = galleryItems.find(x => String(x.id) === String(itemId));
             if (!item) return;
-            const verKey = `thumb_${item.id}_v_${item.updatedAt || item.createdAt || 0}`;
+            const verKey = `thumb_${item.id}_v_${window.getGalleryImgVer(item)}`;
             window._inflightThumbMap?.delete(verKey);
             window.updateGalleryThumbProgress(item.id, 5, true);
             try {
@@ -11512,9 +11515,9 @@ window.updateGalleryThumbProgress = (itemId, percent, forceReset = false) => {
             ]);
         };
 
-        const getFullImageUrlAsync = async (item, onProgress = null) => {
+const getFullImageUrlAsync = async (item, onProgress = null) => {
             const id = item.id;
-            const verKey = `${id}_v_${item.updatedAt || item.createdAt || 0}`;
+            const verKey = `${id}_v_${window.getGalleryImgVer(item)}`;
 
             // 1. 優先檢查記憶體與本機 IndexedDB（帶 3.5 秒逾時防護，絕不卡死）
             if (memoryImageCache.has(verKey)) {
@@ -11616,9 +11619,9 @@ window.updateGalleryThumbProgress = (itemId, percent, forceReset = false) => {
         };
 
         window._inflightThumbMap = window._inflightThumbMap || new Map();
-        const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
+const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
             const id = item.id;
-            const verKey = `thumb_${id}_v_${item.updatedAt || item.createdAt || 0}`;
+            const verKey = `thumb_${id}_v_${window.getGalleryImgVer(item)}`;
 
             if (thumbImageCache.has(verKey)) return thumbImageCache.get(verKey);
             if (window._inflightThumbMap.has(verKey)) return window._inflightThumbMap.get(verKey);
@@ -11950,9 +11953,10 @@ window._isRotatingFullscreen = false;
                     return;
                 }
 
-                const newTimestamp = Date.now();
+const newTimestamp = Date.now();
                 const targetItem = galleryItems.find(x => String(x.id) === String(itemId));
                 if (targetItem) {
+                    targetItem.imgVersion = newTimestamp;
                     targetItem.updatedAt = newTimestamp;
                 }
 
@@ -11964,7 +11968,7 @@ window._isRotatingFullscreen = false;
                 await idbSet(verKey, rotatedDataUrl);
 
                 // 4. 重新生成 360px 縮圖並寫入版本化縮圖快取
-                const newThumb = await getLowResThumbUrlAsync({ id: itemId, updatedAt: newTimestamp });
+                const newThumb = await getLowResThumbUrlAsync({ id: itemId, imgVersion: newTimestamp, updatedAt: newTimestamp });
                 thumbImageCache.set(thumbVerKey, newThumb);
                 await idbSet(thumbVerKey, newThumb);
 
@@ -11991,8 +11995,8 @@ window._isRotatingFullscreen = false;
                             batch.set(chunkRef, { index: idx, data: chunkStr });
                         });
 
-                        const mainRef = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(itemId));
-                        batch.set(mainRef, { updatedAt: newTimestamp }, { merge: true });
+const mainRef = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(itemId));
+                        batch.set(mainRef, { imgVersion: newTimestamp, updatedAt: newTimestamp }, { merge: true });
 
                         await Promise.race([
                             batch.commit(),
@@ -12006,14 +12010,14 @@ window._isRotatingFullscreen = false;
                         console.error("雲端切片旋轉同步失敗，排入圖庫離線佇列:", cloudErr);
                         await idbSet(String(itemId), rotatedDataUrl);
                         if (targetItem) {
-                            window.enqueueGalleryUploads([{ ...targetItem, tempId: itemId, updatedAt: newTimestamp }]);
+                            window.enqueueGalleryUploads([{ ...targetItem, tempId: itemId, imgVersion: newTimestamp, updatedAt: newTimestamp }]);
                         }
                         window.showToast("⚠️ 本機已旋轉，連網時將自動同步切片", true);
                     }
                 } else {
                     await idbSet(String(itemId), rotatedDataUrl);
                     if (targetItem) {
-                        window.enqueueGalleryUploads([{ ...targetItem, tempId: itemId, updatedAt: newTimestamp }]);
+                        window.enqueueGalleryUploads([{ ...targetItem, tempId: itemId, imgVersion: newTimestamp, updatedAt: newTimestamp }]);
                     }
                     window.showToast("✅ 圖片已在本機旋轉儲存（離線待同步）！");
                 }
@@ -12499,10 +12503,10 @@ const trashed = (galleryItems || [])
                 const groupItems = groups[dateStr];
                 const isCollapsed = !window.collapsedTrashDates.has(dateStr);
 
-                let cardsHtml = '';
+let cardsHtml = '';
                 if (!isCollapsed) {
                     cardsHtml = groupItems.map(item => {
-                        const cacheKey = `thumb_${item.id}_v_${item.updatedAt || item.createdAt || 0}`;
+                        const cacheKey = `thumb_${item.id}_v_${window.getGalleryImgVer(item)}`;
                         const cachedThumb = thumbImageCache.get(cacheKey) || '';
                         if (!cachedThumb) expandedItemsToHydrate.push(item);
                         return `
@@ -14534,10 +14538,10 @@ if (window._lastRenderFingerprint === currentFingerprint && grid.children.length
             }
             const myRenderSeq = (window._galleryRenderSeq = (window._galleryRenderSeq || 0) + 1);
 
-            // 單一 IDB 交易批次預載所有可見縮圖，讓首屏一次出圖、不先畫灰底再閃爍替換
+// 單一 IDB 交易批次預載所有可見縮圖，讓首屏一次出圖、不先畫灰底再閃爍替換
             const missingThumbKeys = [];
             filtered.forEach(i => {
-                const k = `thumb_${i.id}_v_${i.updatedAt || i.createdAt || 0}`;
+                const k = `thumb_${i.id}_v_${window.getGalleryImgVer(i)}`;
                 if (!thumbImageCache.has(k)) missingThumbKeys.push(k);
             });
             if (missingThumbKeys.length > 0) {
@@ -14568,8 +14572,8 @@ if (window._lastRenderFingerprint === currentFingerprint && grid.children.length
                     <span class="text-[14px] font-black text-slate-800 tracking-wide">拍照記錄</span>
                 </label>`;
 
-            const renderedCards = filtered.map((i) => {
-                const thumbSrc = thumbImageCache.get(`thumb_${i.id}_v_${i.updatedAt || i.createdAt || 0}`) || '';
+const renderedCards = filtered.map((i) => {
+                const thumbSrc = thumbImageCache.get(`thumb_${i.id}_v_${window.getGalleryImgVer(i)}`) || '';
                 const safeTitleEscaped = window.jsAttr(i.title || '圖片');
                 const isSelected = window.selectedGalleryIds.has(i.id);
                 
@@ -14631,8 +14635,8 @@ if (window._lastRenderFingerprint === currentFingerprint && grid.children.length
                                  decoding="async" 
                                  draggable="${!window.isGallerySelectMode}" 
 ondragstart="window.handleImageDragStart(event, '${safeTitleEscaped}')"
-onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${i.id}', createdAt: ${i.createdAt || 0}, updatedAt: ${i.updatedAt || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
-                                 class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
+onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${i.id}', createdAt: ${i.createdAt || 0}, updatedAt: ${i.updatedAt || 0}, imgVersion: ${i.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
+                                 class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                  alt="${window.esc(i.title || '圖片')}">
                             ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(i.id)}
                             <span class="absolute bottom-1 left-1 z-10 text-[11px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.5 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${i.time || '12:00'}</span>
@@ -14656,7 +14660,7 @@ onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(as
 
 grid.innerHTML = `${overlayHtml}<div class="grid grid-cols-3 gap-1.5">${cameraSlotHtml}${renderedCards.join('')}</div>`;
             // 只針對尚未進記憶體快取的縮圖，最多 4 張並發載入，不卡主執行緒
-            const needThumbs = filtered.filter(i => !thumbImageCache.has(`thumb_${i.id}_v_${i.updatedAt || i.createdAt || 0}`));
+            const needThumbs = filtered.filter(i => !thumbImageCache.has(`thumb_${i.id}_v_${window.getGalleryImgVer(i)}`));
             if (needThumbs.length > 0) {
                 let cursor = 0;
                 const runWorker = async () => {
