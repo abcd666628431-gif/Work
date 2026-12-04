@@ -552,13 +552,25 @@ tr[class*="pref-row-highlight-"] .sub-line-item[data-name=""] {
 .doodle-pill-btn:hover { background: #f1f5f9; }
         .doodle-pill-btn:active { transform: translateY(1px); box-shadow: none; }
 
-        /* 操作日誌彈窗加寬 */
+/* 操作日誌彈窗：恢復懸浮圓角視窗，保留緊湊留白 */
         #galleryLogsModal {
             padding: 8px !important;
         }
         #galleryLogsModal > div {
             width: 96vw !important;
             max-width: 680px !important;
+            padding: 8px 6px !important;
+        }
+        #galleryLogsModal > div > header {
+            padding: 0 4px 6px !important;
+            margin-bottom: 6px !important;
+        }
+        #galleryLogsList {
+            padding-right: 0 !important;
+        }
+        #galleryLogsModal > div > div:last-child {
+            padding-top: 6px !important;
+            margin-top: 6px !important;
         }
     </style>
     <script type="module">
@@ -1719,8 +1731,8 @@ sortedLogs.forEach(log => {
                 bucket.groups = allGroups;
             });
 
-// 4. 渲染「日子分組」與 5 欄自適應表格（日期｜時間｜人名｜操作｜操作內容）
-            const logGridCols = 'grid grid-cols-[36px_42px_54px_76px_minmax(0,1fr)] items-center gap-x-1.5';
+// 4. 渲染「日子分組」與 5 欄自適應表格（日期｜時間｜人名｜操作(4字寬)｜操作內容）
+            const logGridCols = 'grid grid-cols-[30px_34px_46px_46px_minmax(0,1fr)] items-center gap-x-1';
 
             container.innerHTML = Array.from(dayBuckets.values()).map(bucket => {
                 const isDayCollapsed = !window.expandedLogDates.has(bucket.dateKey);
@@ -1739,11 +1751,11 @@ sortedLogs.forEach(log => {
                         const userCursorCls = isAdminUser ? 'cursor-pointer underline decoration-dotted hover:opacity-80' : '';
 
                         return `
-                        <div class="${logGridCols} px-1.5 py-1.5 bg-white hover:bg-slate-50/80 transition-colors">
-                            <span class="font-mono text-[9px] font-bold text-slate-400 text-center">${logDate || ''}</span>
-                            <span class="font-mono text-[9.5px] font-bold text-slate-600 text-center">${logTime || ''}</span>
-                            <span ${userClickAttr} class="font-black text-[10px] text-center truncate ${userCursorCls}" style="color: ${safeC}" title="${window.esc(log.user || '未知')}">${window.esc(log.user || '未知')}</span>
-                            <span class="font-black text-[8.5px] px-1 py-0.5 rounded border text-center truncate leading-tight ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
+                        <div class="${logGridCols} px-1 py-1 bg-white hover:bg-slate-50/80 transition-colors">
+                            <span class="font-mono text-[8.5px] font-bold text-slate-400 text-center tracking-tighter">${logDate || ''}</span>
+                            <span class="font-mono text-[9px] font-bold text-slate-600 text-center tracking-tighter">${logTime || ''}</span>
+                            <span ${userClickAttr} class="font-black text-[9.5px] text-center truncate ${userCursorCls}" style="color: ${safeC}" title="${window.esc(log.user || '未知')}">${window.esc(log.user || '未知')}</span>
+                            <span class="font-black text-[8.5px] px-0.5 py-0.5 rounded border text-center truncate leading-tight ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
                             <div class="min-w-0 text-left leading-snug [overflow-wrap:anywhere]">
                                 <span class="font-black text-[10px] text-slate-800">${window.esc(log.targetName || '無標題')}</span>
                                 ${log.detail ? `<span class="text-slate-500 font-medium text-[9px] ml-1">${window.esc(log.detail)}</span>` : ''}
@@ -1760,7 +1772,7 @@ sortedLogs.forEach(log => {
                     const datePrefix = endFull.split(' ')[0] || '';
                     const timeCellHtml = (startTime === endTime)
                         ? `<span>${endTime}</span>`
-                        : `<span class="block leading-tight">${startTime}</span><span class="block leading-none text-[8px] text-slate-400">~${endTime}</span>`;
+                        : `<span class="block leading-tight">${startTime}</span><span class="block leading-none text-[7.5px] text-slate-400">~${endTime}</span>`;
 
                     const safeGrpU = window.jsAttr(group.user || '未知');
                     const safeGrpC = group.color || '#38bdf8';
@@ -1769,17 +1781,17 @@ sortedLogs.forEach(log => {
                     const grpUserCursorCls = isAdminUser ? 'cursor-pointer underline decoration-dotted hover:opacity-80' : '';
                     const previewActions = Array.from(new Set(group.items.map(it => window.getClearLogAction(it.action)))).slice(0, 2).join('、');
 
-const detailsHtml = group.items.map((log, idx) => {
+                    const detailsHtml = group.items.map((log, idx) => {
                         const actionBadge = window.getLogBadgeStyle(log.action);
                         const clearAction = window.getClearLogAction(log.action);
                         const [, tPart] = (window.formatLogTime(log.timestamp) || '').split(' ');
                         const branchChar = idx === group.items.length - 1 ? '└' : '├';
                         return `
-                        <div class="${logGridCols} px-1.5 py-1.5 bg-slate-100/90 hover:bg-blue-50/70 transition-colors">
-                            <span class="font-mono text-[11px] font-black text-blue-400 text-center leading-none select-none">${branchChar}</span>
-                            <span class="font-mono text-[9.5px] font-bold text-slate-600 text-center">${tPart || ''}</span>
+                        <div class="${logGridCols} px-1 py-1 bg-slate-100/90 hover:bg-blue-50/70 transition-colors">
+                            <span class="font-mono text-[10px] font-black text-blue-400 text-center leading-none select-none">${branchChar}</span>
+                            <span class="font-mono text-[9px] font-bold text-slate-600 text-center tracking-tighter">${tPart || ''}</span>
                             <span class="font-bold text-[9.5px] text-center truncate opacity-60" style="color: ${safeGrpC}">${window.esc(group.user || '未知')}</span>
-                            <span class="font-bold text-[8.5px] px-1 py-0.5 rounded border text-center truncate leading-tight ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
+                            <span class="font-bold text-[8.5px] px-0.5 py-0.5 rounded border text-center truncate leading-tight ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
                             <div class="min-w-0 text-left leading-snug [overflow-wrap:anywhere]">
                                 <span class="font-black text-[9.5px] text-slate-800">${window.esc(log.targetName || '無標題')}</span>
                                 ${log.detail ? `<span class="text-slate-500 font-medium text-[9px] ml-1">${window.esc(log.detail)}</span>` : ''}
@@ -1788,15 +1800,15 @@ const detailsHtml = group.items.map((log, idx) => {
                     }).join('');
 
                     return `
-                    <div class="${isExpanded ? 'bg-blue-50/40 border-l-[3px] border-l-blue-500' : 'bg-white'}">
-                        <div onclick="window.toggleLogGroup('${safeGrpId}', event)" class="${logGridCols} px-1.5 py-1.5 cursor-pointer transition-colors select-none ${isExpanded ? 'bg-blue-100/80 hover:bg-blue-100' : 'hover:bg-slate-50 active:bg-slate-100'}">
-                            <span class="font-mono text-[9px] font-bold ${isExpanded ? 'text-blue-700' : 'text-slate-400'} text-center">${datePrefix}</span>
-                            <span class="font-mono text-[9px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-600'} text-center">${timeCellHtml}</span>
-                            <span ${grpUserClickAttr} class="font-black text-[10px] text-center truncate ${grpUserCursorCls}" style="color: ${safeGrpC}" title="${window.esc(group.user || '未知')}">${window.esc(group.user || '未知')}</span>
-                            <span class="text-[8.5px] font-black px-1 py-0.5 rounded border text-center truncate leading-tight ${isExpanded ? 'bg-blue-600 text-white border-blue-600 shadow-2xs' : 'bg-blue-50 text-blue-700 border-blue-200'}">合併 ${group.items.length} 筆</span>
+                    <div class="${isExpanded ? 'bg-blue-50/40 border-l-[2px] border-l-blue-500' : 'bg-white'}">
+                        <div onclick="window.toggleLogGroup('${safeGrpId}', event)" class="${logGridCols} px-1 py-1 cursor-pointer transition-colors select-none ${isExpanded ? 'bg-blue-100/80 hover:bg-blue-100' : 'hover:bg-slate-50 active:bg-slate-100'}">
+                            <span class="font-mono text-[8.5px] font-bold ${isExpanded ? 'text-blue-700' : 'text-slate-400'} text-center tracking-tighter">${datePrefix}</span>
+                            <span class="font-mono text-[9px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-600'} text-center tracking-tighter">${timeCellHtml}</span>
+                            <span ${grpUserClickAttr} class="font-black text-[9.5px] text-center truncate ${grpUserCursorCls}" style="color: ${safeGrpC}" title="${window.esc(group.user || '未知')}">${window.esc(group.user || '未知')}</span>
+                            <span class="text-[8.5px] font-black px-0.5 py-0.5 rounded border text-center truncate leading-tight ${isExpanded ? 'bg-blue-600 text-white border-blue-600 shadow-2xs' : 'bg-blue-50 text-blue-700 border-blue-200'}">合併${group.items.length}筆</span>
                             <div class="min-w-0 flex items-center justify-between gap-1">
                                 <span class="text-[9.5px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-500'} truncate min-w-0 flex-1">${window.esc(previewActions || '點擊查看明細')}</span>
-                                <span class="inline-flex items-center text-[9px] font-black shrink-0 whitespace-nowrap ${isExpanded ? 'bg-blue-600 text-white px-1.5 py-0.5 rounded-md shadow-2xs' : 'text-blue-600'}">
+                                <span class="inline-flex items-center text-[9px] font-black shrink-0 whitespace-nowrap ${isExpanded ? 'bg-blue-600 text-white px-1 py-0.5 rounded-md shadow-2xs' : 'text-blue-600'}">
                                     <span>${isExpanded ? '收合' : '展開'}</span>
                                     <i data-lucide="${isExpanded ? 'chevron-up' : 'chevron-down'}" class="w-3 h-3"></i>
                                 </span>
@@ -1807,21 +1819,21 @@ const detailsHtml = group.items.map((log, idx) => {
                 }).join('');
 
                 return `
-                <div class="mb-2.5 bg-slate-100/70 p-1.5 rounded-2xl border border-slate-200/80">
-                    <button type="button" onclick="window.toggleLogDateSection('${bucket.dateKey}', event)" class="w-full flex items-center justify-between px-1.5 py-1 text-left select-none hover:bg-slate-200/50 rounded-xl transition-colors">
-                        <div class="text-[11.5px] font-black text-blue-700 flex items-center space-x-1.5">
+                <div class="mb-1.5 bg-slate-100/70 p-1 rounded-xl border border-slate-200/80">
+                    <button type="button" onclick="window.toggleLogDateSection('${bucket.dateKey}', event)" class="w-full flex items-center justify-between px-1 py-0.5 text-left select-none hover:bg-slate-200/50 rounded-lg transition-colors">
+                        <div class="text-[11px] font-black text-blue-700 flex items-center space-x-1">
                             <i data-lucide="calendar" class="w-3.5 h-3.5 text-blue-600"></i>
                             <span>${bucket.dateKey} (${bucket.weekDay})</span>
-                            <span class="text-[10px] font-bold text-slate-500 bg-white px-1.5 py-0.2 rounded-full border border-slate-200/80">${bucket.rawLogs.length} 筆</span>
+                            <span class="text-[9.5px] font-bold text-slate-500 bg-white px-1.5 py-0.2 rounded-full border border-slate-200/80">${bucket.rawLogs.length} 筆</span>
                         </div>
-                        <div class="flex items-center space-x-1 text-[10px] font-bold text-slate-500">
-                            <span>${isDayCollapsed ? '展開此日' : '收合'}</span>
+                        <div class="flex items-center space-x-0.5 text-[10px] font-bold text-slate-500">
+                            <span>${isDayCollapsed ? '展開' : '收合'}</span>
                             <i data-lucide="${isDayCollapsed ? 'chevron-down' : 'chevron-up'}" class="w-3.5 h-3.5"></i>
                         </div>
                     </button>
                     ${!isDayCollapsed ? `
-                    <div class="mt-1.5 rounded-xl border border-slate-200/90 bg-white overflow-hidden shadow-2xs w-full">
-                        <div class="${logGridCols} px-1.5 py-1 text-[9px] font-black text-slate-500 bg-slate-100 border-b border-slate-200 select-none">
+                    <div class="mt-1 rounded-lg border border-slate-200/90 bg-white overflow-hidden shadow-2xs w-full">
+                        <div class="${logGridCols} px-1 py-0.5 text-[9px] font-black text-slate-500 bg-slate-100 border-b border-slate-200 select-none">
                             <span class="text-center">日期</span>
                             <span class="text-center">時間</span>
                             <span class="text-center">人名</span>
@@ -2970,9 +2982,10 @@ const defaultCleanMapPoints = {
             return /^[A-Za-z]{1,4}-?\d{2,6}(?:-\d+)?$/.test(str.trim());
         };
 
-       // 🌟 出勤勾選名單與「僅顯示出勤 / 顯示全部」模式開關
+// 🌟 出勤勾選名單與名單「僅顯示剔選 / 顯示全部」模式開關（排班表固定只帶入已剔選人員）
         window.activeDutyMembersFilter = getLocal('work_cache_duty_filter', { cs: null, clean: null });
-        window.dutyFilterModeEnabled = getLocal('work_cache_duty_filter_mode', { cs: true, clean: true });
+        window.dutyFilterModeEnabled = { cs: true, clean: true };
+        window.rosterOnlyCheckedMode = getLocal('work_cache_roster_only_checked', { cs: true, clean: true });
         window.isSelectingDutyFilter = false;
 
         // 🌟 核心智慧判定：無論輸入「編號 (EH0047)」或「姓名 (黃金妹)」，一律以人員編號優先歸戶為同一個人
@@ -3416,14 +3429,14 @@ if ($('scheduleManageModal')?.classList.contains('flex')) {
             return window.activeDutyMembersFilter[roleKey];
         };
 
-        // 🌟 更新頂部資訊與切換鍵外觀
+// 🌟 更新頂部資訊與切換鍵外觀
         window.updateRosterHeaderButtonsUI = () => {
             const roleKey = window.currentMapRole === 'clean' ? 'clean' : 'cs';
             const list = window.getCheckedDutyList();
             const validCheckedCount = teamMembers.filter(m => list.includes(m)).length;
             const isAllChecked = teamMembers.length > 0 && validCheckedCount === teamMembers.length;
-            if (!window.dutyFilterModeEnabled) window.dutyFilterModeEnabled = { cs: true, clean: true };
-            const isFilterOn = window.dutyFilterModeEnabled[roleKey] !== false;
+            if (!window.rosterOnlyCheckedMode) window.rosterOnlyCheckedMode = { cs: true, clean: true };
+            const isOnlyChecked = window.rosterOnlyCheckedMode[roleKey] !== false;
 
             const sumEl = $('rosterDutySummary');
             if (sumEl) {
@@ -3439,13 +3452,43 @@ if ($('scheduleManageModal')?.classList.contains('flex')) {
                     : 'px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-black active:scale-95 transition-all';
             }
 
-            // 切換鍵 2：僅顯示出勤 / 顯示全部（加入即時外觀切換）
+            // 切換鍵 2：僅顯示剔選 / 顯示全部
             const btnFilterMode = $('btnToggleFilterMode');
             if (btnFilterMode) {
-                btnFilterMode.innerHTML = isFilterOn ? '🎯 僅顯示出勤' : '👁️ 顯示全部';
-                btnFilterMode.className = isFilterOn
+                btnFilterMode.innerHTML = isOnlyChecked ? '🎯 僅顯示剔選' : '👁️ 顯示全部';
+                btnFilterMode.className = isOnlyChecked
                     ? 'px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-600 rounded-lg text-xs font-black shadow-2xs active:scale-95 transition-all'
                     : 'px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg text-xs font-bold active:scale-95 transition-all';
+            }
+        };
+
+        // 🌟 點擊單一成員：僅顯示剔選時即時收起，顯示全部時局部變亮／變暗不閃爍
+        window.toggleDutyMemberActive = (name, cardEl) => {
+            const roleKey = window.currentMapRole === 'clean' ? 'clean' : 'cs';
+            const list = window.getCheckedDutyList();
+            const idx = list.indexOf(name);
+            let isNowChecked = false;
+            if (idx === -1) {
+                list.push(name);
+                isNowChecked = true;
+            } else {
+                list.splice(idx, 1);
+                isNowChecked = false;
+            }
+            safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
+            syncConfig('duty_filter', { filter: window.activeDutyMembersFilter });
+
+            const isOnlyChecked = window.rosterOnlyCheckedMode?.[roleKey] !== false;
+            if (isOnlyChecked || !cardEl) {
+                window.renderMemberRosterListsOnly();
+            } else {
+                const chk = cardEl.querySelector('input[type="checkbox"]');
+                if (chk) chk.checked = isNowChecked;
+                cardEl.className = `px-1.5 py-1.5 rounded-xl border transition-all ${isNowChecked ? 'bg-white border-slate-200 shadow-2xs' : 'bg-slate-100/70 border-slate-200 opacity-50'} flex items-center justify-between gap-1`;
+            }
+            window.updateRosterHeaderButtonsUI();
+            if ($('scheduleManageModal')?.classList.contains('flex')) {
+                window.renderScheduleManager();
             }
         };
 
@@ -3496,23 +3539,19 @@ if ($('scheduleManageModal')?.classList.contains('flex')) {
             }
         };
 
-        // 🌟 切換鍵 2：即時切換「僅顯示出勤」與「顯示全部」，並立刻同步內外畫面
+// 🌟 切換鍵 2：即時切換名單「僅顯示剔選」與「顯示全部（未剔選變暗）」
         window.toggleDutyDisplayFilterMode = () => {
             const roleKey = window.currentMapRole === 'clean' ? 'clean' : 'cs';
-            if (!window.dutyFilterModeEnabled) window.dutyFilterModeEnabled = { cs: true, clean: true };
-            const cur = window.dutyFilterModeEnabled[roleKey] !== false;
-            window.dutyFilterModeEnabled[roleKey] = !cur;
-            safeSetLocal('work_cache_duty_filter_mode', window.dutyFilterModeEnabled);
-            syncConfig('duty_filter_mode', { mode: window.dutyFilterModeEnabled }); // 👈 新增：同步至雲端
-window.updateRosterHeaderButtonsUI();
+            if (!window.rosterOnlyCheckedMode) window.rosterOnlyCheckedMode = { cs: true, clean: true };
+            const nextOnlyChecked = !(window.rosterOnlyCheckedMode[roleKey] !== false);
+            window.rosterOnlyCheckedMode[roleKey] = nextOnlyChecked;
+            safeSetLocal('work_cache_roster_only_checked', window.rosterOnlyCheckedMode);
+
+            // 保持排班區固定依剔選名單過濾，避免切到「顯示全部」挑人時影響排班表
+            window.dutyFilterModeEnabled = { cs: true, clean: true };
+            window.updateRosterHeaderButtonsUI();
             window.renderMemberRosterListsOnly();
-            if ($('scheduleManageModal')?.classList.contains('flex')) {
-                window.renderScheduleManager(true);
-            }
-            if (typeof window.updateMapSimulation === 'function') {
-                window.updateMapSimulation();
-            }
-            window.showToast(!cur ? '🎯 已切換為：僅顯示出勤人員（排班區已過濾）' : '👁️ 已切換為：顯示所有成員（排班區顯示全部）');
+            window.showToast(nextOnlyChecked ? '🎯 僅顯示有剔選的人員' : '👁️ 已切換為顯示全部人員');
         };
 
         window.addTeamMemberWithGender = (gender = '女') => {
@@ -3860,13 +3899,14 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
             const roleKey = isClean ? 'clean' : 'cs';
             // 修復：原本在「渲染名單」時把同時存在於客服名單的人從清潔名單剔除並同步上雲，
             // 等於開一次名單就永久刪人。名單異動只留給明確的編輯動作處理。
-            const isFilterOn = window.dutyFilterModeEnabled?.[roleKey] !== false;
+const isOnlyChecked = window.rosterOnlyCheckedMode?.[roleKey] !== false;
             const activeFilterList = window.getCheckedDutyList();
             const q = window._rosterSearchQuery || '';
 
-const maleMembers = [];
+            const maleMembers = [];
             const femaleMembers = [];
             teamMembers.forEach(m => {
+                if (isOnlyChecked && !activeFilterList.includes(m)) return;
                 const prof = window.getMemberProfile(m);
                 const staffIdStr = (prof.id || '').trim().toLowerCase();
                 if (q && !m.toLowerCase().includes(q) && !staffIdStr.includes(q)) return;
@@ -3894,8 +3934,8 @@ const displayTitle = staffIdStr && staffIdStr.toUpperCase() !== name.toUpperCase
                     ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-300 shrink-0 shadow-2xs bg-[#fdfbf7]">`
                     : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center shrink-0 shadow-2xs"><i data-lucide="user" class="w-3.5 h-3.5 text-slate-700"></i></div>`;
 
-                // 當切換為「👁️ 顯示全部」時，所有成員卡片皆保持清晰不變暗，並標示「全部顯示中」
-                const cardOpacityCls = (isChecked || !isFilterOn)
+// 已剔選為亮白底；未剔選（於「顯示全部」狀態下）呈現半透明變暗
+                const cardOpacityCls = isChecked
                     ? 'bg-white border-slate-200 shadow-2xs'
                     : 'bg-slate-100/70 border-slate-200 opacity-50';
 
@@ -11312,15 +11352,34 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
             }
         };
 
+window._withTimeout = (promise, ms = 10000, label = 'timeout') => {
+            let timer;
+            return Promise.race([
+                promise,
+                new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(label)), ms); })
+            ]).finally(() => clearTimeout(timer));
+        };
+
+        window._safeIdbGet = async (key, ms = 3500) => {
+            try { return await window._withTimeout(idbGet(key), ms, 'idb-get-timeout'); }
+            catch (e) { return null; }
+        };
+
+        window._safeIdbSet = async (key, val, ms = 3500) => {
+            try { await window._withTimeout(idbSet(key, val), ms, 'idb-set-timeout'); return true; }
+            catch (e) { return false; }
+        };
+
         const merge4ChunksAsync = async (chunks) => {
             if (!chunks?.length) return '';
             if (chunks.length === 1) return chunks[0];
-            const imgs = await Promise.all(chunks.map(src => new Promise((res, rej) => {
+            const imgs = await Promise.all(chunks.map(src => window._withTimeout(new Promise((res, rej) => {
+                if (!src) return rej(new Error("空白切片"));
                 const im = new Image();
                 im.onload = () => res(im);
                 im.onerror = () => rej(new Error("切片載入失敗"));
                 im.src = src;
-            })));
+            }), 8000, 'chunk-decode-timeout')));
 
             const totalW = imgs[0].naturalWidth;
             const totalH = imgs.reduce((sum, im) => sum + im.naturalHeight, 0);
@@ -11358,7 +11417,7 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
                 </div>`;
         };
 
-        window.updateGalleryThumbProgress = (itemId, percent) => {
+window.updateGalleryThumbProgress = (itemId, percent, forceReset = false) => {
             const idStr = String(itemId);
             const ring = document.getElementById(`gallery-ring-${idStr}`);
             if (percent < 0) {
@@ -11367,14 +11426,32 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
                 return;
             }
             const pct = Math.max(0, Math.min(100, Math.round(percent)));
-            const prev = window._galleryLoadProgressMap.get(idStr) || 0;
+            const prev = forceReset ? 0 : (window._galleryLoadProgressMap.get(idStr) || 0);
             const safePct = Math.max(prev, pct);
             window._galleryLoadProgressMap.set(idStr, safePct);
 
-            if (!ring || ring.dataset.done === '1') {
+            if (!ring || (ring.dataset.done === '1' && !forceReset)) {
                 if (safePct >= 100) window._galleryLoadProgressMap.delete(idStr);
                 return;
             }
+            if (forceReset) {
+                ring.dataset.done = '0';
+                ring.dataset.failed = '0';
+                ring.className = 'absolute inset-0 z-[5] bg-slate-100/90 flex items-center justify-center pointer-events-none transition-opacity duration-200';
+                ring.onclick = null;
+                ring.innerHTML = `
+                    <div class="relative w-11 h-11 flex items-center justify-center">
+                        <svg class="w-11 h-11 -rotate-90" viewBox="0 0 40 40">
+                            <circle cx="20" cy="20" r="16" fill="none" stroke="#cbd5e1" stroke-width="3.5"></circle>
+                            <circle data-ring-bar cx="20" cy="20" r="16" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linecap="round"
+                                stroke-dasharray="${GALLERY_RING_CIRC}" stroke-dashoffset="${(GALLERY_RING_CIRC * (1 - safePct / 100)).toFixed(2)}"
+                                style="transition: stroke-dashoffset 0.25s ease-out;"></circle>
+                        </svg>
+                        <span data-ring-text class="absolute text-[9.5px] font-mono font-black text-blue-700 leading-none">${safePct}%</span>
+                    </div>`;
+                return;
+            }
+
             const bar = ring.querySelector('[data-ring-bar]');
             const txt = ring.querySelector('[data-ring-text]');
             if (bar) bar.style.strokeDashoffset = (GALLERY_RING_CIRC * (1 - safePct / 100)).toFixed(2);
@@ -11390,7 +11467,42 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
             }
         };
 
-let _resolveAuthReady = null;
+        window.markGalleryThumbFailed = (itemId) => {
+            const idStr = String(itemId);
+            window._galleryLoadProgressMap.delete(idStr);
+            const ring = document.getElementById(`gallery-ring-${idStr}`);
+            if (!ring || ring.dataset.done === '1') return;
+            ring.dataset.failed = '1';
+            ring.className = 'absolute inset-0 z-[8] bg-slate-100/95 flex flex-col items-center justify-center gap-1 pointer-events-auto cursor-pointer';
+            ring.onclick = (e) => window.retrySingleGalleryThumb(idStr, e);
+            ring.innerHTML = `<span class="text-[10px] font-black text-slate-500">載入逾時</span><span class="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-black shadow-2xs">↻ 點擊重試</span>`;
+        };
+
+        window.retrySingleGalleryThumb = async (itemId, e) => {
+            if (e) e.stopPropagation();
+            const item = galleryItems.find(x => String(x.id) === String(itemId));
+            if (!item) return;
+            const verKey = `thumb_${item.id}_v_${item.updatedAt || item.createdAt || 0}`;
+            window._inflightThumbMap?.delete(verKey);
+            window.updateGalleryThumbProgress(item.id, 5, true);
+            try {
+                const src = await getLowResThumbUrlAsync(item);
+                if (!src) {
+                    window.markGalleryThumbFailed(item.id);
+                    return;
+                }
+                const img = document.getElementById(`gallery-img-${item.id}`);
+                if (img) {
+                    img.src = src;
+                    img.dataset.thumbLoaded = '1';
+                }
+                window.updateGalleryThumbProgress(item.id, 100);
+            } catch (err) {
+                window.markGalleryThumbFailed(item.id);
+            }
+        };
+
+        let _resolveAuthReady = null;
         window._authReadyPromise = new Promise((res) => { _resolveAuthReady = res; });
         window.waitForAuthReady = (timeoutMs = 8000) => {
             if (currentUser) return Promise.resolve(currentUser);
@@ -11404,70 +11516,88 @@ let _resolveAuthReady = null;
             const id = item.id;
             const verKey = `${id}_v_${item.updatedAt || item.createdAt || 0}`;
 
-            // 優先檢查當前版本的記憶體快取
+            // 1. 優先檢查記憶體與本機 IndexedDB（帶 3.5 秒逾時防護，絕不卡死）
             if (memoryImageCache.has(verKey)) {
                 onProgress?.(94);
                 return memoryImageCache.get(verKey);
             }
-
-            // 檢查 IndexedDB 中對應此版本號的快取
-            const idbCached = await idbGet(verKey);
+            const idbCached = await window._safeIdbGet(verKey);
             if (idbCached) {
                 memoryImageCache.set(verKey, idbCached);
                 onProgress?.(94);
                 return idbCached;
             }
 
-            // 重整初期若尚未完成 Firebase 驗證，先等待連線完成再抓切片（避免直接放棄變灰格）
+            // 2. 重整初期先等 Firebase 驗證就緒
             if (!currentUser && navigator.onLine) {
                 onProgress?.(4);
                 await window.waitForAuthReady(8000);
             }
 
-            // 若有網路或雲端，平行抓取各塊切片並逐塊回報進度（8% -> 84% -> 94%）
+            // 3. 雲端抓切片（每塊限時 10 秒，失敗自動重試 1 次，避免單塊斷線永久卡住 % 數）
             if (currentUser && db) {
-                try {
-                    const totalChunks = Math.max(1, Number(item.chunkCount) || 4);
-                    let loadedCount = 0;
-                    onProgress?.(8);
+                const totalChunks = Math.max(1, Number(item.chunkCount) || 4);
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        let loadedCount = 0;
+                        onProgress?.(8);
 
-                    const chunkResults = await Promise.all(
-                        Array.from({ length: totalChunks }, (_, idx) =>
-                            getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(id), 'chunks', `part_${idx}`))
-                                .then(dSnap => {
+                        const chunkResults = await Promise.all(
+                            Array.from({ length: totalChunks }, (_, idx) =>
+                                window._withTimeout(
+                                    getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(id), 'chunks', `part_${idx}`)),
+                                    10000,
+                                    `chunk-${idx}-timeout`
+                                ).then(dSnap => {
                                     loadedCount++;
                                     onProgress?.(8 + Math.round((loadedCount / totalChunks) * 76));
                                     return dSnap.exists() ? dSnap.data() : null;
                                 })
-                        )
-                    );
+                            )
+                        );
 
-                    let chunkList = chunkResults.filter(Boolean);
-                    if (!chunkList.length) {
-                        const snap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(id), 'chunks'));
-                        snap.forEach(d => chunkList.push(d.data()));
-                        onProgress?.(84);
-                    }
-                    chunkList.sort((a, b) => a.index - b.index);
+                        let chunkList = chunkResults.filter(Boolean);
+                        if (!chunkList.length) {
+                            const snap = await window._withTimeout(
+                                getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(id), 'chunks')),
+                                10000,
+                                'chunks-col-timeout'
+                            );
+                            snap.forEach(d => chunkList.push(d.data()));
+                            onProgress?.(84);
+                        }
+                        chunkList.sort((a, b) => a.index - b.index);
 
-                    if (chunkList.length) {
-                        const mergedUrl = await merge4ChunksAsync(chunkList.map(c => c.data));
-                        onProgress?.(94);
-                        memoryImageCache.set(verKey, mergedUrl);
-                        await idbSet(verKey, mergedUrl);
-                        return mergedUrl;
+                        if (chunkList.length) {
+                            const mergedUrl = await merge4ChunksAsync(chunkList.map(c => c.data));
+                            if (mergedUrl) {
+                                onProgress?.(94);
+                                memoryImageCache.set(verKey, mergedUrl);
+                                // 本機快取寫入失敗絕不影響畫面顯示
+                                window._safeIdbSet(verKey, mergedUrl);
+                                return mergedUrl;
+                            }
+                        }
+                    } catch (e) {
+                        console.warn(`讀取雲端切片第 ${attempt + 1} 次失敗 (${id}):`, e?.message || e);
+                        if (attempt === 0 && navigator.onLine) {
+                            await new Promise(r => setTimeout(r, 600));
+                        }
                     }
-                } catch (e) {
-                    console.error('讀取雲端圖片切片失敗：', item.id, e);
-                    if (!window._imgLoadWarned) { window._imgLoadWarned = true; window.showToast('⚠️ 部分圖片載入失敗，請檢查網路後重新整理', true); }
                 }
+            }
+
+            // 4. 雲端逾時或離線時，嘗試從本機舊版 Key 救援（例如只改了標題但圖片沒變）
+            const fallbackIdb = memoryImageCache.get(String(id)) || await window._safeIdbGet(String(id));
+            if (fallbackIdb) {
+                onProgress?.(94);
+                return fallbackIdb;
             }
             return item.src || '';
         };
 
         // ====== 輕量高清縮圖 (360px、品質 0.75，視網膜清晰度且不卡頓) ======
         let thumbImageCache = new Map();
-        // 修復：縮圖快取也要有上限，否則長時間使用會一直累積直到 OOM。
         const _origThumbSet = thumbImageCache.set.bind(thumbImageCache);
         thumbImageCache.set = (key, val) => {
             if (thumbImageCache.size >= 120 && !thumbImageCache.has(key)) {
@@ -11476,7 +11606,6 @@ let _resolveAuthReady = null;
             return _origThumbSet(key, val);
         };
 
-        // 🌟 自動限制記憶體快取數量最多 40 張，避免長時間使用造成手機 OOM 閃退
         const _origCacheSet = memoryImageCache.set.bind(memoryImageCache);
         memoryImageCache.set = (key, val) => {
             if (memoryImageCache.size >= 40 && !memoryImageCache.has(key)) {
@@ -11486,8 +11615,7 @@ let _resolveAuthReady = null;
             return _origCacheSet(key, val);
         };
 
-
-window._inflightThumbMap = window._inflightThumbMap || new Map();
+        window._inflightThumbMap = window._inflightThumbMap || new Map();
         const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
             const id = item.id;
             const verKey = `thumb_${id}_v_${item.updatedAt || item.createdAt || 0}`;
@@ -11495,8 +11623,8 @@ window._inflightThumbMap = window._inflightThumbMap || new Map();
             if (thumbImageCache.has(verKey)) return thumbImageCache.get(verKey);
             if (window._inflightThumbMap.has(verKey)) return window._inflightThumbMap.get(verKey);
 
-const task = (async () => {
-                const idbThumb = await idbGet(verKey);
+            const task = (async () => {
+                const idbThumb = await window._safeIdbGet(verKey);
                 if (idbThumb) {
                     thumbImageCache.set(verKey, idbThumb);
                     window.updateGalleryThumbProgress(id, 100);
@@ -11507,37 +11635,49 @@ const task = (async () => {
                     window.updateGalleryThumbProgress(id, pct);
                 });
                 if (!fullSrc) {
-                    window.updateGalleryThumbProgress(id, -1);
+                    window.markGalleryThumbFailed(id);
                     return '';
                 }
 
                 return new Promise((resolve) => {
+                    let settled = false;
+                    const finish = (url) => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(decodeTimer);
+                        window.updateGalleryThumbProgress(id, 100);
+                        resolve(url);
+                    };
+                    // 8 秒內若縮圖繪製未完成，直接用原圖收尾，絕不永久卡在 94%
+                    const decodeTimer = setTimeout(() => finish(fullSrc), 8000);
+
                     const img = new Image();
-                    img.onload = async () => {
-                        const maxDim = 360;
-                        let { width: w, height: h } = img;
-                        const scale = maxDim / Math.max(w, h);
-                        w = Math.round(w * scale);
-                        h = Math.round(h * scale);
+                    img.onload = () => {
+                        try {
+                            const maxDim = 360;
+                            let { width: w, height: h } = img;
+                            const scale = maxDim / Math.max(w || 1, h || 1);
+                            w = Math.max(1, Math.round(w * scale));
+                            h = Math.max(1, Math.round(h * scale));
 
-                        const cvs = document.createElement('canvas');
-                        cvs.width = w;
-                        cvs.height = h;
-                        const ctx = cvs.getContext('2d');
-                        ctx.imageSmoothingEnabled = true;
-                        ctx.imageSmoothingQuality = 'high';
-                        ctx.drawImage(img, 0, 0, w, h);
+                            const cvs = document.createElement('canvas');
+                            cvs.width = w;
+                            cvs.height = h;
+                            const ctx = cvs.getContext('2d');
+                            if (!ctx) return finish(fullSrc);
+                            ctx.imageSmoothingEnabled = true;
+                            ctx.imageSmoothingQuality = 'high';
+                            ctx.drawImage(img, 0, 0, w, h);
 
-                        const lowResUrl = cvs.toDataURL('image/jpeg', 0.75);
-                        thumbImageCache.set(verKey, lowResUrl);
-                        await idbSet(verKey, lowResUrl);
-                        window.updateGalleryThumbProgress(id, 100);
-                        resolve(lowResUrl);
+                            const lowResUrl = cvs.toDataURL('image/jpeg', 0.75);
+                            thumbImageCache.set(verKey, lowResUrl);
+                            window._safeIdbSet(verKey, lowResUrl);
+                            finish(lowResUrl);
+                        } catch (e) {
+                            finish(fullSrc);
+                        }
                     };
-                    img.onerror = () => {
-                        window.updateGalleryThumbProgress(id, 100);
-                        resolve(fullSrc);
-                    };
+                    img.onerror = () => finish(fullSrc);
                     img.src = fullSrc;
                 });
             })().finally(() => {
@@ -13573,8 +13713,8 @@ window.exportGalleryExcelCSV = async () => {
         // 安全空函式，防止背景定時器或同步監聽拋出 TypeError
         window.checkColdRoomOverdueAlerts = () => {};
 
-        // 🌟 13 檔一樓標準營業相核對名冊
-        const STANDARD_FIRST_FLOOR_STALLS = ['1-001', '1-002', '1-003', '1-006', '1-010', '1-013', '1-014', '1-015', '1-019', '1-020', '1-021', '1-023', '1-024'];
+// 🌟 12 檔一樓標準營業相核對名冊（已移除 1-010）
+        const STANDARD_FIRST_FLOOR_STALLS = ['1-001', '1-002', '1-003', '1-006', '1-013', '1-014', '1-015', '1-019', '1-020', '1-021', '1-023', '1-024'];
 const STANDARD_CHICKEN_STALLS = ['J-018', 'J-022', 'J-024', 'J-025'];
         const STANDARD_CLEAN_STALLS = ['J-018', 'J-020', 'J-021', 'J-022', 'J-024', 'J-025'];
 
@@ -13848,7 +13988,7 @@ const useSao = window.isSaoMode !== false;
                         </div>`;
                 }).join('');
 
-                const bizPct = Math.round((uploadedFirstFloorCodes.size / 13) * 100);
+const bizPct = Math.round((uploadedFirstFloorCodes.size / STANDARD_FIRST_FLOOR_STALLS.length) * 100);
                 const chkPct = Math.round((uploadedChickenCodes.size / 4) * 100);
                 const amTempPct = Math.min(100, Math.round((amTempPhotos / 6) * 100));
                 const pmTempPct = Math.min(100, Math.round((pmTempPhotos / 6) * 100));
@@ -14039,7 +14179,7 @@ const detailsHtml = group.items.map((log, idx) => {
                                     <div class="bg-slate-50/90 border border-slate-200/90 rounded-lg p-2 flex flex-col justify-between gap-1">
                                         <div class="flex items-center justify-between gap-1">
                                             <span class="font-black text-slate-800 text-[10.5px] truncate">營業相(一樓)</span>
-                                            ${renderCheckBadge(uploadedFirstFloorCodes.size, 13, businessReady)}
+${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.length, businessReady)}
                                         </div>
                                         <div class="sao-hp-track"><div class="sao-hp-fill ${getSaoHpColorCls(bizPct)}" style="width: ${bizPct}%"></div></div>
                                         ${!businessReady ? `<div class="text-[9px] text-rose-600 font-bold truncate" title="缺號: ${missingBusinessStalls.join(', ')}">缺: <span class="font-mono">${missingBusinessStalls.join(', ')}</span></div>` : `<div class="text-[9px] text-emerald-700 font-bold truncate">已全部拍攝齊全！</div>`}
@@ -14201,7 +14341,7 @@ const detailsHtml = group.items.map((log, idx) => {
                                                     ${makeShopIcon(businessReady)}
                                                     <span class="truncate">營業相(一樓)</span>
                                                 </span>
-                                                ${renderCheckBadge(uploadedFirstFloorCodes.size, 13, businessReady, 'bg-white text-[#5f598f] border-[#b5aed8]')}
+${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.length, businessReady, 'bg-white text-[#5f598f] border-[#b5aed8]')}
                                             </div>
                                             ${!businessReady ? `<div class="text-[9.5px] text-[#c4526d] font-bold truncate" title="缺號: ${missingBusinessStalls.join(', ')}">缺: <span class="font-mono">${missingBusinessStalls.join(', ')}</span></div>` : `<div class="text-[9.5px] text-[#2e6b43] font-bold truncate">已全部拍攝齊全！</div>`}
                                         </div>
@@ -14526,19 +14666,19 @@ grid.innerHTML = `${overlayHtml}<div class="grid grid-cols-3 gap-1.5">${cameraSl
                     while (cursor < needThumbs.length) {
                         const target = needThumbs[cursor++];
 try {
-                            const src = await getLowResThumbUrlAsync(target);
+const src = await getLowResThumbUrlAsync(target);
                             if (!src) {
-                                window.updateGalleryThumbProgress(target.id, -1);
+                                window.markGalleryThumbFailed(target.id);
                                 continue;
                             }
-const img = document.getElementById(`gallery-img-${target.id}`);
+                            const img = document.getElementById(`gallery-img-${target.id}`);
                             if (img) {
                                 if (img.src !== src) img.src = src;
                                 img.dataset.thumbLoaded = '1';
                             }
                             window.updateGalleryThumbProgress(target.id, 100);
                         } catch (err) {
-                            window.updateGalleryThumbProgress(target.id, -1);
+                            window.markGalleryThumbFailed(target.id);
                             console.error('縮圖載入失敗：', target.id, err);
                         }
                     }
@@ -14616,7 +14756,10 @@ const bar = $('gallerySelectionBar');
                 }
             });
 
-            window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, false, tempId);
+window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, false, tempId);
+            if (item.prefix === 'J-') {
+                window.autoFixChickenUploadItems([item]);
+            }
         };
 
         
@@ -14792,6 +14935,9 @@ window.safeCreateIcons = (opts) => {
                     });
                 }
 
+// 0. 若雞相正在背景自動修正方向，等轉正完成再寫入，確保上傳的是正立相片
+                await window.waitForPendingOrientationFixes();
+
                 // 1. 先補齊時間戳並立即推入上傳佇列（早於任何 await，防止 onSnapshot 把新圖洗掉）
                 const nowTs = window.getRealTimeTs ? window.getRealTimeTs() : Date.now();
                 items.forEach((it, idx) => {
@@ -14895,7 +15041,128 @@ window.safeCreateIcons = (opts) => {
             }
         };
 
-window._isRotatingPending = false;
+window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => {
+                const cvs = document.createElement('canvas');
+                const normDeg = ((angleDeg % 360) + 360) % 360;
+                const isSwap = normDeg === 90 || normDeg === 270;
+                const iw = img.naturalWidth || img.width;
+                const ih = img.naturalHeight || img.height;
+                cvs.width = isSwap ? ih : iw;
+                cvs.height = isSwap ? iw : ih;
+
+                const ctx = cvs.getContext('2d');
+                ctx.translate(cvs.width / 2, cvs.height / 2);
+                ctx.rotate((normDeg * Math.PI) / 180);
+                ctx.drawImage(img, -iw / 2, -ih / 2);
+                resolve(cvs.toDataURL('image/jpeg', 0.92));
+            };
+            img.onerror = reject;
+            img.src = dataUrl;
+        });
+
+        // 🐔 雞相自動判向引擎（384px 低畫質縮圖 + gpt-4o，自動偵測 0/90/180/270 度並轉正）
+        window._activeOrientationFixes = window._activeOrientationFixes || new Set();
+
+        window.detectPhotoRotateAngleWithAi = async (dataUrl) => {
+            const apiKey = window.getAiAuditApiKey ? window.getAiAuditApiKey() : '';
+            if (!apiKey || !navigator.onLine) return 0;
+
+            const smallUrl = window.resizeImageForStallCheck
+                ? await window.resizeImageForStallCheck(dataUrl, 384)
+                : dataUrl;
+
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 10000);
+            try {
+                const resp = await fetch('https://api.chatanywhere.org/v1/chat/completions', {
+                    method: 'POST',
+                    signal: ctrl.signal,
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${apiKey}`
+                    },
+                    body: JSON.stringify({
+                        model: 'gpt-4o',
+                        temperature: 0,
+                        max_tokens: 30,
+                        response_format: { type: 'json_object' },
+                        messages: [{
+                            role: 'user',
+                            content: [
+                                {
+                                    type: 'text',
+                                    text: '判斷這張街市雞檔相片目前方向，為了讓畫面中招牌文字、攤位、人物與地面正立（頭朝上、地朝下），需要「順時針」旋轉幾度？已正立回0；頭朝左需順時針轉90度回90；上下顛倒回180；頭朝右需逆時針轉90度回270。只回JSON：{"rotate":0}'
+                                },
+                                { type: 'image_url', image_url: { url: smallUrl, detail: 'low' } }
+                            ]
+                        }]
+                    })
+                });
+                if (!resp.ok) return 0;
+                const data = await resp.json();
+                const raw = (data?.choices?.[0]?.message?.content || '{}').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+                const parsed = JSON.parse(raw);
+                const deg = Number(parsed?.rotate || 0);
+                return [0, 90, 180, 270].includes(deg) ? deg : 0;
+            } catch (err) {
+                console.warn('雞相自動判向略過:', err?.message || err);
+                return 0;
+            } finally {
+                clearTimeout(timer);
+            }
+        };
+
+        window.autoFixChickenUploadItems = (targetItems) => {
+            const list = (targetItems || []).filter(it => it && it.src && !it._orientationChecked && !it._orientationFixing);
+            if (!list.length || !navigator.onLine) return;
+
+            const task = (async () => {
+                list.forEach(it => { it._orientationFixing = true; });
+                window.showToast(`🐔 正在自動檢查雞相方向（${list.length} 張）...`);
+                let rotatedCount = 0;
+
+                for (const it of list) {
+                    try {
+                        const deg = await window.detectPhotoRotateAngleWithAi(it.src);
+                        if (deg === 90 || deg === 180 || deg === 270) {
+                            const rotatedUrl = await window.rotateDataUrlByAngle(it.src, deg);
+                            const blob = dataURLToBlob(rotatedUrl);
+                            const { chunks } = await splitImageTo4ChunksAsync(blob);
+                            it.src = rotatedUrl;
+                            it.chunks = chunks;
+                            rotatedCount++;
+                        }
+                    } catch (err) {
+                        console.warn('雞相自動轉正失敗:', err);
+                    } finally {
+                        it._orientationFixing = false;
+                        it._orientationChecked = true;
+                    }
+                }
+
+                if (rotatedCount > 0) {
+                    const modal = $('uploadBatchModal');
+                    if (modal && !modal.classList.contains('hidden')) {
+                        window.renderUploadBatchList();
+                    }
+                    window.showToast(`✅ 已自動轉正 ${rotatedCount} 張雞相方向！`);
+                }
+            })().finally(() => {
+                window._activeOrientationFixes.delete(task);
+            });
+
+            window._activeOrientationFixes.add(task);
+        };
+
+        window.waitForPendingOrientationFixes = async () => {
+            if (!window._activeOrientationFixes || window._activeOrientationFixes.size === 0) return;
+            window.showToast('⏳ 等待雞相方向校正完成...');
+            await Promise.allSettled(Array.from(window._activeOrientationFixes));
+        };
+
+        window._isRotatingPending = false;
         window.rotatePendingUploadItem = async (tempId, angleDeg, e) => {
             if (e) e.stopPropagation();
             if (window._isRotatingPending) return;
@@ -14904,28 +15171,12 @@ window._isRotatingPending = false;
             window._isRotatingPending = true;
 
             try {
-                const rotatedDataUrl = await new Promise((resolve, reject) => {
-                    const img = new Image();
-                    img.onload = () => {
-                        const cvs = document.createElement('canvas');
-                        const isSwap = Math.abs(angleDeg) === 90 || Math.abs(angleDeg) === 270;
-                        cvs.width = isSwap ? (img.naturalHeight || img.height) : (img.naturalWidth || img.width);
-                        cvs.height = isSwap ? (img.naturalWidth || img.width) : (img.naturalHeight || img.height);
-
-                        const ctx = cvs.getContext('2d');
-                        ctx.translate(cvs.width / 2, cvs.height / 2);
-                        ctx.rotate((angleDeg * Math.PI) / 180);
-                        ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
-                        resolve(cvs.toDataURL('image/jpeg', 0.92));
-                    };
-                    img.onerror = reject;
-                    img.src = item.src;
-                });
-
+                const rotatedDataUrl = await window.rotateDataUrlByAngle(item.src, angleDeg);
                 const blob = dataURLToBlob(rotatedDataUrl);
                 const { chunks } = await splitImageTo4ChunksAsync(blob);
                 item.chunks = chunks;
                 item.src = rotatedDataUrl;
+                item._orientationChecked = true; // 手動轉過後不再自動覆寫
 
                 window.renderUploadBatchList();
             } catch (err) {
@@ -15121,8 +15372,11 @@ window.toggleBatchMergeView = () => {
             });
 
 
-            const fullCode = `${window.mergedBatchForm.prefix || ''}${window.mergedBatchForm.code || ''}`.trim();
+const fullCode = `${window.mergedBatchForm.prefix || ''}${window.mergedBatchForm.code || ''}`.trim();
             window.updateBatchAutoHintUI(fullCode, window.mergedBatchForm.time, 'batchMergedAutoHint', true);
+            if (window.mergedBatchForm.prefix === 'J-') {
+                window.autoFixChickenUploadItems(window.pendingUploadImages);
+            }
         };
 
         window.setMergedCategory = (cat, isUserClick = false) => {
@@ -15154,6 +15408,9 @@ window.toggleBatchMergeView = () => {
                     btn.className = `flex-1 py-[5px] rounded-lg text-[13px] font-bold border transition-all active:scale-95 ${isSelected ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
                 }
             });
+            if (cat === '開工-雞相') {
+                window.autoFixChickenUploadItems(window.pendingUploadImages);
+            }
         };
 
         window.setPendingItemCategory = (tempId, cat, isUserClick = false) => {
@@ -15177,13 +15434,16 @@ window.toggleBatchMergeView = () => {
                 }
             }
 
-            ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相'].forEach(c => {
+['提早收工', '清潔', '營業相', '開工-雞相', '測溫相'].forEach(c => {
                 const btn = $(`btn-cat-${tempId}-${c}`);
                 if (btn) {
                     const isSelected = (c === cat);
                     btn.className = `flex-1 py-[5px] rounded-lg text-[13px] font-bold border transition-all active:scale-95 ${isSelected ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
                 }
             });
+            if (cat === '開工-雞相') {
+                window.autoFixChickenUploadItems([item]);
+            }
         };
 
         window.onMergedCodeChange = (el, isBlur = false) => {
