@@ -15062,16 +15062,16 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
         // 🐔 雞相自動判向引擎（384px 低畫質縮圖 + gpt-4o，自動偵測 0/90/180/270 度並轉正）
         window._activeOrientationFixes = window._activeOrientationFixes || new Set();
 
-        window.detectPhotoRotateAngleWithAi = async (dataUrl) => {
+window.detectPhotoRotateAngleWithAi = async (dataUrl) => {
             const apiKey = window.getAiAuditApiKey ? window.getAiAuditApiKey() : '';
             if (!apiKey || !navigator.onLine) return 0;
 
             const smallUrl = window.resizeImageForStallCheck
-                ? await window.resizeImageForStallCheck(dataUrl, 384)
+                ? await window.resizeImageForStallCheck(dataUrl, 768)
                 : dataUrl;
 
             const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), 10000);
+            const timer = setTimeout(() => ctrl.abort(), 12000);
             try {
                 const resp = await fetch('https://api.chatanywhere.org/v1/chat/completions', {
                     method: 'POST',
@@ -15083,16 +15083,16 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
                     body: JSON.stringify({
                         model: 'gpt-4o',
                         temperature: 0,
-                        max_tokens: 30,
+                        max_tokens: 90,
                         response_format: { type: 'json_object' },
                         messages: [{
                             role: 'user',
                             content: [
                                 {
                                     type: 'text',
-                                    text: '判斷這張街市雞檔相片目前方向，為了讓畫面中招牌文字、攤位、人物與地面正立（頭朝上、地朝下），需要「順時針」旋轉幾度？已正立回0；頭朝左需順時針轉90度回90；上下顛倒回180；頭朝右需逆時針轉90度回270。只回JSON：{"rotate":0}'
+                                    text: '這是一張俯拍的包裝生鮮雞／冰鮮雞相片（沒有天花板或地面），請完全根據「包裝標籤上的印刷文字」（如產品名稱、生產日期、品名、條碼下方數字）判斷目前文字方向：\n1. sample_text：隨便寫出你在標籤上看到的一小段文字（例如 "正宗文昌雞" 或 "2026.12.04"）。\n2. text_orientation：標籤上的橫排文字目前是哪種狀態？只能填以下四選一：\n   - "upright"：文字完全正立、從左到右正常閱讀，條碼數字在條碼正下方。\n   - "upside_down"：文字上下顛倒（倒轉180度），條碼數字在條碼正上方。\n   - "left_top"：文字直躺，每個字的「字頭（頂部）」朝向圖片左邊（需順時針轉90度才變正立）。\n   - "right_top"：文字直躺，每個字的「字頭（頂部）」朝向圖片右邊（需逆時針轉90度才變正立）。\n3. char_top_edge：標籤文字的「字頭（頂部）」目前朝向圖片哪一條邊？只能填 "top"、"bottom"、"left"、"right"。\n4. confidence：能清楚辨識文字方向填 "high"，看不清填 "low"。\n只回傳 JSON：{"sample_text":"","text_orientation":"upright","char_top_edge":"top","confidence":"high"}'
                                 },
-                                { type: 'image_url', image_url: { url: smallUrl, detail: 'low' } }
+                                { type: 'image_url', image_url: { url: smallUrl, detail: 'high' } }
                             ]
                         }]
                     })
@@ -15101,8 +15101,25 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
                 const data = await resp.json();
                 const raw = (data?.choices?.[0]?.message?.content || '{}').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
                 const parsed = JSON.parse(raw);
-                const deg = Number(parsed?.rotate || 0);
-                return [0, 90, 180, 270].includes(deg) ? deg : 0;
+
+                const orient = String(parsed?.text_orientation || '').trim().toLowerCase();
+                const topEdge = String(parsed?.char_top_edge || '').trim().toLowerCase();
+                const confidence = String(parsed?.confidence || '').trim().toLowerCase();
+
+                // 雙重交叉驗證：閱讀狀態與字頭朝向必須一致，且為高信心度才旋轉
+                const expectedEdge = {
+                    upright: 'top',
+                    upside_down: 'bottom',
+                    left_top: 'left',
+                    right_top: 'right'
+                };
+                if (confidence !== 'high' || !expectedEdge[orient] || expectedEdge[orient] !== topEdge) {
+                    return 0;
+                }
+
+                // 換算順時針旋轉角度（upside_down→180°、字頭朝左→順時針90°、字頭朝右→順時針270°）
+                const orientToCwDeg = { upright: 0, left_top: 90, upside_down: 180, right_top: 270 };
+                return orientToCwDeg[orient] ?? 0;
             } catch (err) {
                 console.warn('雞相自動判向略過:', err?.message || err);
                 return 0;
