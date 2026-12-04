@@ -15066,15 +15066,17 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
         // 🐔 雞相自動判向引擎（384px 低畫質縮圖 + gpt-4o，自動偵測 0/90/180/270 度並轉正）
         window._activeOrientationFixes = window._activeOrientationFixes || new Set();
 
-// 🐔 動態載入本機 jsQR 掃碼套件（不佔頁面初始載入，載入後可離線重複使用）
+// 🐔 動態載入本機 jsQR 掃碼套件（多節點備援，載入一次即可離線重複使用）
         window._jsQrLoadPromise = null;
         window.ensureJsQrLoaded = () => {
             if (typeof window.jsQR === 'function') return Promise.resolve(true);
+            if (!navigator.onLine) return Promise.resolve(false);
             if (window._jsQrLoadPromise) return window._jsQrLoadPromise;
 
             const urls = [
                 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js',
-                'https://unpkg.com/jsqr@1.4.0/dist/jsQR.js'
+                'https://unpkg.com/jsqr@1.4.0/dist/jsQR.js',
+                'https://cdnjs.cloudflare.com/ajax/libs/jsqr/1.4.0/jsQR.min.js'
             ];
             const loadScript = (src) => new Promise((resolve, reject) => {
                 const s = document.createElement('script');
@@ -15094,15 +15096,22 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
                     } catch (e) {}
                 }
                 window._jsQrLoadPromise = null;
+                if (!window._jsQrWarned) {
+                    window._jsQrWarned = true;
+                    window.showToast('⚠️ QR 掃描套件載入失敗，請檢查網路', true);
+                }
                 return false;
             })();
             return window._jsQrLoadPromise;
         };
 
-        // 🐔 雞相 QR Code 三角定位點純幾何判向（掃到即 100% 精準，掃不到保守回傳 0 不亂轉）
-        window.detectPhotoRotateAngleByQr = async (dataUrl) => {
+        window._qrScanAbort = false;
+
+        // 🐔 雞相 QR Code 偵測＋三角定位點幾何判向（原圖 1600px ＋ 4 象限抗反光局部切片）
+        window.detectPhotoRotateAngleByQr = async (dataUrl, allowTileFallback = true) => {
+            const emptyRes = { found: false, angle: 0, qrText: '' };
             const loaded = await window.ensureJsQrLoaded();
-            if (!loaded || typeof window.jsQR !== 'function') return 0;
+            if (!loaded || typeof window.jsQR !== 'function' || window._qrScanAbort) return emptyRes;
 
             let img = null;
             try {
@@ -15113,99 +15122,189 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
                     im.src = dataUrl;
                 });
             } catch (e) {
-                return 0;
+                return emptyRes;
             }
 
             const iw = img.naturalWidth || img.width;
             const ih = img.naturalHeight || img.height;
-            if (!iw || !ih) return 0;
+            if (!iw || !ih) return emptyRes;
 
-            const scanAt = (maxDim, boostContrast) => {
-                const scale = Math.min(1, maxDim / Math.max(iw, ih));
-                const w = Math.max(1, Math.round(iw * scale));
-                const h = Math.max(1, Math.round(ih * scale));
+            const decodeRegion = (sx, sy, sw, sh, maxOutDim, boostContrast) => {
+                const scale = Math.min(1, maxOutDim / Math.max(sw, sh));
+                const w = Math.max(1, Math.round(sw * scale));
+                const h = Math.max(1, Math.round(sh * scale));
                 const cvs = document.createElement('canvas');
                 cvs.width = w;
                 cvs.height = h;
                 const ctx = cvs.getContext('2d', { willReadFrequently: true });
                 if (!ctx) return null;
 
-                ctx.drawImage(img, 0, 0, w, h);
+                ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
                 const imgData = ctx.getImageData(0, 0, w, h);
 
                 if (boostContrast) {
                     const d = imgData.data;
                     for (let i = 0; i < d.length; i += 4) {
                         const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-                        const v = Math.max(0, Math.min(255, (gray - 128) * 1.65 + 128));
+                        const v = Math.max(0, Math.min(255, (gray - 128) * 1.45 + 128));
                         d[i] = d[i + 1] = d[i + 2] = v;
                     }
                 }
 
-                const code = window.jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' });
+                const code = window.jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
                 cvs.width = 0;
                 cvs.height = 0;
                 return code;
             };
 
-            // 三道漸進掃描：1000px 快速 → 1600px 細節 → 1200px 抗保鮮紙反光增強
-            const code = scanAt(1000, false) || scanAt(1600, false) || scanAt(1200, true);
-            if (!code || !code.location) return 0;
+            let code = null;
+
+            // 第 0 道：若瀏覽器內建硬體 BarcodeDetector（Chrome / Android），毫秒鎖定 QR 位置再交由 jsQR 精準算角
+            if (typeof window.BarcodeDetector === 'function') {
+                try {
+                    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+                    const detected = await detector.detect(img);
+                    if (detected && detected.length > 0 && detected[0].boundingBox) {
+                        const b = detected[0].boundingBox;
+                        const pad = Math.max(b.width, b.height) * 0.45;
+                        const sx = Math.max(0, Math.floor(b.x - pad));
+                        const sy = Math.max(0, Math.floor(b.y - pad));
+                        const sw = Math.min(iw - sx, Math.ceil(b.width + pad * 2));
+                        const sh = Math.min(ih - sy, Math.ceil(b.height + pad * 2));
+                        if (sw > 16 && sh > 16) {
+                            code = decodeRegion(sx, sy, sw, sh, 600, false) || decodeRegion(sx, sy, sw, sh, 600, true);
+                        }
+                    }
+                } catch (e) {}
+            }
+
+            // 第 1 道：全圖高解析（最高 1600px，避免把標籤上的小 QR 縮糊）
+            if (!code && !window._qrScanAbort) {
+                code = decodeRegion(0, 0, iw, ih, 1600, false);
+            }
+
+            // 第 2 道：4 塊重疊象限局部掃描＋抗保鮮紙反光對比（專治小 QR 與局部強光）
+            if (!code && allowTileFallback && !window._qrScanAbort) {
+                const tw = Math.round(iw * 0.6);
+                const th = Math.round(ih * 0.6);
+                const tiles = [
+                    [0, 0],
+                    [iw - tw, 0],
+                    [0, ih - th],
+                    [iw - tw, ih - th]
+                ];
+                for (const [tx, ty] of tiles) {
+                    if (window._qrScanAbort) break;
+                    await new Promise(r => setTimeout(r, 12));
+                    code = decodeRegion(tx, ty, tw, th, 1000, false) || decodeRegion(tx, ty, tw, th, 1000, true);
+                    if (code) break;
+                }
+            }
+
+            if (!code || !code.location) return emptyRes;
+
+            // 防誤判：排除街市收款碼（聚易用 000201 / MPay / 支付寶 / 微信支付）
+            const qrText = String(code.data || '').trim();
+            if (/^(000201|wxp:\/\/|https?:\/\/qr\.alipay\.com|https?:\/\/.*(mpay|macaupass|alipay|wechat|unionpay|bocpay|simplepay))/i.test(qrText)) {
+                return emptyRes;
+            }
 
             const loc = code.location;
             const tl = loc.topLeftFinderPattern || loc.topLeftCorner;
             const tr = loc.topRightFinderPattern || loc.topRightCorner;
             const bl = loc.bottomLeftFinderPattern || loc.bottomLeftCorner;
-            if (!tl || !tr || !bl) return 0;
+            if (!tl || !tr || !bl) return emptyRes;
 
             // 防呆：確認三個定位點尺寸合理、非雜訊誤判
             const v1x = tr.x - tl.x, v1y = tr.y - tl.y;
             const v2x = bl.x - tl.x, v2y = bl.y - tl.y;
             const len1 = Math.hypot(v1x, v1y);
             const len2 = Math.hypot(v2x, v2y);
-            if (len1 < 12 || len2 < 12) return 0;
-            if (Math.min(len1, len2) / Math.max(len1, len2) < 0.6) return 0;
+            if (len1 < 10 || len2 < 10) return emptyRes;
+            if (Math.min(len1, len2) / Math.max(len1, len2) < 0.55) return emptyRes;
 
             // 計算 QR 頂邊向量 (TL → TR) 角度並換算成轉正所需的順時針角度
             const curDeg = Math.atan2(v1y, v1x) * (180 / Math.PI);
             const snapped = Math.round(curDeg / 90) * 90;
             const rotateCwDeg = ((360 - snapped) % 360 + 360) % 360;
-            return [0, 90, 180, 270].includes(rotateCwDeg) ? rotateCwDeg : 0;
+            const angle = [0, 90, 180, 270].includes(rotateCwDeg) ? rotateCwDeg : 0;
+            return { found: true, angle, qrText };
         };
 
-window.autoFixChickenUploadItems = (targetItems) => {
-            const list = (targetItems || []).filter(it => it && it.src && !it._orientationChecked && !it._orientationFixing);
+        window.autoFixChickenUploadItems = (targetItems) => {
+            const AUTO_QR_CATEGORY = '營業相'; // 若之後要改自動選「開工-雞相」，只改這四字即可
+            const isChickenItem = (it) => it?.prefix === 'J-' || it?.category === '開工-雞相'
+                || window.mergedBatchForm?.prefix === 'J-' || window.mergedBatchForm?.category === '開工-雞相';
+
+            const list = (targetItems || []).filter(it => {
+                if (!it || !it.src || it._orientationFixing || it._orientationChecked) return false;
+                return isChickenItem(it) ? !it._qrDeepChecked : !it._qrFastChecked;
+            });
             if (!list.length) return;
 
+            window._qrScanAbort = false;
             const task = (async () => {
                 list.forEach(it => { it._orientationFixing = true; });
+                let qrMatchedCount = 0;
                 let rotatedCount = 0;
 
                 for (const it of list) {
+                    if (window._qrScanAbort) {
+                        it._orientationFixing = false;
+                        continue;
+                    }
+                    // 單次上傳 4 張以內（或已選雞檔）啟用完整 4 象限精準掃描；大批上傳則只跑全圖掃描維持流暢
+                    const allowTile = list.length <= 4 || isChickenItem(it);
                     try {
-                        const deg = await window.detectPhotoRotateAngleByQr(it.src);
-                        if (deg === 90 || deg === 180 || deg === 270) {
-                            const rotatedUrl = await window.rotateDataUrlByAngle(it.src, deg);
-                            const blob = dataURLToBlob(rotatedUrl);
-                            const { chunks } = await splitImageTo4ChunksAsync(blob);
-                            it.src = rotatedUrl;
-                            it.chunks = chunks;
-                            rotatedCount++;
+                        await new Promise(r => setTimeout(r, 16));
+                        if (window._qrScanAbort) continue;
+
+                        const qrRes = await window.detectPhotoRotateAngleByQr(it.src, allowTile);
+                        if (qrRes?.found) {
+                            qrMatchedCount++;
+                            it._qrDeepChecked = true;
+
+                            // 1. 自動選取「雞檔 (J-)」與「營業相」
+                            const cleanCode = String(it.code || '').replace(/^[A-Za-z]+-/, '');
+                            it.prefix = 'J-';
+                            it.code = cleanCode;
+                            it.title = `J-${cleanCode}`.trim();
+                            it.category = AUTO_QR_CATEGORY;
+
+                            // 2. 若方向歪斜則同步自動轉正
+                            if (qrRes.angle === 90 || qrRes.angle === 180 || qrRes.angle === 270) {
+                                const rotatedUrl = await window.rotateDataUrlByAngle(it.src, qrRes.angle);
+                                const blob = dataURLToBlob(rotatedUrl);
+                                const { chunks } = await splitImageTo4ChunksAsync(blob);
+                                it.src = rotatedUrl;
+                                it.chunks = chunks;
+                                rotatedCount++;
+                            }
+                            it._orientationChecked = true;
                         }
                     } catch (err) {
-                        console.warn('雞相 QR 自動轉正失敗:', err);
+                        console.warn('雞相 QR 自動識別失敗:', err);
                     } finally {
                         it._orientationFixing = false;
-                        it._orientationChecked = true;
+                        it._qrFastChecked = true;
+                        if (allowTile) it._qrDeepChecked = true;
                     }
                 }
 
-                if (rotatedCount > 0) {
+                if (!window._qrScanAbort && (qrMatchedCount > 0 || rotatedCount > 0)) {
+                    if (qrMatchedCount > 0 && window.mergedBatchForm) {
+                        window.mergedBatchForm.prefix = 'J-';
+                        window.mergedBatchForm.category = AUTO_QR_CATEGORY;
+                        try { window.setMergedPrefix?.('J-'); } catch (e) {}
+                        try { window.setMergedCategory?.(AUTO_QR_CATEGORY); } catch (e) {}
+                    }
+
                     const modal = $('uploadBatchModal');
                     if (modal && !modal.classList.contains('hidden')) {
                         window.renderUploadBatchList();
                     }
-                    window.showToast(`✅ 已依 QR 定位自動轉正 ${rotatedCount} 張雞相！`);
+                    const rotNote = rotatedCount > 0 ? `並轉正 ${rotatedCount} 張` : '方向已正立';
+                    window.showToast(`🐔 識別到包裝 QR：已自動選「雞檔・${AUTO_QR_CATEGORY}」（${rotNote}）`);
                 }
             })().finally(() => {
                 window._activeOrientationFixes.delete(task);
@@ -15214,8 +15313,66 @@ window.autoFixChickenUploadItems = (targetItems) => {
             window._activeOrientationFixes.add(task);
         };
 
+        // 🐔 雙重觸發保護：掛載 renderUploadBatchList ＋ MutationObserver，確保每次開啟上傳窗都自動掃描
+        window.initAutoQrUploadObserver = () => {
+            if (window._autoQrUploadInitDone) return;
+            window._autoQrUploadInitDone = true;
+
+            let scanTimer = null;
+            const scheduleScan = () => {
+                const modal = $('uploadBatchModal');
+                if (modal && modal.classList.contains('hidden')) {
+                    window._qrScanAbort = true;
+                    return;
+                }
+                clearTimeout(scanTimer);
+                scanTimer = setTimeout(() => {
+                    const unchecked = (window.pendingUploadImages || []).filter(
+                        it => it && it.src && !it._qrFastChecked && !it._orientationChecked && !it._orientationFixing
+                    );
+                    if (unchecked.length) window.autoFixChickenUploadItems(unchecked);
+                }, 80);
+            };
+
+            // 1. 直接掛載於渲染清單函式，新增／開窗時保證觸發
+            if (typeof window.renderUploadBatchList === 'function' && !window.renderUploadBatchList._qrHooked) {
+                const origRender = window.renderUploadBatchList;
+                const wrapped = function (...args) {
+                    const ret = origRender.apply(this, args);
+                    scheduleScan();
+                    return ret;
+                };
+                wrapped._qrHooked = true;
+                window.renderUploadBatchList = wrapped;
+            }
+
+            // 2. 輔以 MutationObserver 監聽視窗關閉時立即中斷掃描
+            const modal = $('uploadBatchModal');
+            if (modal) {
+                window._autoQrUploadObserver = new MutationObserver(scheduleScan);
+                window._autoQrUploadObserver.observe(modal, {
+                    attributes: true,
+                    attributeFilter: ['class'],
+                    childList: true,
+                    subtree: true
+                });
+            }
+        };
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', window.initAutoQrUploadObserver);
+        } else {
+            setTimeout(window.initAutoQrUploadObserver, 0);
+        }
+
         window.waitForPendingOrientationFixes = async () => {
             if (!window._activeOrientationFixes || window._activeOrientationFixes.size === 0) return;
+            const hasChicken = window.mergedBatchForm?.prefix === 'J-'
+                || window.mergedBatchForm?.category === '開工-雞相'
+                || (window.pendingUploadImages || []).some(it => it.prefix === 'J-' || it.category === '開工-雞相');
+            if (!hasChicken) {
+                window._qrScanAbort = true;
+                return;
+            }
             window.showToast('⏳ 等待雞相方向校正完成...');
             await Promise.allSettled(Array.from(window._activeOrientationFixes));
         };
