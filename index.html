@@ -4234,8 +4234,10 @@ const availGenderBySlot = { '男': {}, '女': {} };
                     const pickAutoRestIntervals = (shiftIvs, targetRestMins, primaryLoc, gender, mIdx, avoid2000Block, prefs = []) => {
                         if (!targetRestMins || targetRestMins <= 0 || !shiftIvs.length) return [];
 
-                        // 硬性禁休時段：13:00-15:00、19:00-22:00 不排自動休息
-                        const forbiddenRestZones = [[13 * 60, 15 * 60], [19 * 60, 22 * 60]];
+// 硬性禁休時段：清潔 08:00前/13:00-15:00/19:00-22:00；客服 13:00-15:00/19:00-22:00
+                        const forbiddenRestZones = isClean
+                            ? [[0, 8 * 60], [13 * 60, 15 * 60], [19 * 60, 22 * 60]]
+                            : [[13 * 60, 15 * 60], [19 * 60, 22 * 60]];
                         const hitsForbiddenRest = (cs, ce) => forbiddenRestZones.some(([zs, ze]) => cs < ze && ce > zs);
                         const ownGenderLocks = isClean
                             ? [
@@ -4248,7 +4250,7 @@ const availGenderBySlot = { '男': {}, '女': {} };
 const shMin = shiftIvs[0][0];
                         const shMax = shiftIvs[shiftIvs.length - 1][1];
                         const isCsLongShift = !isClean && (sumIntervalsMins(shiftIvs) >= 11 * 60 || targetRestMins >= 120);
-                        const minAllowedRestStart = isCsLongShift ? 11 * 60 : 0;
+                        const minAllowedRestStart = isClean ? 8 * 60 : (isCsLongShift ? 11 * 60 : 0);
 
                         const getValidStarts = (segMins, respect2000, padEdge) => {
                             const list = [];
