@@ -4120,16 +4120,23 @@ const hasCsDayRoster = !isClean && Object.entries((window.csWeeklyRosterStore &&
                 return;
             }
 
-            const executeAutoAssign = () => {
+const executeAutoAssign = (manualOverride = null, previewOnly = false) => {
+                const isDraftOnly = previewOnly === true;
+                const isSimPreview = previewOnly === 'simulate';
+                const isCommitRun = !previewOnly;
+const cleanPostRelieversOf = manualOverride?.postRelieversOf || {};
+                const cleanPostExcludeOf = manualOverride?.postExcludeOf || {};
                 try {
                     if (!mapData || !mapData.points || Object.keys(mapData.points).length === 0) {
                         mapData = { points: JSON.parse(JSON.stringify(isClean ? defaultCleanMapPoints : defaultMapPoints)) };
                     }
                     const allLocIds = Object.keys(mapData.points);
 
-                    window._tempGridValues = window._tempGridValues || {};
-                    window._seededTempDates = window._seededTempDates || {};
-                    window._seededTempDates[targetDateStr] = true;
+                    if (isCommitRun) {
+                        window._tempGridValues = window._tempGridValues || {};
+                        window._seededTempDates = window._seededTempDates || {};
+                        window._seededTempDates[targetDateStr] = true;
+                    }
 
                     const toMins = (t) => {
                         const cleanT = String(t || '00:00').replace(/[^\d:：]/g, '').replace(/：/g, ':');
@@ -4482,17 +4489,22 @@ let csPairCtx = null;
                     // 共用核心：單一時段嚴格優先度分配引擎（沒有崗位的人優先於機動＋魚檔優先＋機動為純後備不夠人才補位）
                     const assignSingleSlot = (workingNow, slotAssigned, placedMembers, planMap, prevLocOfMember, memberIndexMap, slotStartM = -1, slotEndM = -1, slotTrace = null) => {
 const isEarlyMorningSlot = isClean && slotStartM >= 6 * 60 + 30 && slotEndM <= 8 * 60;
-                        const isEveningGardenOptional = isClean && slotStartM >= 19 * 60 && slotEndM <= 22 * 60;
+                        const isEveningGardenClosed = isClean && slotStartM >= 19 * 60 && slotEndM <= 22 * 60;
+                        const isNightMaleToiletClosed = isClean && slotStartM >= 20 * 60 && slotEndM <= 22 * 60;
+                        const isLocClosed = (locId) => (isEveningGardenClosed && locId === 'pt_3') || (isNightMaleToiletClosed && locId === 'pt_8');
                         const isFishUnlimitedSlot = isClean && (
                             (slotStartM >= 13 * 60 && slotEndM <= 15 * 60) ||
                             (slotStartM >= 19 * 60 && slotEndM <= 22 * 60)
                         );
                         const getMinCap = (locId) => {
+                            if (isLocClosed(locId)) return 0;
                             if (isEarlyMorningSlot && locId === 'pt_4') return 3;
-                            if (isEveningGardenOptional && locId === 'pt_3') return 0;
                             return stationCfg[locId]?.min ?? 0;
                         };
-                        const getMaxCap = (locId) => (isFishUnlimitedSlot && locId === 'pt_4') ? 99 : (stationCfg[locId]?.max ?? 1);
+                        const getMaxCap = (locId) => {
+                            if (isLocClosed(locId)) return 0;
+                            return (isFishUnlimitedSlot && locId === 'pt_4') ? 99 : (stationCfg[locId]?.max ?? 1);
+                        };
 
                         const logStep = (stage, title, color, msg) => {
                             if (!slotTrace) return;
@@ -4508,7 +4520,8 @@ if (slotTrace) {
                             const tags = [];
                             if (isEarlyMorningSlot) tags.push('06:30-08:00 早班保障（魚檔3人＋核心各1人，機動可兼崗）');
                             if (isFishUnlimitedSlot) tags.push('尖峰時段（禁休＋魚檔解除3人上限）');
-                            if (isEveningGardenOptional) tags.push('19:00-22:00 花園仔無人可留空');
+                            if (isEveningGardenClosed) tags.push('19:00-22:00 花園仔不排人');
+                            if (isNightMaleToiletClosed) tags.push('20:00-22:00 花園仔(男廁)不排人');
                             slotTrace.ruleTags = tags;
                         }
 
@@ -4625,13 +4638,27 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
                                 }
                             });
 
-                            // 階段 3：主責休息中（或雙搭檔皆空窗）→ 全場盡量鎖定由「同 1 位專責頂位員」連續頂完各崗休息
+// 階段 3：主責休息中（或雙搭檔皆空窗）→ 嚴格依本崗補位卡片順序 (#1 → #2…) 派人
                             corePosts.forEach(locId => {
                                 if (slotAssigned[locId].length >= 1) return;
+                                const desList = Array.isArray(csPairCtx.postRelieversOf?.[locId]) ? csPairCtx.postRelieversOf[locId] : [];
+                                const exclList = Array.isArray(csPairCtx.postExcludeOf?.[locId]) ? csPairCtx.postExcludeOf[locId] : [];
                                 const cands = workingNow
                                     .filter(m => !placedMembers.has(m))
                                     .sort((a, b) => {
-                                        // 1. 最高優先：沿用今日已出動的專責頂位員（#1 優先於 #2，跨崗也用同一人頂）
+                                        // 0. 絕對優先：本崗補位卡片順序 (#1 > #2 > …)
+                                        const aDesIdx = desList.indexOf(a);
+                                        const bDesIdx = desList.indexOf(b);
+                                        const aDesRank = aDesIdx === -1 ? 999 : aDesIdx;
+                                        const bDesRank = bDesIdx === -1 ? 999 : bDesIdx;
+                                        if (aDesRank !== bDesRank) return aDesRank - bDesRank;
+
+                                        // 0.5. 若使用者按 ✕ 移出過此崗補位，順位退到最後
+                                        const aEx = exclList.includes(a) ? 1 : 0;
+                                        const bEx = exclList.includes(b) ? 1 : 0;
+                                        if (aEx !== bEx) return aEx - bEx;
+
+                                        // 1. 沿用今日已出動的專責頂位員（#1 優先於 #2，跨崗也用同一人頂）
                                         const aRelIdx = globalRelievers.indexOf(a);
                                         const bRelIdx = globalRelievers.indexOf(b);
                                         const aRelRank = aRelIdx === -1 ? 999 : aRelIdx;
@@ -4659,9 +4686,12 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
                                     const pick = cands[0];
                                     slotAssigned[locId].push(pick);
                                     placedMembers.add(pick);
-                                    if (!globalRelievers.includes(pick)) globalRelievers.push(pick);
+                                    const desPos = desList.indexOf(pick);
+                                    if (desPos === -1 && !globalRelievers.includes(pick)) globalRelievers.push(pick);
                                     const relNo = globalRelievers.indexOf(pick) + 1;
-                                    logStep('S3', '階段 3｜單人專責連續頂位', 'amber', `🔄 ${pick} → 【${getLocLabel(locId)}】（專責頂位 #${relNo}）`);
+                                    logStep('S3', '階段 3｜單人專責連續頂位', 'amber', desPos !== -1
+                                        ? `🎯 ${pick} → 【${getLocLabel(locId)}】（本崗補位 #${desPos + 1}）`
+                                        : `🔄 ${pick} → 【${getLocLabel(locId)}】（專責頂位 #${relNo}）`);
                                 }
                             });
 
@@ -4705,7 +4735,7 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
                             });
                         };
 
-                        const fixedLocs = allLocIds.filter(id => id !== 'pt_7' && (!isClean || id !== 'pt_6'));
+const fixedLocs = allLocIds.filter(id => id !== 'pt_7' && (!isClean || id !== 'pt_6') && !isLocClosed(id));
 
                         // ==================================================
                         // 階段 1：嚴格第 1 優先（非機動正選優先鎖定；機動人員留待後備池）
@@ -4833,9 +4863,9 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
                                     return;
                                 }
 
-                                // 3C. 魚檔已滿 → 排入其他機動以外且有空位之崗位（19-22 不主動塞入花園仔，嚴守單人崗上限與性別）
+// 3C. 魚檔已滿 → 排入其他機動以外且有空位之崗位（自動避開已關閉崗位，嚴守單人崗上限與性別）
                                 const otherOpenLocs = fixedLocs
-                                    .filter(loc => loc !== 'pt_4' && !(isEveningGardenOptional && loc === 'pt_3') && slotAssigned[loc] && isLocGenderAllowed(m, loc) && slotAssigned[loc].length < getMaxCap(loc))
+                                    .filter(loc => loc !== 'pt_4' && !isLocClosed(loc) && slotAssigned[loc] && isLocGenderAllowed(m, loc) && slotAssigned[loc].length < getMaxCap(loc))
                                     .sort((a, b) => slotAssigned[a].length - slotAssigned[b].length);
                                 if (otherOpenLocs.length > 0) {
                                     const targetLoc = otherOpenLocs[0];
@@ -4861,18 +4891,52 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
                         // ==================================================
                         // 階段 4：機動＝後備，只在「核心崗位不夠人」時出動補位
                         // ==================================================
-                        const getBackupCandidates = (locId) => workingNow.filter(m =>
-                            !placedMembers.has(m) &&
-                            (isClean ? (standbyPool.has(m) || hasStandbyPref(m)) : (planMap.get(m)?.prefs.length === 0)) &&
-                            isLocGenderAllowed(m, locId)
-                        );
+const getBackupCandidates = (locId) => {
+                            const all = workingNow.filter(m =>
+                                !placedMembers.has(m) &&
+                                (isClean ? (standbyPool.has(m) || hasStandbyPref(m)) : (planMap.get(m)?.prefs.length === 0)) &&
+                                isLocGenderAllowed(m, locId)
+                            );
+                            const excl = isClean ? (cleanPostExcludeOf[locId] || []) : [];
+                            if (!excl.length) return all;
+                            const nonExcl = all.filter(m => !excl.includes(m));
+                            return nonExcl.length ? nonExcl : all;
+                        };
 
-// 4A. 後備機動中，第 2 → 第 3 優先包含缺口崗位者優先補缺（19-22 若機動本人有花園仔優先亦可補，否則留空）
+                        // 4-0（清潔專屬）：嚴格依本崗「補位卡片順序 (#1 → #2…)」補缺
+                        if (isClean && cleanPostRelieversOf) {
+                            coreStationOrder.forEach(locId => {
+                                const minCap = getMinCap(locId);
+                                const desList = Array.isArray(cleanPostRelieversOf[locId]) ? cleanPostRelieversOf[locId] : [];
+                                if (!desList.length || minCap <= 0 || !slotAssigned[locId] || slotAssigned[locId].length >= minCap) return;
+
+                                for (let di = 0; di < desList.length; di++) {
+                                    if (slotAssigned[locId].length >= minCap) break;
+                                    const des = desList[di];
+                                    if (!workingNow.includes(des) || !isLocGenderAllowed(des, locId) || slotAssigned[locId].includes(des)) continue;
+
+                                    if (!placedMembers.has(des)) {
+                                        slotAssigned[locId].push(des);
+                                        placedMembers.add(des);
+                                        logStep('S4', '階段 4｜本崗補位卡片補缺', 'amber', `🎯 ${des} → 【${getLocLabel(locId)}】（本崗補位 #${di + 1}）`);
+                                        continue;
+                                    }
+                                    const donorLoc = fixedLocs.find(fl => fl !== locId && (slotAssigned[fl]?.length || 0) >= 2 && slotAssigned[fl].includes(des));
+                                    if (donorLoc) {
+                                        slotAssigned[donorLoc] = slotAssigned[donorLoc].filter(x => x !== des);
+                                        slotAssigned[locId].push(des);
+                                        logStep('S4', '階段 4｜本崗補位卡片補缺', 'amber', `🎯 從【${getLocLabel(donorLoc)}】調派補位 #${di + 1} ${des} → 【${getLocLabel(locId)}】`);
+                                    }
+                                }
+                            });
+                        }
+
+// 4A. 後備機動中，第 2 → 第 3 優先包含缺口崗位者優先補缺（已關閉崗位不補人）
                         if (isClean) {
                             [1, 2].forEach(rankIdx => {
                                 coreStationOrder.forEach(locId => {
-                                    const targetMin = (isEveningGardenOptional && locId === 'pt_3') ? 1 : getMinCap(locId);
-                                    if (!slotAssigned[locId] || slotAssigned[locId].length >= targetMin) return;
+                                    const targetMin = getMinCap(locId);
+                                    if (targetMin <= 0 || !slotAssigned[locId] || slotAssigned[locId].length >= targetMin) return;
                                     const cands = getBackupCandidates(locId).filter(m => planMap.get(m)?.prefs[rankIdx] === locId);
                                     sortCandidates(cands, locId, rankIdx, true).forEach(m => {
                                         if (slotAssigned[locId].length < targetMin) {
@@ -4955,11 +5019,11 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
 
 // （06:00-08:00 機動兼崗改於階段 5 統一處理：保留「機動 + 支援崗位」，不重複兼兩個核心崗位）
 
-                        // 4E（清潔專屬）：限性別崗位（男廁 pt_8、女廁 pt_9、一樓 pt_1）0 人保底調度，互不搶人、絕不派異性
+// 4E（清潔專屬）：限性別崗位（男廁 pt_8、女廁 pt_9、一樓 pt_1）0 人保底調度，互不搶人、絕不派異性（20:00-22:00 男廁免排）
                         if (isClean) {
                             const genderLockedLocs = ['pt_8', 'pt_9', 'pt_1'];
                             genderLockedLocs.forEach(toiletLoc => {
-                                if (!slotAssigned[toiletLoc] || slotAssigned[toiletLoc].length > 0) return;
+                                if (isLocClosed(toiletLoc) || !slotAssigned[toiletLoc] || slotAssigned[toiletLoc].length > 0) return;
 
                                 // 4E-1. 從無性別限制多人崗（≥2人，例如魚檔）調 1 位同性別人員補缺
                                 const directPool = [];
@@ -5109,13 +5173,15 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
                     const traceSlots = [];
                     const traceMembers = [];
 
-                    if (isClean) {
+if (isClean) {
                         // ==========================================
                         // 🧹 清潔員智慧排班
                         // ==========================================
-                        Object.keys(window._tempGridValues).forEach(k => {
-                            if (k.startsWith(`${targetDateStr}_`)) delete window._tempGridValues[k];
-                        });
+                        if (isCommitRun) {
+                            Object.keys(window._tempGridValues).forEach(k => {
+                                if (k.startsWith(`${targetDateStr}_`)) delete window._tempGridValues[k];
+                            });
+                        }
 
                         const cleanSlots = window.getCleanScheduleSlots();
                         const planMap = new Map();
@@ -5138,7 +5204,11 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
                             }
 
                             const manualRest = rawIdealRest.filter(([rs, re]) => isRangeInsideShift(rs, re, shiftIntervals));
-                            const prefs = getStrictPrefs(m);
+                            const basePrefs = getStrictPrefs(m);
+                            const ovLoc = manualOverride?.cleanPostOf?.[m];
+                            const prefs = (ovLoc && mapData.points[ovLoc] && isLocGenderAllowed(m, ovLoc))
+                                ? [ovLoc, ...basePrefs.filter(x => x !== ovLoc && (ovLoc === 'pt_6' ? true : x !== 'pt_6'))]
+                                : basePrefs;
                             const primaryLoc = prefs[0] || '';
 
                             const totalWorkMins = sumIntervalsMins(shiftIntervals);
@@ -5155,19 +5225,44 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
                                 targetRestMins = 60;
                             }
 
-// 統計此員上班涵蓋之各半小時性別與限性別崗位（男廁／女廁／一樓）可用人力
-                            shiftIntervals.forEach(([ivS, ivE]) => {
-                                for (let t = ivS; t < ivE; t += 30) {
-                                    if (availGenderBySlot[gender]) availGenderBySlot[gender][t] = (availGenderBySlot[gender][t] || 0) + 1;
-                                    if (gender === '男' && prefs.includes('pt_8')) availToiletPrefBySlot.pt_8[t] = (availToiletPrefBySlot.pt_8[t] || 0) + 1;
-                                    if (gender === '女' && prefs.includes('pt_9')) availToiletPrefBySlot.pt_9[t] = (availToiletPrefBySlot.pt_9[t] || 0) + 1;
-                                    if (gender === '女' && prefs.includes('pt_1')) availToiletPrefBySlot.pt_1[t] = (availToiletPrefBySlot.pt_1[t] || 0) + 1;
-                                }
-                            });
-
-                            if (manualRest.length > 0) recordRestLoad(manualRest, primaryLoc, gender, prefs);
+if (!isDraftOnly) {
+                                shiftIntervals.forEach(([ivS, ivE]) => {
+                                    for (let t = ivS; t < ivE; t += 30) {
+                                        if (availGenderBySlot[gender]) availGenderBySlot[gender][t] = (availGenderBySlot[gender][t] || 0) + 1;
+                                        if (gender === '男' && prefs.includes('pt_8')) availToiletPrefBySlot.pt_8[t] = (availToiletPrefBySlot.pt_8[t] || 0) + 1;
+                                        if (gender === '女' && prefs.includes('pt_9')) availToiletPrefBySlot.pt_9[t] = (availToiletPrefBySlot.pt_9[t] || 0) + 1;
+                                        if (gender === '女' && prefs.includes('pt_1')) availToiletPrefBySlot.pt_1[t] = (availToiletPrefBySlot.pt_1[t] || 0) + 1;
+                                    }
+                                });
+                                if (manualRest.length > 0) recordRestLoad(manualRest, primaryLoc, gender, prefs);
+                            }
                             return { m, mIdx, gender, shiftIntervals, manualRest, targetRestMins, prefs, primaryLoc };
                         });
+
+                        if (isDraftOnly) {
+                            const cleanLocOrder = ['pt_8', 'pt_9', 'pt_1', 'pt_3', 'pt_4', 'pt_6'].filter(id => allLocIds.includes(id));
+                            const cleanPostOf = {};
+                            const membersMeta = {};
+                            parsedList.forEach(item => {
+                                const initLoc = (item.primaryLoc && cleanLocOrder.includes(item.primaryLoc)) ? item.primaryLoc : (cleanLocOrder.includes('pt_4') ? 'pt_4' : cleanLocOrder[0]);
+                                cleanPostOf[item.m] = initLoc;
+                                membersMeta[item.m] = {
+                                    name: item.m,
+                                    gender: item.gender,
+                                    shiftText: fmtIntervals(item.shiftIntervals),
+                                    restMins: item.targetRestMins
+                                };
+                            });
+                            return {
+                                role: 'clean',
+                                targetDateStr,
+                                locOrder: cleanLocOrder,
+                                locNames: Object.fromEntries(allLocIds.map(id => [id, getLocLabel(id)])),
+                                cleanPostOf,
+                                membersMeta,
+                                memberOrder: parsedList.map(x => x.m)
+                            };
+                        }
 
                         // 讓限性別崗位（男廁／女廁／一樓）人員先挑安全時段休息，避開下午人手較少區間
                         const restPickOrder = [...parsedList].sort((a, b) => {
@@ -5248,41 +5343,46 @@ const { corePosts, pairs, homePostOf, globalRelievers, relieverScore } = csPairC
                             }
                             traceSlots.push(slotTrace);
 
-                            allLocIds.forEach(locId => {
+allLocIds.forEach(locId => {
                                 if (locId !== 'pt_7') {
                                     (slotAssigned[locId] || []).forEach(m => prevLocOfMember.set(m, locId));
                                 }
-                                window._tempGridValues[`${targetDateStr}_${locId}_${slot.start}_${slot.end}`] = (slotAssigned[locId] || []).join('\n');
+                                if (isCommitRun) {
+                                    window._tempGridValues[`${targetDateStr}_${locId}_${slot.start}_${slot.end}`] = (slotAssigned[locId] || []).join('\n');
+                                }
                             });
                         });
 
-                    } else {
+} else {
                         // ==========================================
                         // 🎧 客服人員智慧排班
                         // ==========================================
                         const preservedChowHalf = {};
-                        for (let h = 7; h < 22; h++) {
-                            const hStr = pad(h), nextHStr = pad(h + 1);
-                            const halfPairs = [[`${hStr}:00`, `${hStr}:30`], [`${hStr}:30`, `${nextHStr}:00`]];
-                            allLocIds.forEach(locId => {
-                                const isSp = !!splitHoursState[`cs_${targetDateStr}_${locId}_${hStr}:00`];
-                                halfPairs.forEach(([hs, he]) => {
-                                    const names = isSp
-                                        ? window.getSlotAssignedNamesLive(targetDateStr, locId, hs, he)
-                                        : window.getSlotAssignedNamesLive(targetDateStr, locId, `${hStr}:00`, `${nextHStr}:00`);
-                                    if (names.includes('周靜儀')) {
-                                        preservedChowHalf[`${locId}_${hs}_${he}`] = true;
-                                    }
+                        if (!isDraftOnly) {
+                            for (let h = 7; h < 22; h++) {
+                                const hStr = pad(h), nextHStr = pad(h + 1);
+                                const halfPairs = [[`${hStr}:00`, `${hStr}:30`], [`${hStr}:30`, `${nextHStr}:00`]];
+                                allLocIds.forEach(locId => {
+                                    const isSp = !!splitHoursState[`cs_${targetDateStr}_${locId}_${hStr}:00`];
+                                    halfPairs.forEach(([hs, he]) => {
+                                        const names = isSp
+                                            ? window.getSlotAssignedNamesLive(targetDateStr, locId, hs, he)
+                                            : window.getSlotAssignedNamesLive(targetDateStr, locId, `${hStr}:00`, `${nextHStr}:00`);
+                                        if (names.includes('周靜儀')) {
+                                            preservedChowHalf[`${locId}_${hs}_${he}`] = true;
+                                        }
+                                    });
                                 });
+                            }
+                        }
+                        if (isCommitRun) {
+                            Object.keys(window._tempGridValues).forEach(k => {
+                                if (k.startsWith(`${targetDateStr}_`)) delete window._tempGridValues[k];
+                            });
+                            Object.keys(splitHoursState).forEach(sk => {
+                                if (sk.startsWith(`cs_${targetDateStr}_`)) delete splitHoursState[sk];
                             });
                         }
-
-                        Object.keys(window._tempGridValues).forEach(k => {
-                            if (k.startsWith(`${targetDateStr}_`)) delete window._tempGridValues[k];
-                        });
-                        Object.keys(splitHoursState).forEach(sk => {
-                            if (sk.startsWith(`cs_${targetDateStr}_`)) delete splitHoursState[sk];
-                        });
 
 const rawDayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStore[targetDateStr]) || {};
                         const normalizedDayRoster = {};
@@ -5466,11 +5566,63 @@ const rawDayRosterMap = (window.csWeeklyRosterStore && window.csWeeklyRosterStor
                             }
                         });
 
+if (manualOverride && manualOverride.csPairs) {
+                            usedInCsPair.clear();
+                            csHomePostOf.clear();
+                            csCorePosts.forEach(locId => {
+                                const ov = manualOverride.csPairs[locId] || ['', ''];
+                                const amName = ov[0] || '';
+                                const pmName = ov[1] || '';
+                                csPairs[locId] = [amName, pmName];
+                                if (amName) { usedInCsPair.add(amName); csHomePostOf.set(amName, locId); }
+                                if (pmName) { usedInCsPair.add(pmName); csHomePostOf.set(pmName, locId); }
+                            });
+                        }
+
+if (isDraftOnly) {
+                            const workingMap = {};
+                            workingPlans.forEach(p => {
+                                workingMap[p.m] = {
+                                    name: p.m,
+                                    shiftText: fmtIntervals(p.shiftIntervals),
+                                    shiftSource: p.shiftSource || '',
+                                    restMins: p.targetRestMins,
+                                    amCov: countCov(p.shiftIntervals, AM_START_M, SPLIT_NOON_M),
+                                    pmCov: countCov(p.shiftIntervals, SPLIT_NOON_M, PM_END_M)
+                                };
+                            });
+                            const pairsPreview = {};
+                            csCorePosts.forEach(locId => {
+                                const arr = csPairs[locId] || [];
+                                if (arr.length === 1 && workingMap[arr[0]]?.amCov === 0) {
+                                    pairsPreview[locId] = ['', arr[0]];
+                                } else {
+                                    pairsPreview[locId] = [arr[0] || '', arr[1] || ''];
+                                }
+                            });
+                            const poolList = workingPlans
+                                .filter(p => !usedInCsPair.has(p.m))
+                                .sort((a, b) => countCov(b.shiftIntervals, AM_START_M, PM_END_M) - countCov(a.shiftIntervals, AM_START_M, PM_END_M))
+                                .map(p => p.m);
+                            return {
+                                role: 'cs',
+                                targetDateStr,
+                                corePosts: csCorePosts,
+                                locNames: Object.fromEntries(allLocIds.map(id => [id, getLocLabel(id)])),
+                                pairs: pairsPreview,
+                                pool: poolList,
+                                workingMap,
+                                offList: parsedList.filter(x => x.isOff).map(x => ({ name: x.m, reason: x.offReason || '休假' }))
+                            };
+                        }
+
 csPairCtx = {
                             corePosts: csCorePosts,
                             pairs: csPairs,
                             homePostOf: csHomePostOf,
-                            globalRelievers: [],
+                            globalRelievers: Array.isArray(manualOverride?.csRelievers) ? [...manualOverride.csRelievers] : [],
+                            postRelieversOf: manualOverride?.postRelieversOf || {},
+                            postExcludeOf: manualOverride?.postExcludeOf || {},
                             relieverScore: new Map()
                         };
 
@@ -5610,23 +5762,132 @@ csPairCtx = {
                                 });
                             });
 
-                            const sA = h * 60, eA = sA + 30, sB = eA, eB = (h + 1) * 60;
-                            allLocIds.forEach(locId => {
-                                const strA = (halfHourResults[`${locId}_${sA}_${eA}`] || []).join('\n');
-                                const strB = (halfHourResults[`${locId}_${sB}_${eB}`] || []).join('\n');
-                                const stateKey = `cs_${targetDateStr}_${locId}_${hStr}:00`;
+if (isCommitRun) {
+                                const sA = h * 60, eA = sA + 30, sB = eA, eB = (h + 1) * 60;
+                                allLocIds.forEach(locId => {
+                                    const strA = (halfHourResults[`${locId}_${sA}_${eA}`] || []).join('\n');
+                                    const strB = (halfHourResults[`${locId}_${sB}_${eB}`] || []).join('\n');
+                                    const stateKey = `cs_${targetDateStr}_${locId}_${hStr}:00`;
 
-                                if (strA !== strB) {
-                                    splitHoursState[stateKey] = true;
-                                    window._tempGridValues[`${targetDateStr}_${locId}_${hStr}:00_${hStr}:30`] = strA;
-                                    window._tempGridValues[`${targetDateStr}_${locId}_${hStr}:30_${nextHStr}:00`] = strB;
+                                    if (strA !== strB) {
+                                        splitHoursState[stateKey] = true;
+                                        window._tempGridValues[`${targetDateStr}_${locId}_${hStr}:00_${hStr}:30`] = strA;
+                                        window._tempGridValues[`${targetDateStr}_${locId}_${hStr}:30_${nextHStr}:00`] = strB;
+                                    } else {
+                                        splitHoursState[stateKey] = false;
+                                        window._tempGridValues[`${targetDateStr}_${locId}_${hStr}:00_${nextHStr}:00`] = strA;
+                                    }
+                                });
+                            }
+                        }
+                        if (isCommitRun) safeSetLocal('work_cache_split_hours', splitHoursState);
+                    }
+
+// 🌟 試算預覽模式：為每個崗位產出「補位卡片陣列（人名＋頂休時段）」與空崗提醒
+                    if (isSimPreview) {
+                        const postRelieversActual = {}; // locId -> { [personName]: [{ time, target, reason }] }
+                        const postGaps = {};            // locId -> [{ time, text }]
+                        const memberRestMap = {};
+                        let gapCount = 0;
+
+                        traceMembers.forEach(tm => {
+                            memberRestMap[tm.name] = (tm.restText && tm.restText !== '—' && tm.restText !== '無') ? tm.restText : '';
+                        });
+
+                        const targetPosts = isClean
+                            ? ['pt_8', 'pt_9', 'pt_1', 'pt_3', 'pt_4'].filter(id => allLocIds.includes(id))
+                            : (csPairCtx?.corePosts || []);
+
+                        targetPosts.forEach(locId => {
+                            postRelieversActual[locId] = {};
+                            postGaps[locId] = [];
+
+                            const cleanOwners = isClean
+                                ? Object.entries(manualOverride?.cleanPostOf || {}).filter(([, lid]) => lid === locId).map(([m]) => m)
+                                : [];
+                            const segments = [];
+
+                            traceSlots.forEach(sl => {
+                                const [st, en] = String(sl.label || '').split('-');
+                                const sM = toMins(st);
+                                if (!isClean && sM >= 19 * 60 + 30) return;
+                                if (isClean && locId === 'pt_3' && sM >= 19 * 60) return;
+                                if (isClean && locId === 'pt_8' && sM >= 20 * 60) return;
+
+                                const members = [...(sl.assignedSnapshot?.[locId] || [])];
+                                const restSet = new Set(sl.resting || []);
+
+                                if (!isClean) {
+                                    const isPm = sM >= 13 * 60;
+                                    const expected = isPm ? (csPairCtx.pairs[locId]?.[1] || '') : (csPairCtx.pairs[locId]?.[0] || '');
+                                    const restingOwner = (expected && restSet.has(expected)) ? expected : '';
+                                    const key = `${isPm ? 1 : 0}|${members.join(',')}|${restingOwner}`;
+                                    const prev = segments[segments.length - 1];
+                                    if (prev && prev.key === key && prev.end === st) prev.end = en;
+                                    else segments.push({ key, start: st, end: en, isPm, expected, members, restingOwner });
                                 } else {
-                                    splitHoursState[stateKey] = false;
-                                    window._tempGridValues[`${targetDateStr}_${locId}_${hStr}:00_${nextHStr}:00`] = strA;
+                                    const restingOwners = cleanOwners.filter(m => restSet.has(m));
+                                    const key = `${members.join(',')}|${restingOwners.join(',')}`;
+                                    const prev = segments[segments.length - 1];
+                                    if (prev && prev.key === key && prev.end === st) prev.end = en;
+                                    else segments.push({ key, start: st, end: en, members, restingOwners });
                                 }
                             });
+
+                            const addRelSlot = (person, slotObj) => {
+                                if (!person) return;
+                                if (!postRelieversActual[locId][person]) postRelieversActual[locId][person] = [];
+                                postRelieversActual[locId][person].push(slotObj);
+                            };
+
+                            segments.forEach((seg) => {
+                                const timeRange = `${seg.start}-${seg.end}`;
+                                if (!isClean) {
+                                    const exp = seg.expected;
+                                    if (seg.members.length === 0) {
+                                        gapCount++;
+                                        postGaps[locId].push({
+                                            time: timeRange,
+                                            text: seg.restingOwner ? `${seg.restingOwner}休 → 無人頂位` : (exp ? `${exp}未上班 → 空崗` : '空崗無人')
+                                        });
+                                    } else if (!exp || !seg.members.includes(exp)) {
+                                        seg.members.forEach(r => addRelSlot(r, {
+                                            time: timeRange,
+                                            target: seg.restingOwner || exp || '',
+                                            reason: seg.restingOwner ? '休' : (exp ? '空檔' : '補位')
+                                        }));
+                                    }
+                                } else {
+                                    const nonOwners = seg.members.filter(m => !cleanOwners.includes(m));
+                                    if (seg.members.length === 0) {
+                                        gapCount++;
+                                        postGaps[locId].push({
+                                            time: timeRange,
+                                            text: seg.restingOwners.length ? `${seg.restingOwners.join('、')}休 → 無人頂位` : '空崗無人'
+                                        });
+                                    } else if (nonOwners.length > 0) {
+                                        const targetStr = seg.restingOwners.join('、');
+                                        nonOwners.forEach(r => addRelSlot(r, {
+                                            time: timeRange,
+                                            target: targetStr,
+                                            reason: targetStr ? '休' : '補位'
+                                        }));
+                                    }
+                                }
+                            });
+                        });
+
+                        let nightCleanText = '';
+                        if (!isClean) {
+                            const nightSlot = traceSlots.find(sl => sl.label.startsWith('19:30-'));
+                            if (nightSlot) {
+                                const f1 = (nightSlot.assignedSnapshot?.pt_2 || []).join('、') || '空';
+                                const g0 = (nightSlot.assignedSnapshot?.pt_6 || []).join('、') || '空';
+                                nightCleanText = `一樓大清：${f1} ｜ 地面大清：${g0}`;
+                            }
                         }
-                        safeSetLocal('work_cache_split_hours', splitHoursState);
+
+                        return { postRelieversActual, postGaps, memberRestMap, gapCount, nightCleanText };
                     }
 
                     // 保存本次推演紀錄供可視化彈窗播放
@@ -5662,8 +5923,786 @@ csPairCtx = {
 if (silent) {
                 executeAutoAssign();
             } else {
-                window.showConfirm('✨ 智慧自動排班', `確定要將【${targetDateStr}】自動排入班表嗎？\n（全員將嚴格依第1~3優先順序、性別與休息設定分配，排完將開啟可視化推演）`, executeAutoAssign);
+const draft = executeAutoAssign(null, true);
+                if (draft && typeof window.openAutoAssignDragConfirmModal === 'function') {
+                    window.openAutoAssignDragConfirmModal(
+                        draft,
+                        (ov) => executeAutoAssign(ov, 'simulate'),
+                        (confirmedOverride) => executeAutoAssign(confirmedOverride, false)
+                    );
+                } else {
+                    executeAutoAssign();
+                }
             }
+        };
+
+// 🌟 智慧排班「崗位卡片＋可拖曳補位卡片」確認彈窗（每個崗位直接顯示主責卡片與補位卡片列表）
+        window.openAutoAssignDragConfirmModal = (draft, simulatePreview, onConfirm) => {
+            document.getElementById('autoAssignDragConfirmModal')?.remove();
+            const isClean = draft.role === 'clean';
+            const escH = (s) => (window.esc ? window.esc(String(s ?? '')) : String(s ?? ''));
+            const escA = (s) => (window.escAttr ? window.escAttr(String(s ?? '')) : escH(s));
+            const fmtRest = (mins) => (!mins || mins <= 0) ? '' : `休${mins % 60 === 0 ? mins / 60 : (mins / 60).toFixed(1)}h`;
+
+            const cloneDraftState = () => isClean
+                ? { cleanPostOf: { ...draft.cleanPostOf }, postRelieversOf: {}, postExcludeOf: {} }
+                : {
+                    pairs: Object.fromEntries(Object.entries(draft.pairs || {}).map(([k, v]) => [k, [v[0] || '', v[1] || '']])),
+                    pool: [...(draft.pool || [])],
+                    postRelieversOf: {},
+                    postExcludeOf: {}
+                };
+
+            let state = cloneDraftState();
+            let selectedChip = null; // { name, srcZone }
+            let lastSim = { postRelieversActual: {}, postGaps: {}, memberRestMap: {}, gapCount: 0, nightCleanText: '' };
+            let visibleReliefLists = {}; // locId -> 目前畫面上顯示的補位人名順序
+
+            const buildOverridePayload = () => isClean
+                ? { cleanPostOf: { ...state.cleanPostOf }, postRelieversOf: { ...state.postRelieversOf }, postExcludeOf: { ...state.postExcludeOf } }
+                : { csPairs: state.pairs, csRelievers: [...state.pool], postRelieversOf: { ...state.postRelieversOf }, postExcludeOf: { ...state.postExcludeOf } };
+
+            const modal = document.createElement('div');
+            modal.id = 'autoAssignDragConfirmModal';
+            modal.className = 'fixed inset-0 bg-slate-900/65 z-[10045] flex items-center justify-center p-2 sm:p-3';
+modal.innerHTML = `
+                <div class="bg-[#f4f6f9] rounded-2xl shadow-2xl border-2 border-slate-300 w-full max-w-[780px] max-h-[92vh] flex flex-col overflow-hidden animate-pop-in">
+                    <header class="px-3.5 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+                        <div class="min-w-0 flex items-center gap-2">
+                            <span class="text-sm font-black truncate">崗位與補位確認｜${escH(draft.targetDateStr)}（${isClean ? '清潔' : '客服'}）</span>
+                            <span id="dragConfirmStatusBadge" class="px-2 py-0.5 rounded-full text-[10px] font-black shrink-0"></span>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button" id="dragConfirmResetBtn" class="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-black">↻ 恢復預設</button>
+                            <button type="button" id="dragConfirmCloseBtn" class="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-black">✕</button>
+                        </div>
+                    </header>
+                    <div id="dragConfirmHintBar" class="shrink-0"></div>
+                    <div id="dragConfirmScrollArea" class="p-2.5 overflow-y-auto flex-1 min-h-0 overscroll-contain"></div>
+                    <footer class="px-3.5 py-2.5 bg-white border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+                        <button type="button" id="dragConfirmCancelBtn" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-black">取消</button>
+                        <button type="button" id="dragConfirmOkBtn" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-sm active:scale-95 transition-transform">✅ 確認並開始排班</button>
+                    </footer>
+                </div>`;
+            document.body.appendChild(modal);
+
+            const statusBadgeEl = modal.querySelector('#dragConfirmStatusBadge');
+            const hintBarEl = modal.querySelector('#dragConfirmHintBar');
+            const scrollArea = modal.querySelector('#dragConfirmScrollArea');
+
+            const isCleanGenderOk = (memberName, locId) => {
+                const g = draft.membersMeta?.[memberName]?.gender || '女';
+                if (locId === 'pt_8') return g === '男';
+                if (locId === 'pt_9' || locId === 'pt_1') return g === '女';
+                return true;
+            };
+
+            const canDrop = (memberName, dstZone) => {
+                if (!dstZone) return { ok: false };
+                if (isClean) {
+                    const locId = dstZone.replace(/^(clean|relief):/, '');
+                    if (!isCleanGenderOk(memberName, locId)) {
+                        return { ok: false, msg: locId === 'pt_8' ? '⚠️ 花園仔(男廁)僅限男性成員' : '⚠️ 女廁與一樓僅限女性成員' };
+                    }
+                }
+                return { ok: true };
+            };
+
+            const findCurrentMainZone = (memberName) => {
+                if (isClean) return `clean:${state.cleanPostOf[memberName] || 'pt_6'}`;
+                for (const locId of draft.corePosts) {
+                    const pair = state.pairs[locId] || ['', ''];
+                    if (pair[0] === memberName) return `cs:${locId}:0`;
+                    if (pair[1] === memberName) return `cs:${locId}:1`;
+                }
+                return 'cs:pool';
+            };
+
+            const ensureReliefList = (locId) => {
+                if (!Array.isArray(state.postRelieversOf[locId])) {
+                    state.postRelieversOf[locId] = [...(visibleReliefLists[locId] || [])];
+                }
+                return state.postRelieversOf[locId];
+            };
+
+            const removeExclude = (locId, nm) => {
+                if (Array.isArray(state.postExcludeOf[locId])) {
+                    state.postExcludeOf[locId] = state.postExcludeOf[locId].filter(x => x !== nm);
+                }
+            };
+
+            const addExclude = (locId, nm) => {
+                if (!Array.isArray(state.postExcludeOf[locId])) state.postExcludeOf[locId] = [];
+                if (!state.postExcludeOf[locId].includes(nm)) state.postExcludeOf[locId].push(nm);
+            };
+
+            const updateSelectionVisualsOnly = () => {
+                scrollArea.querySelectorAll('[data-drag-member]').forEach(el => {
+                    const isSel = !!(selectedChip && el.dataset.dragMember === selectedChip.name && el.dataset.srcZone === selectedChip.srcZone);
+                    el.classList.toggle('ring-2', isSel);
+                    el.classList.toggle('ring-blue-600', isSel);
+                    el.classList.toggle('shadow-md', isSel);
+                });
+                if (selectedChip) {
+                    hintBarEl.className = 'px-3 py-1.5 bg-blue-600 text-white text-[11px] font-black flex items-center justify-between shrink-0';
+                    hintBarEl.innerHTML = `
+                        <span class="truncate">✋ 已選取「${escH(selectedChip.name)}」，點目標崗位／補位區／另一張卡片即可移動或互換</span>
+                        <button type="button" id="dragConfirmClearSelBtn" class="px-2 py-0.5 rounded bg-white/20 text-[10px] shrink-0 ml-2">取消</button>`;
+                    hintBarEl.querySelector('#dragConfirmClearSelBtn').onclick = () => {
+                        selectedChip = null;
+                        updateSelectionVisualsOnly();
+                    };
+                } else {
+                    hintBarEl.className = 'px-3 py-1 bg-slate-100 border-b border-slate-200 text-[10.5px] font-bold text-slate-600 shrink-0';
+                    hintBarEl.textContent = '💡 按住卡片直接拖曳：可調主責、拖入任意崗位當「補位卡片」、或拖動補位卡片對調順序／跨崗互換';
+                }
+            };
+
+            const moveMainPosition = (memberName, srcMainZone, dstMainZone) => {
+                if (isClean) {
+                    const dstLoc = dstMainZone.replace(/^clean:/, '');
+                    state.cleanPostOf[memberName] = dstLoc;
+                    if (Array.isArray(state.postRelieversOf[dstLoc])) {
+                        state.postRelieversOf[dstLoc] = state.postRelieversOf[dstLoc].filter(x => x !== memberName);
+                    }
+                    return;
+                }
+                if (srcMainZone === 'cs:pool' && dstMainZone === 'cs:pool') {
+                    state.pool = [memberName, ...state.pool.filter(x => x !== memberName)];
+                    return;
+                }
+                const parseCs = (z) => {
+                    if (z === 'cs:pool') return { type: 'pool' };
+                    const [, locId, halfStr] = String(z).split(':');
+                    return { type: 'slot', locId, half: Number(halfStr) };
+                };
+                const src = parseCs(srcMainZone);
+                const dst = parseCs(dstMainZone);
+                if (dst.type === 'pool') {
+                    if (src.type === 'slot' && state.pairs[src.locId]) state.pairs[src.locId][src.half] = '';
+                    if (!state.pool.includes(memberName)) state.pool.push(memberName);
+                } else if (dst.type === 'slot') {
+                    const displaced = state.pairs[dst.locId]?.[dst.half] || '';
+                    state.pairs[dst.locId][dst.half] = memberName;
+                    if (src.type === 'slot') {
+                        state.pairs[src.locId][src.half] = (displaced && displaced !== memberName) ? displaced : '';
+                    } else {
+                        state.pool = state.pool.filter(x => x !== memberName);
+                        if (displaced && displaced !== memberName && !state.pool.includes(displaced)) state.pool.push(displaced);
+                    }
+                }
+            };
+
+            const applyMove = (memberName, srcZone, dstZone, dstTargetMember = '') => {
+                if (!memberName || !dstZone) return;
+                const chk = canDrop(memberName, dstZone);
+                if (!chk.ok) {
+                    if (chk.msg) window.showToast(chk.msg, true);
+                    return;
+                }
+
+                const srcIsRelief = srcZone.startsWith('relief:');
+                const dstIsRelief = dstZone.startsWith('relief:');
+
+                // A. 拖進「某崗位補位區」
+                if (dstIsRelief) {
+                    const dstLoc = dstZone.replace(/^relief:/, '');
+                    const dstList = ensureReliefList(dstLoc);
+                    removeExclude(dstLoc, memberName);
+
+                    if (srcIsRelief && srcZone === dstZone) {
+                        // 同崗補位卡排序互換
+                        if (dstTargetMember && dstTargetMember !== memberName) {
+                            const i1 = dstList.indexOf(memberName);
+                            const i2 = dstList.indexOf(dstTargetMember);
+                            if (i1 !== -1 && i2 !== -1) {
+                                [dstList[i1], dstList[i2]] = [dstList[i2], dstList[i1]];
+                            }
+                        }
+                    } else if (srcIsRelief && srcZone !== dstZone) {
+                        // 跨崗補位卡移動或兩張互換
+                        const srcLoc = srcZone.replace(/^relief:/, '');
+                        const srcList = ensureReliefList(srcLoc);
+
+                        if (dstTargetMember && dstTargetMember !== memberName && canDrop(dstTargetMember, srcZone).ok) {
+                            const sIdx = srcList.indexOf(memberName);
+                            const dIdx = dstList.indexOf(dstTargetMember);
+                            if (sIdx !== -1) srcList[sIdx] = dstTargetMember;
+                            if (dIdx !== -1) dstList[dIdx] = memberName;
+                            state.postRelieversOf[srcLoc] = Array.from(new Set(srcList));
+                            state.postRelieversOf[dstLoc] = Array.from(new Set(dstList));
+                            removeExclude(srcLoc, dstTargetMember);
+                        } else {
+                            state.postRelieversOf[srcLoc] = srcList.filter(x => x !== memberName);
+                            addExclude(srcLoc, memberName);
+                            const filteredDst = dstList.filter(x => x !== memberName);
+                            const tIdx = dstTargetMember ? filteredDst.indexOf(dstTargetMember) : -1;
+                            if (tIdx !== -1) filteredDst.splice(tIdx, 0, memberName);
+                            else filteredDst.push(memberName);
+                            state.postRelieversOf[dstLoc] = filteredDst;
+                        }
+                    } else {
+                        // 從主責或人員池拖進某崗補位區（新增為補位卡片，保留原主責／池）
+                        const filteredDst = dstList.filter(x => x !== memberName);
+                        const tIdx = dstTargetMember ? filteredDst.indexOf(dstTargetMember) : -1;
+                        if (tIdx !== -1) filteredDst.splice(tIdx, 0, memberName);
+                        else filteredDst.push(memberName);
+                        state.postRelieversOf[dstLoc] = filteredDst;
+                    }
+
+                    selectedChip = null;
+                    renderBoard();
+                    return;
+                }
+
+                // B. 從「某崗補位區」拖出到主責崗或人員池
+                if (srcIsRelief && !dstIsRelief) {
+                    const srcLoc = srcZone.replace(/^relief:/, '');
+                    const srcList = ensureReliefList(srcLoc);
+                    state.postRelieversOf[srcLoc] = srcList.filter(x => x !== memberName);
+                    addExclude(srcLoc, memberName);
+
+                    const isPoolDst = dstZone === 'cs:pool' || dstZone === 'clean:pt_6';
+                    if (!isPoolDst) {
+                        moveMainPosition(memberName, findCurrentMainZone(memberName), dstZone);
+                    }
+                    selectedChip = null;
+                    renderBoard();
+                    return;
+                }
+
+                // C. 主責／人員池之間移動或互換
+                if (srcZone === dstZone && dstZone !== 'cs:pool') {
+                    selectedChip = null;
+                    updateSelectionVisualsOnly();
+                    return;
+                }
+                moveMainPosition(memberName, srcZone, dstZone);
+                selectedChip = null;
+                renderBoard();
+            };
+
+// 參照地圖分區色盤與圖案（一樓藍、魚檔青、男廁天藍、花園仔綠、女廁粉、巡邏紫、機動灰）
+            const ZONE_THEMES = {
+                pt_1: {
+                    box: 'bg-[#e9f2ff] border-[#4f93f8]',
+                    headerBorder: 'border-blue-200/80',
+                    title: 'text-[#1d4ed8]',
+                    count: 'bg-blue-600 text-white',
+                    tray: 'bg-white/80 border-blue-200',
+                    icon: isClean
+                        ? '<svg class="w-4 h-4 shrink-0 text-[#2563eb]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>'
+                        : '<svg class="w-4 h-4 shrink-0 text-[#2563eb]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>'
+                },
+                pt_4: {
+                    box: 'bg-[#e3fbff] border-[#06b6d4]',
+                    headerBorder: 'border-cyan-200/90',
+                    title: 'text-[#0e7490]',
+                    count: 'bg-cyan-600 text-white',
+                    tray: 'bg-white/80 border-cyan-200',
+                    icon: '<svg class="w-4 h-4 shrink-0 text-[#0891b2]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 12c.94-3.46 4.94-6 8.5-6 3.56 0 6.06 2.54 7 6-.94 3.47-3.44 6-7 6s-7.56-2.53-8.5-6Z"/><path d="M18 12v.5"/><path d="M2 16l4.5-4L2 8"/></svg>'
+                },
+                pt_8: {
+                    box: 'bg-[#e7f6ff] border-[#0ea5e9]',
+                    headerBorder: 'border-sky-200/90',
+                    title: 'text-[#0369a1]',
+                    count: 'bg-sky-600 text-white',
+                    tray: 'bg-white/80 border-sky-200',
+                    icon: '<svg class="w-4 h-4 shrink-0 text-[#0284c7]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="14" r="5"/><path d="M19 5l-5.4 5.4"/><path d="M15 5h4v4"/></svg>'
+                },
+                pt_3: {
+                    box: 'bg-[#e8fced] border-[#22c55e]',
+                    headerBorder: 'border-emerald-200/90',
+                    title: 'text-[#15803d]',
+                    count: 'bg-emerald-600 text-white',
+                    tray: 'bg-white/80 border-emerald-200',
+                    icon: '<svg class="w-4 h-4 shrink-0 text-[#16a34a]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>'
+                },
+                pt_9: {
+                    box: 'bg-[#fff0f3] border-[#fb7185]',
+                    headerBorder: 'border-rose-200/90',
+                    title: 'text-[#be123c]',
+                    count: 'bg-rose-500 text-white',
+                    tray: 'bg-white/80 border-rose-200',
+                    icon: '<svg class="w-4 h-4 shrink-0 text-[#e11d48]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="5"/><path d="M12 14v7"/><path d="M9 18h6"/></svg>'
+                },
+                pt_5: {
+                    box: 'bg-[#f3f0ff] border-[#8b5cf6]',
+                    headerBorder: 'border-violet-200/90',
+                    title: 'text-[#6d28d9]',
+                    count: 'bg-violet-600 text-white',
+                    tray: 'bg-white/80 border-violet-200',
+                    icon: '<svg class="w-4 h-4 shrink-0 text-[#7c3aed]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>'
+                },
+                pt_6: {
+                    box: 'bg-[#f1f5f9] border-[#94a3b8]',
+                    headerBorder: 'border-slate-300/80',
+                    title: 'text-[#334155]',
+                    count: 'bg-slate-600 text-white',
+                    tray: 'bg-white/85 border-slate-200',
+                    icon: '<svg class="w-4 h-4 shrink-0 text-[#475569]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>'
+                }
+            };
+            const getZoneTheme = (locId) => ZONE_THEMES[locId] || ZONE_THEMES.pt_6;
+
+            const coffeeIconSvg = '<svg class="w-3 h-3 text-slate-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/></svg>';
+
+            const renderAvatarHtml = (name, sizeCls = 'w-8 h-8') => {
+                const prof = window.getMemberProfile ? window.getMemberProfile(name) : {};
+                if (prof?.avatar) {
+                    return `<img src="${prof.avatar}" class="${sizeCls} rounded-full object-cover border-2 border-white shadow-xs shrink-0 bg-[#fdfbf7]">`;
+                }
+                const g = (isClean ? draft.membersMeta?.[name]?.gender : prof?.gender) || '';
+                const fallbackCls = g === '男' ? 'bg-sky-500 text-white' : (g === '女' ? 'bg-rose-400 text-white' : 'bg-slate-600 text-white');
+                return `<div class="${sizeCls} rounded-full border-2 border-white shadow-xs shrink-0 flex items-center justify-center font-black text-[11px] ${fallbackCls}">${escH(String(name || '?').slice(0, 1))}</div>`;
+            };
+
+            const renderMainCardHtml = (name, srcZone, extraBadge = '') => {
+                const prof = window.getMemberProfile ? window.getMemberProfile(name) : {};
+                const info = isClean ? draft.membersMeta?.[name] : draft.workingMap?.[name];
+                const staffId = (prof?.id && prof.id.toUpperCase() !== String(name || '').toUpperCase()) ? prof.id : '';
+                const genderBadge = isClean && info?.gender
+                    ? `<span class="px-1 py-0.2 rounded text-[8.5px] font-black text-white shrink-0 ${info.gender === '男' ? 'bg-sky-600' : 'bg-rose-500'}">${info.gender}</span>`
+                    : '';
+                const simRest = lastSim.memberRestMap?.[name] || '';
+                const restVal = simRest || (info?.restMins > 0 ? `${info.restMins % 60 === 0 ? info.restMins / 60 : (info.restMins / 60).toFixed(1)}h` : '');
+
+                return `
+                <div data-drag-member="${escA(name)}" data-src-zone="${escA(srcZone)}"
+                     style="touch-action:none;user-select:none;"
+                     class="cursor-grab active:cursor-grabbing rounded-xl bg-white border-2 border-slate-200/95 hover:border-slate-400 px-2 py-1.5 shadow-xs flex items-center gap-2">
+                    <span class="text-slate-300 text-[11px] leading-none shrink-0 pointer-events-none">⠿</span>
+                    <div class="pointer-events-none shrink-0">${renderAvatarHtml(name, 'w-8 h-8')}</div>
+                    <div class="min-w-0 flex-1 pointer-events-none">
+                        <div class="flex items-center gap-1 flex-wrap">
+                            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 text-white shadow-2xs max-w-full">
+                                <span class="font-black text-[11.5px] leading-tight truncate">${escH(name)}</span>
+                                ${staffId ? `<span class="font-mono text-[9.5px] font-bold text-amber-300 leading-tight shrink-0">${escH(staffId)}</span>` : ''}
+                            </span>
+                            ${genderBadge}
+                            ${extraBadge}
+                        </div>
+                        <div class="flex items-center flex-wrap gap-1.5 mt-1">
+                            ${info?.shiftText ? `<span class="text-[9.5px] font-mono font-bold text-slate-500">${escH(info.shiftText)}</span>` : ''}
+                            ${restVal ? `<span class="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-slate-100 border border-slate-200 text-[9.5px] font-mono font-bold text-slate-700">${coffeeIconSvg}<span>${escH(restVal)}</span></span>` : ''}
+                        </div>
+                    </div>
+                </div>`;
+            };
+
+const renderReliefCardHtml = (locId, name, idx, slots, isPinned) => {
+                const prof = window.getMemberProfile ? window.getMemberProfile(name) : {};
+                const info = isClean ? draft.membersMeta?.[name] : draft.workingMap?.[name];
+                const staffId = (prof?.id && prof.id.toUpperCase() !== String(name || '').toUpperCase()) ? prof.id : '';
+                const genderBadge = isClean && info?.gender
+                    ? `<span class="inline-flex items-center justify-center w-[18px] h-[18px] rounded-full text-[9.5px] font-black text-white leading-normal shrink-0 ${info.gender === '男' ? 'bg-sky-500' : 'bg-rose-500'}">${info.gender}</span>`
+                    : '';
+
+                const mergedSlots = [];
+                (slots || []).forEach(s => {
+                    const [st, en] = String(s.time || '').split('-');
+                    if (!st || !en) return;
+                    const isRest = s.reason === '休';
+                    const target = String(s.target || '').trim();
+                    const key = `${isRest ? 'rest' : 'gap'}|${target}`;
+                    const last = mergedSlots[mergedSlots.length - 1];
+                    if (last && last.key === key && last.st === st && last.en === en) return;
+                    if (last && last.key === key && last.en === st) last.en = en;
+                    else mergedSlots.push({ key, st, en, isRest, target });
+                });
+
+                const timeChipsHtml = mergedSlots.length
+                    ? `<div class="flex flex-wrap gap-1 mt-1.5">${mergedSlots.map(t => {
+                        const tagCls = t.isRest ? 'bg-indigo-600 text-white' : 'bg-teal-600 text-white';
+                        const tagText = t.isRest ? '頂休' : '補空檔';
+                        const pillCls = t.isRest
+                            ? 'bg-indigo-50 border-indigo-200 text-indigo-950'
+                            : 'bg-teal-50 border-teal-200 text-teal-950';
+                        return `<span class="inline-flex items-center justify-center gap-1.5 h-6 px-2 rounded-full border text-[10px] leading-normal ${pillCls}">
+                            <span class="font-mono font-black">${escH(`${t.st}-${t.en}`)}</span>
+                            <span class="inline-flex items-center justify-center h-4 px-1.5 rounded-full text-[9px] font-black leading-normal ${tagCls}">${tagText}</span>
+                            ${t.target ? `<span class="font-bold text-slate-700">${escH(t.target)}</span>` : ''}
+                        </span>`;
+                    }).join('')}</div>`
+                    : `<div class="text-[9.5px] font-bold text-slate-400 mt-1">備援待命</div>`;
+
+                const stripCls = idx === 0
+                    ? 'bg-indigo-600 text-white'
+                    : (idx === 1 ? 'bg-teal-600 text-white' : 'bg-slate-500 text-white');
+
+                return `
+                <div data-drag-member="${escA(name)}" data-src-zone="relief:${escA(locId)}" data-relief-card="1"
+                     style="touch-action:none;user-select:none;"
+                     class="cursor-grab active:cursor-grabbing rounded-xl overflow-hidden bg-white border ${isPinned ? 'border-indigo-400 ring-1 ring-indigo-200 shadow-sm' : 'border-slate-300/90 shadow-xs'} hover:border-indigo-400 flex items-stretch transition-colors">
+                    <div class="w-9 shrink-0 flex flex-col items-center justify-center py-1.5 select-none pointer-events-none ${stripCls}">
+                        <span class="text-[8.5px] font-bold opacity-90 leading-tight">補位</span>
+                        <span class="text-[12px] font-mono font-black leading-tight">#${idx + 1}</span>
+                    </div>
+                    <div class="min-w-0 flex-1 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                        <div class="min-w-0 flex-1 pointer-events-none">
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                ${renderAvatarHtml(name, 'w-6 h-6')}
+                                <span class="inline-flex items-center justify-center gap-1 h-[22px] px-2.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-950 leading-normal">
+                                    <span class="text-[11px] font-black truncate">${escH(name)}</span>
+                                    ${staffId ? `<span class="font-mono text-[9.5px] font-bold text-indigo-600">${escH(staffId)}</span>` : ''}
+                                </span>
+                                ${genderBadge}
+                                ${!isPinned ? '<span class="inline-flex items-center justify-center h-[18px] px-1.5 rounded-full bg-slate-100 text-[9px] font-bold text-slate-500 leading-normal shrink-0">自動</span>' : ''}
+                            </div>
+                            ${timeChipsHtml}
+                        </div>
+                        <button type="button" data-remove-relief="${escA(locId)}||${escA(name)}" class="w-6 h-6 rounded-full bg-slate-100 hover:bg-rose-100 text-slate-400 hover:text-rose-600 flex items-center justify-center shrink-0 transition-colors" title="移除此補位卡片">
+                            <svg class="w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                        </button>
+                    </div>
+                </div>`;
+            };
+
+            const renderPostReliefZoneHtml = (locId) => {
+                const actualMap = lastSim.postRelieversActual?.[locId] || {};
+                const gaps = lastSim.postGaps?.[locId] || [];
+                const pinned = Array.isArray(state.postRelieversOf[locId]) ? state.postRelieversOf[locId] : [];
+                const autoNames = Object.keys(actualMap).filter(nm => !pinned.includes(nm));
+
+                const displayCards = [
+                    ...pinned.map(nm => ({ name: nm, isPinned: true, slots: actualMap[nm] || [] })),
+                    ...autoNames.map(nm => ({ name: nm, isPinned: false, slots: actualMap[nm] || [] }))
+                ];
+                visibleReliefLists[locId] = displayCards.map(c => c.name);
+
+                const gapsHtml = gaps.length
+                    ? gaps.map(g => `<div class="rounded-lg bg-rose-50 border border-rose-300 px-2 py-1 text-[10px] font-black text-rose-700"><span class="font-mono">${escH(g.time)}</span> ${escH(g.text)}</div>`).join('')
+                    : '';
+
+                return `
+                    <div data-drop-zone="relief:${escA(locId)}" class="rounded-xl overflow-hidden border border-slate-300 bg-slate-200/75">
+                        <div class="bg-slate-700 text-white px-2.5 py-1 flex items-center justify-between">
+                            <span class="text-[10.5px] font-black tracking-wide">補位順序（拖曳調整）</span>
+                            <span class="inline-flex items-center justify-center h-[18px] px-2 rounded-full bg-white/20 text-white text-[9.5px] font-mono font-black leading-normal">${displayCards.length} 位</span>
+                        </div>
+                        <div class="p-2 space-y-1.5">
+                            ${displayCards.map((c, idx) => renderReliefCardHtml(locId, c.name, idx, c.slots, c.isPinned)).join('')}
+                            ${gapsHtml}
+                            <div class="h-7 rounded-lg bg-white/75 border border-slate-300/80 flex items-center justify-center text-[10px] font-bold text-slate-500 pointer-events-none">
+                                ＋ 拖曳人員至此補位
+                            </div>
+                        </div>
+                    </div>`;
+            };
+
+const renderCleanZoneCard = (locId, grouped) => {
+                const theme = getZoneTheme(locId);
+                const members = grouped[locId] || [];
+                const isStandby = locId === 'pt_6';
+                const needGenderTag = locId === 'pt_8'
+                    ? '<span class="px-1.5 py-0.2 rounded-md bg-sky-600 text-white text-[9px] font-black">限男</span>'
+                    : ((locId === 'pt_9' || locId === 'pt_1')
+                        ? '<span class="px-1.5 py-0.2 rounded-md bg-rose-500 text-white text-[9px] font-black">限女</span>'
+                        : '');
+                const titleText = isStandby
+                    ? `${draft.locNames[locId] || '機動'}（可拖入上方各崗當補位卡片）`
+                    : (draft.locNames[locId] || locId);
+                const mainLayoutCls = isStandby
+                    ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5'
+                    : 'space-y-1.5';
+
+                return `
+                <div class="rounded-2xl border-2 ${theme.box} p-2 flex flex-col gap-1.5 shadow-xs ${isStandby ? 'sm:col-span-2' : ''}">
+                    <div class="flex items-center justify-between gap-1 pb-1 border-b ${theme.headerBorder}">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                            ${theme.icon}
+                            <span class="text-xs font-black ${theme.title} truncate">${escH(titleText)}</span>
+                            ${needGenderTag}
+                        </div>
+                        <span class="text-[10px] font-mono font-black px-1.5 py-0.2 rounded-full shrink-0 ${!isStandby && members.length === 0 ? 'bg-rose-500 text-white' : theme.count}">${members.length} 人</span>
+                    </div>
+                    <div data-drop-zone="clean:${escA(locId)}" class="rounded-xl ${mainLayoutCls} min-h-[48px]">
+                        ${members.length ? members.map(m => renderMainCardHtml(m, `clean:${locId}`)).join('') : `<div class="${isStandby ? 'col-span-full ' : ''}h-10 rounded-xl border border-slate-200 bg-white/75 flex items-center justify-center text-[10.5px] font-bold text-slate-400">拖曳人員至此</div>`}
+                    </div>
+                    ${!isStandby ? renderPostReliefZoneHtml(locId) : ''}
+                </div>`;
+            };
+
+            const renderBoard = () => {
+                const prevScrollTop = scrollArea.scrollTop;
+                visibleReliefLists = {};
+                lastSim = (typeof simulatePreview === 'function' ? simulatePreview(buildOverridePayload()) : null)
+                    || { postRelieversActual: {}, postGaps: {}, memberRestMap: {}, gapCount: 0, nightCleanText: '' };
+
+                if (statusBadgeEl) {
+                    if (lastSim.gapCount > 0) {
+                        statusBadgeEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500 text-white shrink-0';
+                        statusBadgeEl.textContent = `${lastSim.gapCount} 處無人頂位`;
+                    } else {
+                        statusBadgeEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500 text-white shrink-0';
+                        statusBadgeEl.textContent = '✓ 全場補位已排妥';
+                    }
+                }
+
+                let bodyHtml = '';
+
+                if (isClean) {
+                    const grouped = {};
+                    draft.locOrder.forEach(id => { grouped[id] = []; });
+                    draft.memberOrder.forEach(m => {
+                        const loc = state.cleanPostOf[m] || draft.locOrder[0];
+                        if (!grouped[loc]) grouped[loc] = [];
+                        grouped[loc].push(m);
+                    });
+
+                    bodyHtml = `
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            ${draft.locOrder.map(locId => renderCleanZoneCard(locId, grouped)).join('')}
+                        </div>`;
+                } else {
+                    const coreRowsHtml = draft.corePosts.map(locId => {
+                        const theme = getZoneTheme(locId);
+                        const pair = state.pairs[locId] || ['', ''];
+                        const amName = pair[0] || '';
+                        const pmName = pair[1] || '';
+                        const amWarn = (amName && draft.workingMap?.[amName]?.amCov === 0)
+                            ? '<span class="px-1 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[8.5px] font-black shrink-0">上午未上班</span>' : '';
+                        const pmWarn = (pmName && draft.workingMap?.[pmName]?.pmCov === 0)
+                            ? '<span class="px-1 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[8.5px] font-black shrink-0">下午未上班</span>' : '';
+
+                        return `
+                        <div class="rounded-2xl border-2 ${theme.box} p-2 space-y-1.5 shadow-xs">
+                            <div class="flex items-center justify-between pb-1 border-b ${theme.headerBorder}">
+                                <div class="flex items-center gap-1.5">
+                                    ${theme.icon}
+                                    <span class="text-xs font-black ${theme.title}">${escH(draft.locNames[locId] || locId)}</span>
+                                </div>
+                                <span class="text-[10px] font-bold text-slate-500 bg-white/80 px-1.5 py-0.2 rounded-full">13:00 交接</span>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                <div data-drop-zone="cs:${escA(locId)}:0" class="rounded-xl border border-indigo-200 bg-white/80 p-1.5 space-y-1 min-h-[62px]">
+                                    <div class="text-[10px] font-black text-indigo-700">上午 07:00–13:00</div>
+                                    ${amName ? renderMainCardHtml(amName, `cs:${locId}:0`, amWarn) : '<div class="h-10 rounded-lg border border-indigo-200 bg-indigo-50/40 flex items-center justify-center text-[10px] font-bold text-indigo-400">拖曳至此上崗</div>'}
+                                </div>
+                                <div data-drop-zone="cs:${escA(locId)}:1" class="rounded-xl border border-amber-200 bg-white/80 p-1.5 space-y-1 min-h-[62px]">
+                                    <div class="text-[10px] font-black text-amber-700">下午 13:00–19:30</div>
+                                    ${pmName ? renderMainCardHtml(pmName, `cs:${locId}:1`, pmWarn) : '<div class="h-10 rounded-lg border border-amber-200 bg-amber-50/40 flex items-center justify-center text-[10px] font-bold text-amber-400">拖曳至此接班</div>'}
+                                </div>
+                            </div>
+                            ${renderPostReliefZoneHtml(locId)}
+                        </div>`;
+                    }).join('');
+
+                    const csRoomTheme = getZoneTheme('pt_1');
+                    const poolHtml = `
+                        <div data-drop-zone="cs:pool" class="rounded-2xl border-2 ${csRoomTheme.box} p-2 space-y-1.5 min-h-[76px] shadow-xs">
+                            <div class="flex items-center justify-between gap-1 pb-1 border-b ${csRoomTheme.headerBorder}">
+                                <div class="flex items-center gap-1.5">
+                                    ${csRoomTheme.icon}
+                                    <span class="text-xs font-black ${csRoomTheme.title}">客服室人員（${state.pool.length} 人）</span>
+                                </div>
+                                <span class="text-[10px] font-bold text-blue-700/80">可拖入上方各區補位</span>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5">
+                                ${state.pool.length ? state.pool.map(m => renderMainCardHtml(m, 'cs:pool')).join('') : '<div class="col-span-full h-9 rounded-lg border border-blue-200 bg-white/75 flex items-center justify-center text-[10.5px] font-bold text-slate-400">拖曳人員回此處退回客服室</div>'}
+                            </div>
+                        </div>`;
+
+                    const nightHtml = lastSim.nightCleanText
+                        ? `<div class="rounded-xl bg-indigo-50 border-2 border-indigo-200 px-2.5 py-1.5 text-[10.5px] font-black text-indigo-900">19:30–22:00 夜間大清：${escH(lastSim.nightCleanText)}</div>`
+                        : '';
+                    const offHtml = (draft.offList && draft.offList.length > 0)
+                        ? `<div class="text-[10px] font-bold text-slate-400 px-1">今日休假／未排班：${draft.offList.map(x => escH(x.name)).join('、')}</div>`
+                        : '';
+
+                    bodyHtml = `<div class="space-y-2.5">${coreRowsHtml}${poolHtml}${nightHtml}${offHtml}</div>`;
+                }
+
+                scrollArea.innerHTML = bodyHtml;
+                scrollArea.scrollTop = prevScrollTop;
+                updateSelectionVisualsOnly();
+            };
+
+            // 單一事件委派（支援補位卡 ✕ 移除＋卡片對卡片互換＋GPU 60fps 拖曳）
+            let justFinishedDragAt = 0;
+
+            scrollArea.addEventListener('click', (e) => {
+                if (Date.now() - justFinishedDragAt < 180) return;
+
+                const rmBtn = e.target.closest('[data-remove-relief]');
+                if (rmBtn) {
+                    e.stopPropagation();
+                    const [locId, nm] = String(rmBtn.dataset.removeRelief || '').split('||');
+                    if (locId && nm) {
+                        const list = ensureReliefList(locId);
+                        state.postRelieversOf[locId] = list.filter(x => x !== nm);
+                        addExclude(locId, nm);
+                        selectedChip = null;
+                        renderBoard();
+                    }
+                    return;
+                }
+
+                if (!selectedChip) return;
+                if (e.target.closest('[data-drag-member]')) return;
+                const zone = e.target.closest('[data-drop-zone]');
+                if (zone) applyMove(selectedChip.name, selectedChip.srcZone, zone.dataset.dropZone);
+            });
+
+            scrollArea.addEventListener('pointerdown', (e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                if (e.target.closest('button')) return;
+                const chip = e.target.closest('[data-drag-member]');
+                if (!chip) return;
+
+                const memberName = chip.dataset.dragMember;
+                const srcZone = chip.dataset.srcZone;
+                const rect = chip.getBoundingClientRect();
+                const startX = e.clientX, startY = e.clientY;
+
+                let isDragging = false;
+                let ghost = null;
+                let hoveredZoneEl = null;
+                let hoveredCardEl = null;
+                let zoneRects = [];
+                let reliefCardRects = [];
+                let saRect = null;
+                let latestX = startX, latestY = startY;
+                let rafId = 0;
+
+                const refreshRects = () => {
+                    saRect = scrollArea.getBoundingClientRect();
+                    zoneRects = Array.from(scrollArea.querySelectorAll('[data-drop-zone]')).map(el => ({
+                        el,
+                        zone: el.dataset.dropZone,
+                        rect: el.getBoundingClientRect()
+                    }));
+                    reliefCardRects = Array.from(scrollArea.querySelectorAll('[data-relief-card="1"]')).map(el => ({
+                        el,
+                        zone: el.dataset.srcZone,
+                        member: el.dataset.dragMember,
+                        rect: el.getBoundingClientRect()
+                    }));
+                };
+
+                const clearHighlights = () => {
+                    if (hoveredZoneEl) {
+                        hoveredZoneEl.classList.remove('ring-2', 'ring-indigo-500', 'bg-indigo-50/90', 'ring-rose-500', 'bg-rose-50/90');
+                        hoveredZoneEl = null;
+                    }
+                    if (hoveredCardEl) {
+                        hoveredCardEl.classList.remove('ring-2', 'ring-amber-600', 'scale-[1.02]');
+                        hoveredCardEl = null;
+                    }
+                };
+
+                const updateDragFrame = () => {
+                    rafId = 0;
+                    if (!isDragging || !ghost) return;
+                    ghost.style.transform = `translate3d(${latestX - startX}px, ${latestY - startY}px, 0) scale(1.04)`;
+
+                    if (saRect) {
+                        const prevTop = scrollArea.scrollTop;
+                        if (latestY < saRect.top + 32) scrollArea.scrollTop -= 12;
+                        else if (latestY > saRect.bottom - 32) scrollArea.scrollTop += 12;
+                        if (scrollArea.scrollTop !== prevTop) refreshRects();
+                    }
+
+                    let hitCard = null;
+                    for (let i = reliefCardRects.length - 1; i >= 0; i--) {
+                        const r = reliefCardRects[i].rect;
+                        if (latestX >= r.left && latestX <= r.right && latestY >= r.top && latestY <= r.bottom) {
+                            hitCard = reliefCardRects[i];
+                            break;
+                        }
+                    }
+
+                    let hitZone = null;
+                    for (let i = zoneRects.length - 1; i >= 0; i--) {
+                        const r = zoneRects[i].rect;
+                        if (latestX >= r.left && latestX <= r.right && latestY >= r.top && latestY <= r.bottom) {
+                            hitZone = zoneRects[i];
+                            break;
+                        }
+                    }
+
+                    const nextZoneEl = hitZone ? hitZone.el : null;
+                    const nextCardEl = (hitCard && hitCard.el !== chip) ? hitCard.el : null;
+
+                    if (nextZoneEl !== hoveredZoneEl || nextCardEl !== hoveredCardEl) {
+                        clearHighlights();
+                        if (nextZoneEl) {
+                            hoveredZoneEl = nextZoneEl;
+                            const ok = canDrop(memberName, hitZone.zone).ok;
+                            if (ok) hoveredZoneEl.classList.add('ring-2', 'ring-indigo-500', 'bg-indigo-50/90');
+                            else hoveredZoneEl.classList.add('ring-2', 'ring-rose-500', 'bg-rose-50/90');
+                        }
+                        if (nextCardEl && canDrop(memberName, hitCard.zone).ok) {
+                            hoveredCardEl = nextCardEl;
+                            hoveredCardEl.classList.add('ring-2', 'ring-amber-600', 'scale-[1.02]');
+                        }
+                    }
+                };
+
+                const onMove = (mv) => {
+                    latestX = mv.clientX;
+                    latestY = mv.clientY;
+                    if (!isDragging && Math.hypot(latestX - startX, latestY - startY) > 6) {
+                        isDragging = true;
+                        refreshRects();
+                        ghost = chip.cloneNode(true);
+                        ghost.style.cssText = `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;z-index:20080;pointer-events:none;opacity:0.96;will-change:transform;transform:translate3d(0,0,0) scale(1.04);box-shadow:0 14px 28px rgba(15,23,42,0.28);`;
+                        document.body.appendChild(ghost);
+                        chip.classList.add('opacity-25');
+                    }
+                    if (!isDragging) return;
+                    if (mv.cancelable) mv.preventDefault();
+                    if (!rafId) rafId = requestAnimationFrame(updateDragFrame);
+                };
+
+                const onUp = () => {
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                    window.removeEventListener('pointercancel', onUp);
+                    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+                    if (ghost) { ghost.remove(); ghost = null; }
+                    chip.classList.remove('opacity-25');
+
+                    const finalZone = hoveredZoneEl ? hoveredZoneEl.dataset.dropZone : '';
+                    const finalTargetMember = hoveredCardEl ? hoveredCardEl.dataset.dragMember : '';
+                    clearHighlights();
+
+                    if (isDragging) {
+                        justFinishedDragAt = Date.now();
+                        if (finalZone) applyMove(memberName, srcZone, finalZone, finalTargetMember);
+                    } else {
+                        if (selectedChip && selectedChip.name === memberName && selectedChip.srcZone === srcZone) {
+                            selectedChip = null;
+                            updateSelectionVisualsOnly();
+                        } else if (selectedChip) {
+                            const targetNm = chip.dataset.reliefCard === '1' ? memberName : '';
+                            applyMove(selectedChip.name, selectedChip.srcZone, srcZone, targetNm);
+                        } else {
+                            selectedChip = { name: memberName, srcZone };
+                            updateSelectionVisualsOnly();
+                        }
+                    }
+                };
+
+                window.addEventListener('pointermove', onMove, { passive: false });
+                window.addEventListener('pointerup', onUp);
+                window.addEventListener('pointercancel', onUp);
+            });
+
+            modal.querySelector('#dragConfirmCloseBtn').onclick = () => modal.remove();
+            modal.querySelector('#dragConfirmCancelBtn').onclick = () => modal.remove();
+            modal.querySelector('#dragConfirmResetBtn').onclick = () => {
+                state = cloneDraftState();
+                selectedChip = null;
+                renderBoard();
+                window.showToast('↩️ 已恢復系統預設崗位與補位卡片');
+            };
+            modal.querySelector('#dragConfirmOkBtn').onclick = () => {
+                modal.remove();
+                if (typeof onConfirm === 'function') onConfirm(buildOverridePayload());
+            };
+
+            renderBoard();
         };
 
         // 🌟 智慧排班推演過程可視化彈窗（逐時段播放＋全員規則與落單原因診斷）
