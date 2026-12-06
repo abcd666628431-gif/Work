@@ -1732,7 +1732,7 @@ sortedLogs.forEach(log => {
             });
 
 // 4. 渲染「日子分組」與 5 欄自適應表格（日期｜時間｜人名｜操作(4字寬)｜操作內容）
-            const logGridCols = 'grid grid-cols-[30px_34px_46px_46px_minmax(0,1fr)] items-center gap-x-1';
+const logGridCols = 'grid grid-cols-[26px_30px_54px_54px_minmax(0,1fr)] items-stretch divide-x divide-slate-200/80';
 
             container.innerHTML = Array.from(dayBuckets.values()).map(bucket => {
                 const isDayCollapsed = !window.expandedLogDates.has(bucket.dateKey);
@@ -1751,14 +1751,20 @@ sortedLogs.forEach(log => {
                         const userCursorCls = isAdminUser ? 'cursor-pointer underline decoration-dotted hover:opacity-80' : '';
 
                         return `
-                        <div class="${logGridCols} px-1 py-1 bg-white hover:bg-slate-50/80 transition-colors">
-                            <span class="font-mono text-[8.5px] font-bold text-slate-400 text-center tracking-tighter">${logDate || ''}</span>
-                            <span class="font-mono text-[9px] font-bold text-slate-600 text-center tracking-tighter">${logTime || ''}</span>
-                            <span ${userClickAttr} class="font-black text-[9.5px] text-center truncate ${userCursorCls}" style="color: ${safeC}" title="${window.esc(log.user || '未知')}">${window.esc(log.user || '未知')}</span>
-                            <span class="font-black text-[8.5px] px-0.5 py-0.5 rounded border text-center truncate leading-tight ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
-                            <div class="min-w-0 text-left leading-snug [overflow-wrap:anywhere]">
-                                <span class="font-black text-[10px] text-slate-800">${window.esc(log.targetName || '無標題')}</span>
-                                ${log.detail ? `<span class="text-slate-500 font-medium text-[9px] ml-1">${window.esc(log.detail)}</span>` : ''}
+                        <div class="${logGridCols} bg-white hover:bg-slate-50/80 transition-colors">
+                            <span class="py-1 flex items-center justify-center font-mono text-[8px] font-bold text-slate-400 tracking-tighter">${logDate || ''}</span>
+                            <span class="py-1 flex items-center justify-center font-mono text-[8px] font-bold text-slate-600 tracking-tighter">${logTime || ''}</span>
+                            <div class="py-1 px-0.5 flex items-center justify-center min-w-0">
+                                <span ${userClickAttr} class="font-black text-[9.5px] text-center truncate ${userCursorCls}" style="color: ${safeC}" title="${window.esc(log.user || '未知')}">${window.esc(log.user || '未知')}</span>
+                            </div>
+                            <div class="py-1 px-[2px] flex items-center justify-center min-w-0">
+                                <span class="w-full font-black text-[8px] px-[1px] py-0.5 rounded border text-center truncate leading-tight ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
+                            </div>
+<div class="py-1 px-1.5 min-w-0 flex items-center text-left text-[9.5px] [overflow-wrap:anywhere]" style="line-height:1.15">
+                                <div class="min-w-0">
+                                    <span class="font-black text-[10px] text-slate-800">${window.esc(log.targetName || '無標題')}</span>
+                                    ${log.detail ? `<span class="text-slate-500 font-medium text-[9px] ml-1">${window.esc(log.detail)}</span>` : ''}
+                                </div>
                             </div>
                         </div>`;
                     }
@@ -1772,7 +1778,7 @@ sortedLogs.forEach(log => {
                     const datePrefix = endFull.split(' ')[0] || '';
                     const timeCellHtml = (startTime === endTime)
                         ? `<span>${endTime}</span>`
-                        : `<span class="block leading-tight">${startTime}</span><span class="block leading-none text-[7.5px] text-slate-400">~${endTime}</span>`;
+                        : `<span class="block leading-tight">${startTime}</span><span class="block leading-none text-[7px] text-slate-400">~${endTime}</span>`;
 
                     const safeGrpU = window.jsAttr(group.user || '未知');
                     const safeGrpC = group.color || '#38bdf8';
@@ -1781,19 +1787,23 @@ sortedLogs.forEach(log => {
                     const grpUserCursorCls = isAdminUser ? 'cursor-pointer underline decoration-dotted hover:opacity-80' : '';
                     const previewActions = Array.from(new Set(group.items.map(it => window.getClearLogAction(it.action)))).slice(0, 2).join('、');
 
-                    const detailsHtml = group.items.map((log, idx) => {
+const detailsHtml = group.items.map((log, idx) => {
                         const actionBadge = window.getLogBadgeStyle(log.action);
                         const clearAction = window.getClearLogAction(log.action);
                         const [, tPart] = (window.formatLogTime(log.timestamp) || '').split(' ');
                         const branchChar = idx === group.items.length - 1 ? '└' : '├';
                         return `
-                        <div class="${logGridCols} px-1 py-1 bg-slate-100/90 hover:bg-blue-50/70 transition-colors">
-                            <span class="font-mono text-[10px] font-black text-blue-400 text-center leading-none select-none">${branchChar}</span>
-                            <span class="font-mono text-[9px] font-bold text-slate-600 text-center tracking-tighter">${tPart || ''}</span>
-                            <span class="font-bold text-[9.5px] text-center truncate opacity-60" style="color: ${safeGrpC}">${window.esc(group.user || '未知')}</span>
-                            <span class="font-bold text-[8.5px] px-0.5 py-0.5 rounded border text-center truncate leading-tight ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
-                            <div class="min-w-0 text-left leading-snug [overflow-wrap:anywhere]">
-                                <span class="font-black text-[9.5px] text-slate-800">${window.esc(log.targetName || '無標題')}</span>
+                        <div class="${logGridCols} bg-slate-100/90 hover:bg-blue-50/70 transition-colors">
+                            <span class="py-0.5 flex items-center justify-center font-mono text-[9.5px] font-black text-blue-400 leading-none select-none">${branchChar}</span>
+                            <span class="py-0.5 flex items-center justify-center font-mono text-[8.5px] font-bold text-slate-600 tracking-tighter">${tPart || ''}</span>
+                            <div class="py-0.5 px-0.5 flex items-center justify-center min-w-0">
+                                <span class="font-bold text-[9.5px] text-center truncate opacity-60" style="color: ${safeGrpC}">${window.esc(group.user || '未知')}</span>
+                            </div>
+                            <div class="py-0.5 px-[2px] flex items-center justify-center min-w-0">
+                                <span class="w-full font-bold text-[8px] px-[1px] py-[1px] rounded border text-center truncate leading-none ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
+                            </div>
+<div class="py-0.5 px-1.5 min-w-0 flex items-center text-left text-[9.5px] leading-[1.15]">
+                                <span class="font-black text-slate-800">${window.esc(log.targetName || '無標題')}</span>
                                 ${log.detail ? `<span class="text-slate-500 font-medium text-[9px] ml-1">${window.esc(log.detail)}</span>` : ''}
                             </div>
                         </div>`;
@@ -1801,12 +1811,16 @@ sortedLogs.forEach(log => {
 
                     return `
                     <div class="${isExpanded ? 'bg-blue-50/40 border-l-[2px] border-l-blue-500' : 'bg-white'}">
-                        <div onclick="window.toggleLogGroup('${safeGrpId}', event)" class="${logGridCols} px-1 py-1 cursor-pointer transition-colors select-none ${isExpanded ? 'bg-blue-100/80 hover:bg-blue-100' : 'hover:bg-slate-50 active:bg-slate-100'}">
-                            <span class="font-mono text-[8.5px] font-bold ${isExpanded ? 'text-blue-700' : 'text-slate-400'} text-center tracking-tighter">${datePrefix}</span>
-                            <span class="font-mono text-[9px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-600'} text-center tracking-tighter">${timeCellHtml}</span>
-                            <span ${grpUserClickAttr} class="font-black text-[9.5px] text-center truncate ${grpUserCursorCls}" style="color: ${safeGrpC}" title="${window.esc(group.user || '未知')}">${window.esc(group.user || '未知')}</span>
-                            <span class="text-[8.5px] font-black px-0.5 py-0.5 rounded border text-center truncate leading-tight ${isExpanded ? 'bg-blue-600 text-white border-blue-600 shadow-2xs' : 'bg-blue-50 text-blue-700 border-blue-200'}">合併${group.items.length}筆</span>
-                            <div class="min-w-0 flex items-center justify-between gap-1">
+                        <div onclick="window.toggleLogGroup('${safeGrpId}', event)" class="${logGridCols} cursor-pointer transition-colors select-none ${isExpanded ? 'bg-blue-100/80 hover:bg-blue-100' : 'hover:bg-slate-50 active:bg-slate-100'}">
+                            <span class="py-1 flex items-center justify-center font-mono text-[8px] font-bold ${isExpanded ? 'text-blue-700' : 'text-slate-400'} tracking-tighter">${datePrefix}</span>
+                            <span class="py-1 flex flex-col items-center justify-center font-mono text-[8px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-600'} tracking-tighter">${timeCellHtml}</span>
+                            <div class="py-1 px-0.5 flex items-center justify-center min-w-0">
+                                <span ${grpUserClickAttr} class="font-black text-[9.5px] text-center truncate ${grpUserCursorCls}" style="color: ${safeGrpC}" title="${window.esc(group.user || '未知')}">${window.esc(group.user || '未知')}</span>
+                            </div>
+                            <div class="py-1 px-[2px] flex items-center justify-center min-w-0">
+                                <span class="w-full text-[8px] font-black px-[1px] py-0.5 rounded border text-center truncate leading-tight ${isExpanded ? 'bg-blue-600 text-white border-blue-600 shadow-2xs' : 'bg-blue-50 text-blue-700 border-blue-200'}">合併${group.items.length}筆</span>
+                            </div>
+                            <div class="py-1 px-1.5 min-w-0 flex items-center justify-between gap-1">
                                 <span class="text-[9.5px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-500'} truncate min-w-0 flex-1">${window.esc(previewActions || '點擊查看明細')}</span>
                                 <span class="inline-flex items-center text-[9px] font-black shrink-0 whitespace-nowrap ${isExpanded ? 'bg-blue-600 text-white px-1 py-0.5 rounded-md shadow-2xs' : 'text-blue-600'}">
                                     <span>${isExpanded ? '收合' : '展開'}</span>
@@ -1833,12 +1847,12 @@ sortedLogs.forEach(log => {
                     </button>
                     ${!isDayCollapsed ? `
                     <div class="mt-1 rounded-lg border border-slate-200/90 bg-white overflow-hidden shadow-2xs w-full">
-                        <div class="${logGridCols} px-1 py-0.5 text-[9px] font-black text-slate-500 bg-slate-100 border-b border-slate-200 select-none">
-                            <span class="text-center">日期</span>
-                            <span class="text-center">時間</span>
-                            <span class="text-center">人名</span>
-                            <span class="text-center">操作</span>
-                            <span class="text-left">操作內容</span>
+                        <div class="${logGridCols} text-[8.5px] font-black text-slate-500 bg-slate-100 border-b border-slate-200 select-none">
+                            <span class="py-1 flex items-center justify-center">日期</span>
+                            <span class="py-1 flex items-center justify-center">時間</span>
+                            <span class="py-1 flex items-center justify-center">人名</span>
+                            <span class="py-1 flex items-center justify-center">操作</span>
+                            <span class="py-1 px-1.5 flex items-center text-left">操作內容</span>
                         </div>
                         <div class="divide-y divide-slate-200/70">${groupsHtml}</div>
                     </div>` : ''}
@@ -15084,15 +15098,15 @@ const bizPct = Math.round((uploadedFirstFloorCodes.size / STANDARD_FIRST_FLOOR_S
                     </div>`;
                 }).join('');
 
-const dashLogCols = 'grid grid-cols-[30px_36px_44px_56px_minmax(0,1fr)] items-center gap-x-1';
+const dashLogCols = 'grid grid-cols-[26px_30px_54px_54px_minmax(0,1fr)] items-stretch divide-x divide-slate-200/80';
                 const logsListHtml = logGroups.length === 0 ? `<div class="${itemBoxCls} text-[11px] text-slate-400 text-center py-3 font-bold">尚無操作紀錄</div>` : `
                 <div class="${itemBoxCls} overflow-hidden w-full">
-                    <div class="${dashLogCols} px-1.5 py-1 text-[9px] font-black text-slate-500 bg-slate-100/90 border-b border-slate-200/80 select-none">
-                        <span class="text-center">日期</span>
-                        <span class="text-center">時間</span>
-                        <span class="text-center">人名</span>
-                        <span class="text-center">操作</span>
-                        <span class="text-left">操作內容</span>
+                    <div class="${dashLogCols} text-[8.5px] font-black text-slate-500 bg-slate-100/90 border-b border-slate-200/80 select-none">
+                        <span class="py-1 flex items-center justify-center">日期</span>
+                        <span class="py-1 flex items-center justify-center">時間</span>
+                        <span class="py-1 flex items-center justify-center">人名</span>
+                        <span class="py-1 flex items-center justify-center">操作</span>
+                        <span class="py-1 px-1.5 flex items-center text-left">操作內容</span>
                     </div>
                     <div class="divide-y divide-slate-200/70">
                         ${logGroups.map(group => {
@@ -15102,14 +15116,20 @@ const dashLogCols = 'grid grid-cols-[30px_36px_44px_56px_minmax(0,1fr)] items-ce
                                 const clearAction = window.getClearLogAction ? window.getClearLogAction(log.action) : log.action;
                                 const [logDate, logTime] = (window.formatLogTime ? window.formatLogTime(log.timestamp) : '').split(' ');
                                 return `
-                                <div class="${dashLogCols} px-1.5 py-1.5 bg-white">
-                                    <span class="font-mono text-[8.5px] font-bold text-slate-400 text-center">${logDate || ''}</span>
-                                    <span class="font-mono text-[9px] font-bold text-slate-600 text-center">${logTime || ''}</span>
-                                    <span class="font-black text-[9.5px] text-center truncate" style="color: ${log.color || '#38bdf8'}" title="${window.esc ? window.esc(log.user || '未知') : log.user}">${window.esc ? window.esc(log.user || '未知') : log.user}</span>
-                                    <span class="font-black text-[8.5px] px-1 py-0.5 rounded-full border text-center truncate leading-tight ${badgeCls}" title="${window.esc ? window.esc(clearAction) : clearAction}">${window.esc ? window.esc(clearAction) : clearAction}</span>
-                                    <div class="min-w-0 text-left leading-snug [overflow-wrap:anywhere]">
-                                        <span class="font-black text-[9.5px] text-slate-800">${window.esc ? window.esc(log.targetName || '無標題') : log.targetName}</span>
-                                        ${log.detail ? `<span class="text-slate-500 font-medium text-[8.5px] ml-1">${window.esc ? window.esc(log.detail) : log.detail}</span>` : ''}
+                                <div class="${dashLogCols} bg-white">
+                                    <span class="py-1 flex items-center justify-center font-mono text-[8px] font-bold text-slate-400 tracking-tighter">${logDate || ''}</span>
+                                    <span class="py-1 flex items-center justify-center font-mono text-[8px] font-bold text-slate-600 tracking-tighter">${logTime || ''}</span>
+                                    <div class="py-1 px-0.5 flex items-center justify-center min-w-0">
+                                        <span class="font-black text-[9.5px] text-center truncate" style="color: ${log.color || '#38bdf8'}" title="${window.esc ? window.esc(log.user || '未知') : log.user}">${window.esc ? window.esc(log.user || '未知') : log.user}</span>
+                                    </div>
+                                    <div class="py-1 px-[2px] flex items-center justify-center min-w-0">
+                                        <span class="w-full font-black text-[8px] px-[1px] py-0.5 rounded border text-center truncate leading-tight ${badgeCls}" title="${window.esc ? window.esc(clearAction) : clearAction}">${window.esc ? window.esc(clearAction) : clearAction}</span>
+                                    </div>
+<div class="py-1 px-1.5 min-w-0 flex items-center text-left text-[9.5px] leading-[1.2]">
+                                        <div class="min-w-0">
+                                            <span class="font-black text-[9.5px] text-slate-800">${window.esc ? window.esc(log.targetName || '無標題') : log.targetName}</span>
+                                            ${log.detail ? `<span class="text-slate-500 font-medium text-[8.5px] ml-1">${window.esc ? window.esc(log.detail) : log.detail}</span>` : ''}
+                                        </div>
                                     </div>
                                 </div>`;
                             }
@@ -15122,7 +15142,7 @@ const dashLogCols = 'grid grid-cols-[30px_36px_44px_56px_minmax(0,1fr)] items-ce
                             const datePrefix = endFull.split(' ')[0] || '';
                             const timeCellHtml = (startTime === endTime)
                                 ? `<span>${endTime}</span>`
-                                : `<span class="block leading-tight">${startTime}</span><span class="block leading-none text-[7.5px] text-slate-400">~${endTime}</span>`;
+                                : `<span class="block leading-tight">${startTime}</span><span class="block leading-none text-[7px] text-slate-400">~${endTime}</span>`;
                             const previewActions = Array.from(new Set(group.items.map(it => window.getClearLogAction ? window.getClearLogAction(it.action) : (it.action || '')))).slice(0, 2).join('、');
 
 const detailsHtml = group.items.map((log, idx) => {
@@ -15131,13 +15151,17 @@ const detailsHtml = group.items.map((log, idx) => {
                                 const [, tPart] = (window.formatLogTime ? window.formatLogTime(log.timestamp) : '').split(' ');
                                 const branchChar = idx === group.items.length - 1 ? '└' : '├';
                                 return `
-                                <div class="${dashLogCols} px-1.5 py-1.5 bg-slate-100/90">
-                                    <span class="font-mono text-[10px] font-black text-blue-400 text-center leading-none select-none">${branchChar}</span>
-                                    <span class="font-mono text-[8.5px] font-bold text-slate-600 text-center">${tPart || ''}</span>
-                                    <span class="font-bold text-[9px] text-center truncate opacity-60" style="color: ${group.color || '#38bdf8'}">${window.esc ? window.esc(group.user || '未知') : group.user}</span>
-                                    <span class="font-bold text-[8px] px-1 py-0.5 rounded-full border text-center truncate leading-tight ${badgeCls}" title="${window.esc ? window.esc(clearAction) : clearAction}">${window.esc ? window.esc(clearAction) : clearAction}</span>
-                                    <div class="min-w-0 text-left leading-snug [overflow-wrap:anywhere]">
-                                        <span class="font-black text-[9.5px] text-slate-800">${window.esc ? window.esc(log.targetName || '無標題') : log.targetName}</span>
+                                <div class="${dashLogCols} bg-slate-100/90">
+                                    <span class="py-0.5 flex items-center justify-center font-mono text-[9.5px] font-black text-blue-400 leading-none select-none">${branchChar}</span>
+                                    <span class="py-0.5 flex items-center justify-center font-mono text-[8px] font-bold text-slate-600 tracking-tighter">${tPart || ''}</span>
+                                    <div class="py-0.5 px-0.5 flex items-center justify-center min-w-0">
+                                        <span class="font-bold text-[9px] text-center truncate opacity-60" style="color: ${group.color || '#38bdf8'}">${window.esc ? window.esc(group.user || '未知') : group.user}</span>
+                                    </div>
+                                    <div class="py-0.5 px-[2px] flex items-center justify-center min-w-0">
+                                        <span class="w-full font-bold text-[8px] px-[1px] py-[1px] rounded border text-center truncate leading-none ${badgeCls}" title="${window.esc ? window.esc(clearAction) : clearAction}">${window.esc ? window.esc(clearAction) : clearAction}</span>
+                                    </div>
+<div class="py-0.5 px-1.5 min-w-0 flex items-center text-left text-[9px] leading-[1.15]">
+                                        <span class="font-black text-slate-800">${window.esc ? window.esc(log.targetName || '無標題') : log.targetName}</span>
                                         ${log.detail ? `<span class="text-slate-500 font-medium text-[8.5px] ml-1">${window.esc ? window.esc(log.detail) : log.detail}</span>` : ''}
                                     </div>
                                 </div>`;
@@ -15145,12 +15169,16 @@ const detailsHtml = group.items.map((log, idx) => {
 
                             return `
                             <div class="${isExpanded ? 'bg-blue-50/40 border-l-[3px] border-l-blue-500' : 'bg-white'}">
-                                <div onclick="window.toggleDashLogGroup('${window.jsAttr ? window.jsAttr(group.id) : group.id}', event)" class="${dashLogCols} px-1.5 py-1.5 cursor-pointer transition-colors select-none ${isExpanded ? 'bg-blue-100/80 hover:bg-blue-100' : 'hover:bg-slate-50 active:bg-slate-100/70'}">
-                                    <span class="font-mono text-[8.5px] font-bold ${isExpanded ? 'text-blue-700' : 'text-slate-400'} text-center">${datePrefix}</span>
-                                    <span class="font-mono text-[8.5px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-600'} text-center">${timeCellHtml}</span>
-                                    <span class="font-black text-[9.5px] text-center truncate" style="color: ${group.color || '#38bdf8'}" title="${window.esc ? window.esc(group.user || '未知') : group.user}">${window.esc ? window.esc(group.user || '未知') : group.user}</span>
-                                    <span class="text-[8px] font-black px-1 py-0.5 rounded-full border text-center truncate leading-tight ${isExpanded ? 'bg-blue-600 text-white border-blue-600 shadow-2xs' : 'bg-[#e8f2fc] text-[#3b6ea5] border-[#b4d0ee]'}">合併 ${group.items.length} 筆</span>
-                                    <div class="min-w-0 flex items-center justify-between gap-1">
+                                <div onclick="window.toggleDashLogGroup('${window.jsAttr ? window.jsAttr(group.id) : group.id}', event)" class="${dashLogCols} cursor-pointer transition-colors select-none ${isExpanded ? 'bg-blue-100/80 hover:bg-blue-100' : 'hover:bg-slate-50 active:bg-slate-100/70'}">
+                                    <span class="py-1 flex items-center justify-center font-mono text-[8px] font-bold ${isExpanded ? 'text-blue-700' : 'text-slate-400'} tracking-tighter">${datePrefix}</span>
+                                    <span class="py-1 flex flex-col items-center justify-center font-mono text-[8px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-600'} tracking-tighter">${timeCellHtml}</span>
+                                    <div class="py-1 px-0.5 flex items-center justify-center min-w-0">
+                                        <span class="font-black text-[9.5px] text-center truncate" style="color: ${group.color || '#38bdf8'}" title="${window.esc ? window.esc(group.user || '未知') : group.user}">${window.esc ? window.esc(group.user || '未知') : group.user}</span>
+                                    </div>
+                                    <div class="py-1 px-[2px] flex items-center justify-center min-w-0">
+                                        <span class="w-full text-[8px] font-black px-[1px] py-0.5 rounded border text-center truncate leading-tight ${isExpanded ? 'bg-blue-600 text-white border-blue-600 shadow-2xs' : 'bg-[#e8f2fc] text-[#3b6ea5] border-[#b4d0ee]'}">合併${group.items.length}筆</span>
+                                    </div>
+                                    <div class="py-1 px-1.5 min-w-0 flex items-center justify-between gap-1">
                                         <span class="text-[9px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-500'} truncate min-w-0 flex-1">${window.esc ? window.esc(previewActions || '點擊查看明細') : previewActions}</span>
                                         <span class="inline-flex items-center text-[9px] font-black shrink-0 whitespace-nowrap ${isExpanded ? 'bg-blue-600 text-white px-1.5 py-0.5 rounded-md shadow-2xs' : 'text-[#5f598f]'}">
                                             <span>${isExpanded ? '收合' : '展開'}</span>
