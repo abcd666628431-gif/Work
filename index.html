@@ -13931,6 +13931,14 @@ window.toggleSelectGalleryItem = (id, e) => {
             if (!exceptStackId) window._activeFanStackId = null;
         };
 
+window.resetGalleryFanTimer = (stackId) => {
+            if (!stackId || window._activeFanStackId !== stackId) return;
+            if (window._fanCollapseTimer) clearTimeout(window._fanCollapseTimer);
+            window._fanCollapseTimer = setTimeout(() => {
+                window.closeAllGalleryFans();
+            }, 3000);
+        };
+
         window.openGalleryStackFan = (stackId) => {
             if (window.isGallerySelectMode) return;
             window.closeAllGalleryFans(stackId);
@@ -13938,9 +13946,7 @@ window.toggleSelectGalleryItem = (id, e) => {
             if (!card) return;
             card.classList.add('is-fanned');
             window._activeFanStackId = stackId;
-            window._fanCollapseTimer = setTimeout(() => {
-                window.closeAllGalleryFans();
-            }, 3000);
+            window.resetGalleryFanTimer(stackId);
         };
 
         window.onStackPhotoClick = (stackId, itemId, e) => {
@@ -13963,6 +13969,22 @@ window.toggleSelectGalleryItem = (id, e) => {
                     window.closeAllGalleryFans();
                 }
             });
+
+            // 在已展開的圖片上移動滑鼠或滑動手指時，重新計算 3 秒
+            const handleFanPhotoMove = (e) => {
+                if (!window._activeFanStackId) return;
+                const activeCard = document.getElementById(`stack-card-${window._activeFanStackId}`);
+                if (!activeCard) return;
+                const targetEl = e.touches?.[0]
+                    ? document.elementFromPoint(e.touches[0].clientX, e.touches[0].clientY)
+                    : e.target;
+                const fanItem = targetEl?.closest?.('.stack-fan-item');
+                if (fanItem && activeCard.contains(fanItem)) {
+                    window.resetGalleryFanTimer(window._activeFanStackId);
+                }
+            };
+            document.addEventListener('pointermove', handleFanPhotoMove, { passive: true });
+            document.addEventListener('touchmove', handleFanPhotoMove, { passive: true });
         }
 
         window.toggleSelectAllGallery = () => {
