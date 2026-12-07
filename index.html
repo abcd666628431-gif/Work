@@ -165,11 +165,48 @@ tr[class*="pref-row-highlight-"] .sub-line-item[data-name=""] {
         .animate-float-c { animation: room-walk-c 12s linear infinite; will-change: transform; }
         .photo-deck-container { position: relative; height: 170px; width: 100%; display: flex; align-items: center; justify-content: center; margin-bottom: 0.75rem; }
         .deck-card { position: absolute; width: 220px; height: 150px; border-radius: 1rem; border: 3px solid #ffffff; box-shadow: 0 10px 20px -3px rgba(0,0,0,0.25); overflow: hidden; transition: all 0.45s cubic-bezier(0.34, 1.56, 0.64, 1); background: #0f172a; }
-        .deck-card:nth-child(1) { transform: translate3d(0, 0, 0) rotate(0deg); z-index: 10; }
+.deck-card:nth-child(1) { transform: translate3d(0, 0, 0) rotate(0deg); z-index: 10; }
         .deck-card:nth-child(2) { transform: translate3d(6px, -4px, 0) rotate(3.5deg); z-index: 9; opacity: 0.95; }
         .deck-card:nth-child(3) { transform: translate3d(-6px, -8px, 0) rotate(-4deg); z-index: 8; opacity: 0.9; }
 .deck-card:nth-child(4) { transform: translate3d(12px, -12px, 0) rotate(6deg); z-index: 7; opacity: 0.85; }
         .deck-card:nth-child(n+5) { transform: translate3d(-10px, -14px, 0) rotate(-7deg); z-index: 6; opacity: 0.75; }
+
+        /* 圖庫同檔疊加與扇形展開動畫 */
+        .gallery-stack-card { z-index: 1; }
+        .gallery-stack-card.is-fanned { z-index: 60 !important; }
+        .stack-fan-item {
+            position: absolute;
+            inset: 2px;
+            border-radius: 0.5rem;
+            border: 2px solid #ffffff;
+            overflow: hidden;
+            background: #f1f5f9;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
+            transition: transform 0.32s cubic-bezier(0.34, 1.45, 0.64, 1), opacity 0.25s ease, box-shadow 0.25s ease;
+            transform-origin: center bottom;
+            will-change: transform;
+            transform: translate3d(0, 0, 0) scale(0.92);
+            opacity: 0;
+            pointer-events: none;
+        }
+        .dark-mode .stack-fan-item { border-color: #475569; }
+        .stack-fan-item[data-stack-idx="0"] { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 1; pointer-events: auto; }
+        .stack-fan-item[data-stack-idx="1"] { transform: translate3d(5px, -3px, 0) rotate(4.5deg); opacity: 0.92; }
+        .stack-fan-item[data-stack-idx="2"] { transform: translate3d(-5px, -2px, 0) rotate(-4.5deg); opacity: 0.84; }
+        .gallery-stack-card.is-fanned .stack-fan-item {
+            opacity: 1 !important;
+            pointer-events: auto !important;
+            transform: translate3d(var(--fx), var(--fy), 0) rotate(var(--fr)) scale(1.06);
+            box-shadow: 0 12px 24px -4px rgba(15, 23, 42, 0.38);
+        }
+        .gallery-stack-card.is-fanned .stack-fan-item:hover {
+            transform: translate3d(var(--fx), calc(var(--fy) - 6px), 0) rotate(var(--fr)) scale(1.12);
+            z-index: 95 !important;
+        }
+        .gallery-stack-card.is-fanned .stack-count-badge {
+            opacity: 0;
+            pointer-events: none;
+        }
 
         /* ====== 柔色線條插畫卡片風（加入圖案背景與調換配色） ====== */
         .soft-card {
@@ -13853,7 +13890,7 @@ $('galleryItemEditModal')?.remove();
       window.renderGallery();
   };
 
-        window.toggleSelectGalleryItem = (id, e) => {
+window.toggleSelectGalleryItem = (id, e) => {
             if (e) e.stopPropagation();
             if (window.selectedGalleryIds.has(id)) {
                 window.selectedGalleryIds.delete(id);
@@ -13862,6 +13899,71 @@ $('galleryItemEditModal')?.remove();
             }
             window.updateGallerySelectionUI();
         };
+
+        // 整疊一次全選／取消勾選
+        window.toggleSelectGalleryGroup = (idsStr, e) => {
+            if (e) e.stopPropagation();
+            const ids = String(idsStr || '').split(',').filter(Boolean);
+            if (!ids.length) return;
+            const allSelected = ids.every(id => window.selectedGalleryIds.has(id));
+            if (allSelected) {
+                ids.forEach(id => window.selectedGalleryIds.delete(id));
+            } else {
+                ids.forEach(id => window.selectedGalleryIds.add(id));
+            }
+            window.updateGallerySelectionUI();
+        };
+
+        // ====== 圖庫扇形展開與 3 秒自動收起控制 ======
+        window._activeFanStackId = null;
+        window._fanCollapseTimer = null;
+
+        window.closeAllGalleryFans = (exceptStackId = null) => {
+            if (window._fanCollapseTimer) {
+                clearTimeout(window._fanCollapseTimer);
+                window._fanCollapseTimer = null;
+            }
+            document.querySelectorAll('.gallery-stack-card.is-fanned').forEach(el => {
+                if (!exceptStackId || el.id !== `stack-card-${exceptStackId}`) {
+                    el.classList.remove('is-fanned');
+                }
+            });
+            if (!exceptStackId) window._activeFanStackId = null;
+        };
+
+        window.openGalleryStackFan = (stackId) => {
+            if (window.isGallerySelectMode) return;
+            window.closeAllGalleryFans(stackId);
+            const card = document.getElementById(`stack-card-${stackId}`);
+            if (!card) return;
+            card.classList.add('is-fanned');
+            window._activeFanStackId = stackId;
+            window._fanCollapseTimer = setTimeout(() => {
+                window.closeAllGalleryFans();
+            }, 3000);
+        };
+
+        window.onStackPhotoClick = (stackId, itemId, e) => {
+            if (window.isGallerySelectMode) return;
+            if (e) e.stopPropagation();
+            const card = document.getElementById(`stack-card-${stackId}`);
+            if (!card) return;
+            if (!card.classList.contains('is-fanned')) {
+                window.openGalleryStackFan(stackId);
+            } else {
+                window.closeAllGalleryFans();
+                window.viewHdImage(itemId, e);
+            }
+        };
+
+        if (!window._galleryFanOutsideClickBound) {
+            window._galleryFanOutsideClickBound = true;
+            document.addEventListener('click', (e) => {
+                if (window._activeFanStackId && !e.target.closest('.gallery-stack-card')) {
+                    window.closeAllGalleryFans();
+                }
+            });
+        }
 
         window.toggleSelectAllGallery = () => {
             const query = ($('gallerySearchInput')?.value || '').trim().toLowerCase();
@@ -13891,8 +13993,8 @@ $('galleryItemEditModal')?.remove();
             const countEl = $('selectedCountText');
             if (countEl) countEl.textContent = window.selectedGalleryIds.size;
             document.querySelectorAll('.gallery-item-card').forEach(card => {
-                const id = card.dataset.id;
-                const isChecked = window.selectedGalleryIds.has(id);
+                const ids = (card.dataset.ids || card.dataset.id || '').split(',').filter(Boolean);
+                const isChecked = ids.length > 0 && ids.every(id => window.selectedGalleryIds.has(id));
                 const chkBox = card.querySelector('.gallery-chk-box');
                 if (chkBox) chkBox.checked = isChecked;
                 card.classList.toggle('ring-2', isChecked);
@@ -15639,48 +15741,154 @@ if (window._lastRenderFingerprint === currentFingerprint && grid.children.length
                     <span class="text-[14px] font-black text-slate-800 tracking-wide">拍照記錄</span>
                 </label>`;
 
-const renderedCards = filtered.map((i) => {
-                const thumbSrc = thumbImageCache.get(`thumb_${i.id}_v_${window.getGalleryImgVer(i)}`) || '';
-                const safeTitleEscaped = window.jsAttr(i.title || '圖片');
-                const isSelected = window.selectedGalleryIds.has(i.id);
-                
-                // 判定是否為雞檔上午開工相：若符合，卡片標籤顯示為「開工-雞相」
-                const isMorningChicken = /^J-?/i.test((i.title || '').trim()) && ((i.time || '12:00') < '12:00') && (i.category === '營業相' || i.category === '開工-雞相');
-                let displayCat = isMorningChicken ? '開工-雞相' : ((i.category === '收工' ? '提早收工' : (i.category === '未分類' || !i.category ? '全部' : i.category)));
-                // 若屬於測溫相，依時間 12:00 前後區分為「上午測溫」或「下午測溫」
-                if (i.category === '測溫相' || (i.title && i.title.includes('測溫'))) {
-                    const h = parseInt((i.time || '12:00').split(':')[0], 10);
-                    displayCat = h < 12 ? '上午測溫' : '下午測溫';
+const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100' fill='%23e2e8f0'><rect width='100' height='100'/></svg>";
+            const getItemDisplayCat = (item) => {
+                const isMorningChicken = /^J-?/i.test((item.title || '').trim()) && ((item.time || '12:00') < '12:00') && (item.category === '營業相' || item.category === '開工-雞相');
+                let cat = isMorningChicken ? '開工-雞相' : ((item.category === '收工' ? '提早收工' : (item.category === '未分類' || !item.category ? '全部' : item.category)));
+                if (item.category === '測溫相' || (item.title && item.title.includes('測溫'))) {
+                    const h = parseInt((item.time || '12:00').split(':')[0], 10);
+                    cat = h < 12 ? '上午測溫' : '下午測溫';
                 }
+                return cat;
+            };
+
+            // 依「同檔號 ＋ 同分類」分組疊加（無標題者不強制合併）
+            const groupMap = new Map();
+            filtered.forEach(item => {
+                const normCat = getItemDisplayCat(item);
+                const cleanTitle = (item.title || '').trim();
+                const gKey = cleanTitle ? `${normCat}__${cleanTitle.toUpperCase()}` : `single__${item.id}`;
+                if (!groupMap.has(gKey)) groupMap.set(gKey, []);
+                groupMap.get(gKey).push(item);
+            });
+            const groupedList = Array.from(groupMap.values());
+
+            const renderedCards = groupedList.map((groupItems, groupIdx) => {
+                const topItem = groupItems[0];
+                const displayCat = getItemDisplayCat(topItem);
                 const catColorClass = window.getGalleryCategoryBadgeClass(displayCat);
 
-                // 🌟 判斷：當分類為提早收工/清潔，且已經導出過，顯示綠色剔號
-                // 🌟 判斷：當分類包含收工/清潔，且已經導出過，顯示醒目的綠色剔號
-// 🌟 判斷：只要該張圖片已導出過，所有分類一律顯示綠色剔號
-                const exportedCheck = i.isExported 
-                    ? `<span class="ml-1 inline-flex items-center text-emerald-600 font-black text-xs shrink-0 select-none" title="已成功導出">✔</span>` 
+                // --- 情況 A：單張卡片（維持原樣） ---
+                if (groupItems.length === 1) {
+                    const i = topItem;
+                    const thumbSrc = thumbImageCache.get(`thumb_${i.id}_v_${window.getGalleryImgVer(i)}`) || '';
+                    const safeTitleEscaped = window.jsAttr(i.title || '圖片');
+                    const isSelected = window.selectedGalleryIds.has(i.id);
+                    const exportedCheck = i.isExported 
+                        ? `<span class="ml-1 inline-flex items-center text-emerald-600 font-black text-xs shrink-0 select-none" title="已成功導出">✔</span>` 
+                        : '';
+                    const auditWarn = window._stallAuditWarnings?.[i.id];
+                    const cardBorderCls = auditWarn
+                        ? 'border-2 border-rose-500 ring-2 ring-rose-300/80 shadow-md'
+                        : `border border-slate-200 ${isSelected ? 'ring-2 ring-blue-500' : ''}`;
+                    const warnBadgeHtml = auditWarn
+                        ? `<div onclick="event.stopPropagation(); window.openStallAuditResultModal()" class="absolute top-1 left-1 right-1 z-20 bg-rose-600/95 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-md truncate text-center cursor-pointer animate-pulse" title="點擊查看異常詳情">⚠️ 疑誤: ${window.esc(auditWarn.suggested || '未辨識')}</div>`
+                        : '';
+
+                    return `
+                        <div data-id="${i.id}" data-ids="${i.id}"
+                             onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryItem('${i.id}', event)` : ''}"
+                             class="gallery-item-card relative group bg-white ${cardBorderCls} rounded-xl overflow-hidden shadow-xs flex flex-col transition-all cursor-pointer">
+                            ${warnBadgeHtml}
+                            <div class="px-1 py-0.5 bg-slate-50 border-b border-slate-100 flex justify-between items-center select-none"
+                                 onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryItem('${i.id}', event)` : ''}">
+                                ${window.isGallerySelectMode ? `
+                                    <input type="checkbox" class="gallery-chk-box w-4 h-4 rounded text-blue-600 cursor-pointer pointer-events-none" ${isSelected ? 'checked' : ''}>
+                                    <span class="inline-flex items-center justify-center text-[12px] font-black max-w-[95px] ml-auto px-1.5 py-0.5 rounded-md border leading-none ${catColorClass}">
+                                        <span class="truncate">${displayCat}</span>${exportedCheck}
+                                    </span>
+                                ` : `
+                                    <span class="inline-flex items-center justify-center text-[12px] font-black px-1.5 py-0.5 rounded-md border w-full text-center leading-none ${catColorClass}">
+                                        <span class="truncate">${displayCat}</span>${exportedCheck}
+                                    </span>
+                                `}
+                            </div>
+                            <div class="w-full h-20 sm:h-24 bg-slate-100 overflow-hidden relative cursor-pointer" 
+                                 onclick="${!window.isGallerySelectMode ? `window.viewHdImage('${i.id}', event)` : ''}">
+                                <img id="gallery-img-${i.id}"
+                                     data-item-id="${i.id}"
+                                     data-thumb-loaded="${thumbSrc ? '1' : '0'}"
+                                     src="${thumbSrc || fallbackSvg}"
+                                     loading="lazy" 
+                                     decoding="async" 
+                                     draggable="${!window.isGallerySelectMode}" 
+                                     ondragstart="window.handleImageDragStart(event, '${safeTitleEscaped}')"
+                                     onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${i.id}', createdAt: ${i.createdAt || 0}, updatedAt: ${i.updatedAt || 0}, imgVersion: ${i.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
+                                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                     alt="${window.esc(i.title || '圖片')}">
+                                ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(i.id)}
+                                <span class="absolute bottom-1 left-1 z-10 text-[11px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.5 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${i.time || '12:00'}</span>
+                            </div>
+                            <div class="px-1.5 py-1 flex items-center justify-center bg-white border-t border-slate-100 hover:bg-slate-50 transition-colors cursor-pointer" onclick="${!window.isGallerySelectMode ? `window.openEditGalleryModal('${i.id}', event)` : ''}" title="點擊修改內容">
+                                <span class="${((i.title && i.title.includes('測溫')) || i.category === '測溫相') ? 'text-[10px]' : 'text-[12px]'} font-black text-slate-900 truncate w-full text-center hover:text-blue-600 leading-tight pointer-events-none">${window.esc(i.title || '無標題')}</span>
+                            </div>
+                        </div>`;
+                }
+
+                // --- 情況 B：同檔號＋同分類 2 張以上（疊加卡片＋扇形展開） ---
+                const groupIdsStr = groupItems.map(it => it.id).join(',');
+                const isAllSelected = groupItems.every(it => window.selectedGalleryIds.has(it.id));
+                const exportedCount = groupItems.filter(it => it.isExported).length;
+                const exportedCheck = exportedCount === groupItems.length
+                    ? `<span class="ml-1 inline-flex items-center text-emerald-600 font-black text-xs shrink-0 select-none" title="整疊皆已導出">✔</span>`
+                    : (exportedCount > 0 ? `<span class="ml-1 inline-flex items-center text-emerald-600 font-black text-[10px] shrink-0 select-none" title="部分已導出">${exportedCount}/${groupItems.length}✔</span>` : '');
+
+                const groupAuditWarn = groupItems.map(it => window._stallAuditWarnings?.[it.id]).find(Boolean);
+                const cardBorderCls = groupAuditWarn
+                    ? 'border-2 border-rose-500 ring-2 ring-rose-300/80 shadow-md'
+                    : `border border-slate-200 ${isAllSelected ? 'ring-2 ring-blue-500' : ''}`;
+                const warnBadgeHtml = groupAuditWarn
+                    ? `<div onclick="event.stopPropagation(); window.openStallAuditResultModal()" class="stack-count-badge absolute top-1 left-1 right-1 z-50 bg-rose-600/95 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-md truncate text-center cursor-pointer animate-pulse transition-opacity duration-200" title="點擊查看異常詳情">⚠️ 疑誤: ${window.esc(groupAuditWarn.suggested || '未辨識')}</div>`
                     : '';
 
-                // 🌟 檢查是否有 AI 標記的檔號異常
-                const auditWarn = window._stallAuditWarnings?.[i.id];
-                const cardBorderCls = auditWarn
-                    ? 'border-2 border-rose-500 ring-2 ring-rose-300/80 shadow-md'
-                    : `border border-slate-200 ${isSelected ? 'ring-2 ring-blue-500' : ''}`;
-                const warnBadgeHtml = auditWarn
-                    ? `<div onclick="event.stopPropagation(); window.openStallAuditResultModal()" class="absolute top-1 left-1 right-1 z-20 bg-rose-600/95 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-md truncate text-center cursor-pointer animate-pulse" title="點擊查看異常詳情">⚠️ 疑誤: ${window.esc(auditWarn.suggested || '未辨識')}</div>`
-                    : '';
+                const stackId = `stack_${groupIdx}`;
+                const colPos = ((window.isGallerySelectMode ? 0 : 1) + groupIdx) % 3;
+                const n = groupItems.length;
+                const totalSpan = Math.min((n - 1) * 46, 190);
+                const stepX = n > 1 ? totalSpan / (n - 1) : 0;
+                const startX = colPos === 0 ? 10 : (colPos === 2 ? -totalSpan - 10 : -totalSpan / 2);
+
+                const fanItemsHtml = groupItems.map((item, idx) => {
+                    const thumbSrc = thumbImageCache.get(`thumb_${item.id}_v_${window.getGalleryImgVer(item)}`) || '';
+                    const safeTitleEscaped = window.jsAttr(item.title || '圖片');
+                    const fx = Math.round(startX + idx * stepX);
+                    const normPos = n > 1 ? ((idx / (n - 1)) * 2 - 1) : 0;
+                    const fr = (normPos * Math.min(18, n * 4.5)).toFixed(1);
+                    const fy = Math.round((normPos * normPos) * 10 - 6);
+                    const zIdx = Math.max(5, 40 - idx);
+
+                    return `
+                        <div class="stack-fan-item cursor-pointer"
+                             data-stack-idx="${idx}"
+                             style="--fx:${fx}px; --fy:${fy}px; --fr:${fr}deg; z-index:${zIdx};"
+                             onclick="window.onStackPhotoClick('${stackId}', '${item.id}', event)">
+                            <img id="gallery-img-${item.id}"
+                                 data-item-id="${item.id}"
+                                 data-thumb-loaded="${thumbSrc ? '1' : '0'}"
+                                 src="${thumbSrc || fallbackSvg}"
+                                 loading="lazy"
+                                 decoding="async"
+                                 draggable="${!window.isGallerySelectMode}"
+                                 ondragstart="window.handleImageDragStart(event, '${safeTitleEscaped}')"
+                                 onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${item.id}', createdAt: ${item.createdAt || 0}, updatedAt: ${item.updatedAt || 0}, imgVersion: ${item.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
+                                 class="w-full h-full object-cover pointer-events-none"
+                                 alt="${window.esc(item.title || '圖片')}">
+                            ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(item.id)}
+                            <span class="absolute bottom-0.5 left-0.5 z-10 text-[10px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.2 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${item.time || '12:00'}</span>
+                        </div>`;
+                }).join('');
 
                 return `
-                    <div data-id="${i.id}" 
-                         onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryItem('${i.id}', event)` : ''}"
-                         class="gallery-item-card relative group bg-white ${cardBorderCls} rounded-xl overflow-hidden shadow-xs flex flex-col transition-all cursor-pointer">
+                    <div id="stack-card-${stackId}"
+                         data-id="${topItem.id}"
+                         data-ids="${groupIdsStr}"
+                         onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryGroup('${groupIdsStr}', event)` : ''}"
+                         class="gallery-item-card gallery-stack-card relative group bg-white ${cardBorderCls} rounded-xl overflow-visible shadow-xs flex flex-col transition-all cursor-pointer">
                         ${warnBadgeHtml}
-                        
-                        <!-- 頂部整行：分類標籤（文字與剔號獨立，剔號絕不被截斷） -->
-                        <div class="px-1 py-0.5 bg-slate-50 border-b border-slate-100 flex justify-between items-center select-none"
-                             onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryItem('${i.id}', event)` : ''}">
+                        <div class="px-1 py-0.5 bg-slate-50 border-b border-slate-100 rounded-t-xl flex justify-between items-center select-none"
+                             onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryGroup('${groupIdsStr}', event)` : ''}">
                             ${window.isGallerySelectMode ? `
-                                <input type="checkbox" class="gallery-chk-box w-4 h-4 rounded text-blue-600 cursor-pointer pointer-events-none" ${isSelected ? 'checked' : ''}>
+                                <input type="checkbox" class="gallery-chk-box w-4 h-4 rounded text-blue-600 cursor-pointer pointer-events-none" ${isAllSelected ? 'checked' : ''}>
                                 <span class="inline-flex items-center justify-center text-[12px] font-black max-w-[95px] ml-auto px-1.5 py-0.5 rounded-md border leading-none ${catColorClass}">
                                     <span class="truncate">${displayCat}</span>${exportedCheck}
                                 </span>
@@ -15690,28 +15898,16 @@ const renderedCards = filtered.map((i) => {
                                 </span>
                             `}
                         </div>
-
-<!-- 圖片本體（左下角白底時間＋未載入時顯示圓形進度環） -->
-                        <div class="w-full h-20 sm:h-24 bg-slate-100 overflow-hidden relative cursor-pointer" 
-                             onclick="${!window.isGallerySelectMode ? `window.viewHdImage('${i.id}', event)` : ''}">
-<img id="gallery-img-${i.id}"
-                                 data-item-id="${i.id}"
-                                 data-thumb-loaded="${thumbSrc ? '1' : '0'}"
-                                 src="${thumbSrc || 'data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'100\' height=\'100\' fill=\'%23e2e8f0\'><rect width=\'100\' height=\'100\'/></svg>'}"
-                                 loading="lazy" 
-                                 decoding="async" 
-                                 draggable="${!window.isGallerySelectMode}" 
-ondragstart="window.handleImageDragStart(event, '${safeTitleEscaped}')"
-onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${i.id}', createdAt: ${i.createdAt || 0}, updatedAt: ${i.updatedAt || 0}, imgVersion: ${i.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
-                                 class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                 alt="${window.esc(i.title || '圖片')}">
-                            ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(i.id)}
-                            <span class="absolute bottom-1 left-1 z-10 text-[11px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.5 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${i.time || '12:00'}</span>
+                        <div class="w-full h-20 sm:h-24 bg-slate-100/80 overflow-visible relative cursor-pointer"
+                             onpointerenter="if(event.pointerType==='mouse') window.openGalleryStackFan('${stackId}')"
+                             onclick="${window.isGallerySelectMode ? '' : `window.onStackPhotoClick('${stackId}', '${topItem.id}', event)`}">
+                            ${fanItemsHtml}
+                            <span class="stack-count-badge absolute top-1 right-1 z-40 bg-slate-900/85 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full border border-white/60 shadow-sm leading-none transition-opacity duration-200 pointer-events-none">
+                                ${n}張
+                            </span>
                         </div>
-
-                        <!-- 底部文字欄：名稱獨佔整行顯示 -->
-                        <div class="px-1.5 py-1 flex items-center justify-center bg-white border-t border-slate-100 hover:bg-slate-50 transition-colors cursor-pointer" onclick="${!window.isGallerySelectMode ? `window.openEditGalleryModal('${i.id}', event)` : ''}" title="點擊修改內容">
-                            <span class="${((i.title && i.title.includes('測溫')) || i.category === '測溫相') ? 'text-[10px]' : 'text-[12px]'} font-black text-slate-900 truncate w-full text-center hover:text-blue-600 leading-tight pointer-events-none">${window.esc(i.title || '無標題')}</span>
+                        <div class="px-1.5 py-1 flex items-center justify-center bg-white border-t border-slate-100 rounded-b-xl hover:bg-slate-50 transition-colors cursor-pointer" onclick="${!window.isGallerySelectMode ? `window.openEditGalleryModal('${topItem.id}', event)` : ''}" title="點擊修改內容">
+                            <span class="${((topItem.title && topItem.title.includes('測溫')) || topItem.category === '測溫相') ? 'text-[10px]' : 'text-[12px]'} font-black text-slate-900 truncate w-full text-center hover:text-blue-600 leading-tight pointer-events-none">${window.esc(topItem.title || '無標題')}</span>
                         </div>
                     </div>`;
             });
@@ -15725,7 +15921,7 @@ onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(as
                     <span class="text-xs font-black text-blue-700 tracking-wide">放開即可上傳圖片</span>
                 </div>`;
 
-grid.innerHTML = `${overlayHtml}<div class="grid grid-cols-3 gap-1.5">${cameraSlotHtml}${renderedCards.join('')}</div>`;
+            grid.innerHTML = `${overlayHtml}<div class="grid grid-cols-3 gap-1.5 pb-8">${cameraSlotHtml}${renderedCards.join('')}</div>`;
             // 只針對尚未進記憶體快取的縮圖，最多 4 張並發載入，不卡主執行緒
             const needThumbs = filtered.filter(i => !thumbImageCache.has(`thumb_${i.id}_v_${window.getGalleryImgVer(i)}`));
             if (needThumbs.length > 0) {
