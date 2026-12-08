@@ -28749,11 +28749,11 @@ const wds = (task.weekdays || []).map(w => wdMap[w]).filter(Boolean);
             window.renderCleanerFlowModal();
         };
 
-        window.openCleanerFlowModal = () => {
+window.openCleanerFlowModal = () => {
             document.getElementById('cleanerFlowModal')?.remove();
             const todayStr = getTodayDateStr();
             const [y, m] = todayStr.split('-').map(Number);
-            window._cfState.selectedDate = todayStr;
+            window._cfState.selectedDate = '';
             window._cfState.monthYear = y;
             window._cfState.monthIdx = (m || 1) - 1;
 
@@ -28980,19 +28980,65 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
                             <span class="text-[11px] font-mono font-black ${isToday ? 'text-blue-600' : 'text-slate-700'}">${d}</span>
                             ${badgeHtml}
                         </div>
-                        <div class="w-full space-y-0.5 flex-1 overflow-hidden">
+<div class="w-full space-y-0.5 flex-1 overflow-hidden">
                             ${taskLinesHtml}
                             ${moreHtml}
                         </div>
                     </div>`;
                 }
 
-const selTasks = st.selectedDate ? tasks.filter(t => window.isCleanerTaskOnDate(t, st.selectedDate)) : [];
+                // 未選取日期時：渲染「所有任務清單」單筆項目
+                const renderAllTaskRow = (task) => {
+                    const info = window.getCleanerTaskStatus(task, todayStr);
+                    const ruleTag = window.getCleanerRuleLabel(task);
+                    const tCol = window.getCleanerTaskColor(task);
+                    const isOnToday = window.isCleanerTaskOnDate(task, todayStr);
+
+                    let statusBadge = '';
+                    if (info.overdueDays > 0) {
+                        statusBadge = `<span class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9.5px] font-black">過期 ${info.overdueDays} 日</span>`;
+                    } else if (task.type === 'interval' && info.remainDays > 0) {
+                        statusBadge = `<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 text-[9.5px] font-black">剩 ${info.remainDays} 日</span>`;
+                    } else if (isOnToday) {
+                        statusBadge = info.doneToday
+                            ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[9.5px] font-black">今日已完成</span>`
+                            : `<span class="px-1.5 py-0.5 rounded bg-teal-100 text-teal-700 text-[9.5px] font-black">今日排程</span>`;
+                    }
+
+                    return `
+                    <div style="${tCol.cardStyle}" class="p-2 rounded-xl border border-l-4 flex items-center justify-between gap-2 transition-all">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center flex-wrap gap-1">
+                                <span class="text-xs font-black text-slate-800">${window.esc(task.title)}</span>
+                                <span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[9.5px] font-bold">${window.esc(ruleTag)}</span>
+                                ${statusBadge}
+                            </div>
+                            ${task.note ? `<div class="text-[10.5px] text-slate-500 mt-0.5">${window.esc(task.note)}</div>` : ''}
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                            <button type="button" onclick="window.openCleanerTaskEditor('${window.jsAttr(task.id)}')" class="p-1.5 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50" title="編輯">
+                                <i data-lucide="edit-3" class="w-3.5 h-3.5"></i>
+                            </button>
+                            <button type="button" onclick="window.deleteCleanerTask('${window.jsAttr(task.id)}')" class="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50" title="刪除">
+                                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                            </button>
+                        </div>
+                    </div>`;
+                };
+
+                const selTasks = st.selectedDate ? tasks.filter(t => window.isCleanerTaskOnDate(t, st.selectedDate)) : [];
                 const selDetailHtml = st.selectedDate ? `
                     <div class="border-t border-slate-200 pt-2.5 space-y-1.5">
-                        <div class="text-xs font-black text-slate-800">📅 ${st.selectedDate} 清潔項目（${selTasks.length} 項）</div>
+                        <div class="flex items-center justify-between">
+                            <div class="text-xs font-black text-slate-800">📅 ${st.selectedDate} 清潔項目（${selTasks.length} 項）</div>
+                            <button type="button" onclick="window._cfState.selectedDate=''; window.renderCleanerFlowModal();" class="text-[11px] font-bold text-teal-700 hover:underline">顯示所有任務</button>
+                        </div>
                         ${selTasks.length ? selTasks.map(t => renderTaskRow(t, st.selectedDate)).join('') : '<div class="text-center py-4 text-xs font-bold text-slate-400">此日沒有安排清潔流程</div>'}
-                    </div>` : '';
+                    </div>` : `
+                    <div class="border-t border-slate-200 pt-2.5 space-y-1.5">
+                        <div class="text-xs font-black text-slate-800">📋 所有任務清單（共 ${tasks.length} 項）</div>
+                        ${tasks.length ? tasks.map(t => renderAllTaskRow(t)).join('') : '<div class="text-center py-4 text-xs font-bold text-slate-400">尚未建立任何清潔流程任務</div>'}
+                    </div>`;
                 mainBodyHtml = `
                     <div class="flex items-center justify-between bg-slate-100 rounded-xl p-1.5 mb-2 shrink-0">
                         <button type="button" onclick="window._cfState.monthIdx--; if(window._cfState.monthIdx<0){window._cfState.monthIdx=11;window._cfState.monthYear--;} window.renderCleanerFlowModal();" class="px-2.5 py-1 bg-white rounded-lg text-xs font-black text-slate-700 shadow-2xs">◀ 上月</button>
@@ -29000,17 +29046,19 @@ const selTasks = st.selectedDate ? tasks.filter(t => window.isCleanerTaskOnDate(
                         <button type="button" onclick="window._cfState.monthIdx++; if(window._cfState.monthIdx>11){window._cfState.monthIdx=0;window._cfState.monthYear++;} window.renderCleanerFlowModal();" class="px-2.5 py-1 bg-white rounded-lg text-xs font-black text-slate-700 shadow-2xs">下月 ▶</button>
                     </div>
                     <div class="overflow-x-auto pb-1 mb-3">
-                        <div class="min-w-[680px]">
+                        <div class="min-w-[520px]">
                             <div class="grid grid-cols-7 gap-1 text-center text-[10px] font-black text-slate-500 mb-1">
                                 <span class="text-rose-500">日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span class="text-blue-500">六</span>
                             </div>
-                            <div class="grid grid-cols-7 gap-1">${cellsHtml}</div>
+<div class="grid grid-cols-7 gap-1">${cellsHtml}</div>
                         </div>
                     </div>
                     ${selDetailHtml}`;
             }
 
-const widthCls = (st.viewMode === 'week' || st.viewMode === 'month') ? 'max-w-[96vw] xl:max-w-[1180px]' : 'max-w-[680px]';
+            const widthCls = st.viewMode === 'week'
+                ? 'max-w-[96vw] xl:max-w-[1180px]'
+                : (st.viewMode === 'month' ? 'max-w-[95vw] sm:max-w-[820px]' : 'max-w-[680px]');
             let card = modal.querySelector('#cfModalCard');
 
             // 只有第一次打開時建立外框，之後切換或點擊都不重建外框、不重播動畫
