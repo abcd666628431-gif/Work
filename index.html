@@ -28259,16 +28259,26 @@ window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], lo
         if (!window.cleanerFlowData || !Array.isArray(window.cleanerFlowData.tasks)) {
             window.cleanerFlowData = { tasks: [], logs: {}, moves: {} };
         }
-        if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'object') {
+if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'object') {
             window.cleanerFlowData.moves = {};
         }
-window._cfState = {
+        window._cfState = {
             viewMode: 'day', // 'day' | 'week' | 'month'
             dayOffset: 0,
             weekOffset: 0,
             monthYear: new Date().getFullYear(),
             monthIdx: new Date().getMonth(),
-            selectedDate: getTodayDateStr()
+            selectedDate: getTodayDateStr(),
+            searchQuery: ''
+        };
+
+        window.setCleanerFlowSearch = (val) => {
+            window._cfState.searchQuery = String(val || '');
+            const inp = document.getElementById('cfSearchInput');
+            if (inp && inp.value !== window._cfState.searchQuery) inp.value = window._cfState.searchQuery;
+            const clr = document.getElementById('cfSearchClearBtn');
+            if (clr) clr.classList.toggle('hidden', !window._cfState.searchQuery.trim());
+            window.renderCleanerFlowModal();
         };
 
         window.saveCleanerFlowData = () => {
@@ -28754,6 +28764,7 @@ window.openCleanerFlowModal = () => {
             const todayStr = getTodayDateStr();
             const [y, m] = todayStr.split('-').map(Number);
             window._cfState.selectedDate = '';
+            window._cfState.searchQuery = '';
             window._cfState.monthYear = y;
             window._cfState.monthIdx = (m || 1) - 1;
 
@@ -28765,13 +28776,67 @@ window.openCleanerFlowModal = () => {
             window.renderCleanerFlowModal();
         };
 
-        window.renderCleanerFlowModal = () => {
+window.renderCleanerFlowModal = () => {
             const modal = document.getElementById('cleanerFlowModal');
             if (!modal) return;
             const st = window._cfState;
             const todayStr = getTodayDateStr();
-            const tasks = window.cleanerFlowData.tasks || [];
+            const allTasks = window.cleanerFlowData.tasks || [];
+            const q = String(st.searchQuery || '').trim().toLowerCase();
+            const tasks = q
+                ? allTasks.filter(t => {
+                    const title = String(t.title || '').toLowerCase();
+                    const note = String(t.note || '').toLowerCase();
+                    const rule = String(window.getCleanerRuleLabel(t) || '').toLowerCase();
+                    return title.includes(q) || note.includes(q) || rule.includes(q);
+                })
+                : allTasks;
             const logs = window.cleanerFlowData.logs || {};
+
+            // 搜尋結果面板（有輸入關鍵字時立即顯示在最上方）
+            const searchResultHtml = q ? `
+                <div class="bg-white border-2 border-teal-400 rounded-xl p-2.5 space-y-1.5 shrink-0 shadow-xs">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-black text-teal-800">🔍 搜尋「${window.esc(st.searchQuery.trim())}」結果（共 ${tasks.length} 項）</span>
+                        <button type="button" onclick="window.setCleanerFlowSearch('')" class="text-[11px] font-bold text-teal-700 hover:underline shrink-0">清除搜尋</button>
+                    </div>
+                    ${tasks.length ? `
+                    <div class="space-y-1.5 max-h-56 overflow-y-auto">
+                        ${tasks.map(t => {
+                            const info = window.getCleanerTaskStatus(t, todayStr);
+                            const ruleTag = window.getCleanerRuleLabel(t);
+                            const tCol = window.getCleanerTaskColor(t);
+                            const isOnToday = window.isCleanerTaskOnDate(t, todayStr);
+                            let badge = '';
+                            if (info.overdueDays > 0) badge = `<span class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9.5px] font-black">過期 ${info.overdueDays} 日</span>`;
+                            else if (t.type === 'interval' && info.remainDays > 0) badge = `<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 text-[9.5px] font-black">剩 ${info.remainDays} 日</span>`;
+                            else if (isOnToday) badge = info.doneToday
+                                ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[9.5px] font-black">今日已完成</span>`
+                                : `<span class="px-1.5 py-0.5 rounded bg-teal-100 text-teal-700 text-[9.5px] font-black">今日排程</span>`;
+                            const fixDate = info.overdueDays > 0 ? (t.type === 'interval' ? todayStr : (info.overdueDate || todayStr)) : todayStr;
+                            const quickDoneBtn = (info.overdueDays > 0 || isOnToday)
+                                ? `<button type="button" onclick="window.toggleCleanerTaskDone('${window.jsAttr(t.id)}', '${fixDate}')" class="px-2 py-1 rounded-lg text-[10.5px] font-black border active:scale-95 transition-all ${info.doneToday && !info.overdueDays ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white hover:bg-emerald-50 text-emerald-700 border-emerald-300'}">${info.doneToday && !info.overdueDays ? '✔ 已完成' : '✔ 完成'}</button>`
+                                : '';
+                            return `
+                            <div style="${tCol.cardStyle}" class="p-2 rounded-xl border border-l-4 flex items-center justify-between gap-2">
+                                <div class="min-w-0 flex-1">
+                                    <div class="flex items-center flex-wrap gap-1">
+                                        <span class="text-xs font-black text-slate-800">${window.esc(t.title)}</span>
+                                        <span class="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[9.5px] font-bold">${window.esc(ruleTag)}</span>
+                                        ${badge}
+                                    </div>
+                                    ${t.note ? `<div class="text-[10.5px] text-slate-500 mt-0.5">${window.esc(t.note)}</div>` : ''}
+                                </div>
+                                <div class="flex items-center gap-1 shrink-0">
+                                    ${quickDoneBtn}
+                                    <button type="button" onclick="window.openCleanerTaskEditor('${window.jsAttr(t.id)}')" class="p-1.5 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50" title="編輯">
+                                        <i data-lucide="edit-3" class="w-3.5 h-3.5"></i>
+                                    </button>
+                                </div>
+                            </div>`;
+                        }).join('')}
+                    </div>` : '<div class="text-center py-3 text-xs font-bold text-slate-400 bg-slate-50 rounded-lg border border-slate-200">找不到符合的清潔流程項目</div>'}
+                </div>` : '';
 
             // 1. 計算所有已過期項目
             const overdueList = tasks
@@ -29076,16 +29141,29 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
                                 <button type="button" data-cf-mode="month" onclick="window._cfState.viewMode='month'; window.renderCleanerFlowModal();" class="px-2.5 py-0.5 rounded-md text-[11px] font-black">每月</button>
                             </div>
                             <div class="flex items-center justify-end gap-1.5 shrink-0">
-                                <button type="button" onclick="window.openCleanerTaskEditor()" class="px-2.5 sm:px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-black flex items-center gap-1 active:scale-95 shadow-2xs">
+<button type="button" onclick="window.openCleanerTaskEditor()" class="px-2.5 sm:px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-black flex items-center gap-1 active:scale-95 shadow-2xs">
                                     <i data-lucide="plus" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">新增排程</span><span class="sm:hidden">新增</span>
                                 </button>
                                 <button type="button" onclick="document.getElementById('cleanerFlowModal')?.remove()" class="p-1 text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
                             </div>
                         </header>
+                        <div id="cfSearchBar" class="px-3.5 py-2 bg-slate-50/90 border-b border-slate-200 shrink-0">
+                            <div class="relative flex items-center">
+                                <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"></i>
+                                <input id="cfSearchInput" type="text" value="${window.escAttr(st.searchQuery || '')}"
+                                    oninput="window.setCleanerFlowSearch(this.value)"
+                                    placeholder="搜尋清潔項目名稱、備註或排程規則（例：洗地、隔塵網、每月）..."
+                                    class="w-full bg-white border border-slate-300 rounded-xl pl-8 pr-8 py-1.5 text-xs font-bold text-slate-800 placeholder-slate-400 focus:border-teal-500 focus:outline-none">
+                                <button id="cfSearchClearBtn" type="button" onclick="window.setCleanerFlowSearch('')"
+                                    class="${st.searchQuery ? '' : 'hidden'} absolute right-2 text-slate-400 hover:text-slate-600 p-0.5 rounded">
+                                    <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                                </button>
+                            </div>
+                        </div>
                         <div id="cfModalBody" class="flex-1 overflow-y-auto p-3 space-y-2.5"></div>
                     </div>`;
                 card = modal.querySelector('#cfModalCard');
-                if (window.lucide) lucide.createIcons({ root: card.querySelector('header') });
+                if (window.lucide) lucide.createIcons({ root: card });
             } else {
                 // 後續更新只調整寬度，並拿掉 animate-pop-in 避免閃動
                 card.className = `bg-[#fdfbf7] rounded-2xl shadow-2xl w-full ${widthCls} h-[90vh] flex flex-col overflow-hidden border-2 border-slate-200`;
@@ -29097,11 +29175,15 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
                 btn.className = `px-2.5 py-0.5 rounded-md text-[11px] font-black transition-colors ${isAct ? 'bg-teal-600 text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`;
             });
 
-// 只更新內容區並保留捲動位置
+            // 同步清除按鈕顯示狀態
+            const clrBtn = card.querySelector('#cfSearchClearBtn');
+            if (clrBtn) clrBtn.classList.toggle('hidden', !q);
+
+            // 只更新內容區並保留捲動位置
             const bodyEl = card.querySelector('#cfModalBody');
             if (bodyEl) {
                 const prevScroll = bodyEl.scrollTop;
-                bodyEl.innerHTML = `${overdueBannerHtml}${mainBodyHtml}`;
+                bodyEl.innerHTML = `${searchResultHtml}${overdueBannerHtml}${mainBodyHtml}`;
                 bodyEl.scrollTop = prevScroll;
                 if (window.lucide) lucide.createIcons({ root: bodyEl });
                 window.initCleanerFlowDrag(bodyEl);
