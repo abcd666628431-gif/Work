@@ -117,6 +117,32 @@
             border-right: 2.5px solid var(--pref-color);
         }
 
+        /* 🌟 志願列完整四邊實線框（以 ::after 繪製，徹底避免 border-collapse 吃掉頂線） */
+        tr[class*="pref-row-highlight-"] td:not(.sticky) {
+            position: relative !important;
+        }
+        tr[class*="pref-row-highlight-"] td::after {
+            content: '';
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: -1px;
+            right: -1px;
+            box-sizing: border-box;
+            border-top: 2.5px solid var(--pref-color);
+            border-bottom: 2.5px solid var(--pref-color);
+            pointer-events: none;
+            z-index: 5;
+        }
+        tr[class*="pref-row-highlight-"] td.sticky::after {
+            left: 0;
+            border-left: 3.5px solid var(--pref-color);
+        }
+        tr[class*="pref-row-highlight-"] td:last-child::after {
+            right: 0;
+            border-right: 2.5px solid var(--pref-color);
+        }
+
         /* 🟡 第 1 志願：金黃實線框 */
         tr.pref-row-highlight-1 { --pref-color: #d97706; }
         tr.pref-row-highlight-1 td { background-color: rgba(253, 224, 71, 0.08) !important; }
@@ -138,18 +164,6 @@
             box-shadow: inset 0 0 0 2px #dc2626 !important;
             border-radius: 4px !important;
             z-index: 4;
-        }
-        .sub-line-item.slot-overlap-warn::after {
-            content: '';
-            position: absolute;
-            top: 0;
-            right: 0;
-            width: 0;
-            height: 0;
-            border-style: solid;
-            border-width: 0 7px 7px 0;
-            border-color: transparent #dc2626 transparent transparent;
-            pointer-events: none;
         }
 
         /* 🌟 看板卡片拖曳樣式 */
@@ -4130,6 +4144,156 @@ ${isClean ? `
             window.renderMemberRosterListsOnly();
             window.updateRosterHeaderButtonsUI();
         };
+
+// 🚨 排班表即時疊位框框偵測（排除 08:00 前「機動＋單一執勤崗位」兼崗）
+        window.refreshScheduleOverlapHighlights = () => {
+            const modal = $('scheduleManageModal');
+            if (!modal || modal.classList.contains('hidden')) return;
+
+            const toMins = (t) => {
+                const [h, m] = String(t || '').split(':').map(Number);
+                return (isNaN(h) || isNaN(m)) ? null : h * 60 + m;
+            };
+
+            const parseHeaderCols = (table) => {
+                const headRows = table.querySelectorAll('thead tr');
+                const headRow = headRows[headRows.length - 1];
+                if (!headRow) return [];
+                const cols = [];
+                let colCursor = 0;
+                Array.from(headRow.cells || []).forEach(th => {
+                    const span = Math.max(1, Number(th.colSpan) || 1);
+                    const matches = (th.textContent || '').match(/\d{1,2}:\d{2}/g) || [];
+                    const sM = matches[0] ? toMins(matches[0]) : null;
+                    const eM = matches[1] ? toMins(matches[1]) : (sM !== null ? sM + 60 : null);
+                    for (let i = 0; i < span; i++) {
+                        if (sM !== null && eM !== null && span > 1) {
+                            const step = (eM - sM) / span;
+                            cols[colCursor + i] = { sM: Math.round(sM + step * i), eM: Math.round(sM + step * (i + 1)) };
+                        } else {
+                            cols[colCursor + i] = (sM !== null && eM !== null) ? { sM, eM } : null;
+                        }
+                    }
+                    colCursor += span;
+                });
+                return cols;
+            };
+
+            const extractItemRange = (el, fallbackRange) => {
+                const timedEl = el.dataset.start && el.dataset.end ? el : el.closest('[data-start][data-end]');
+                if (timedEl) {
+                    const sM = toMins(timedEl.dataset.start);
+                    const eM = toMins(timedEl.dataset.end);
+                    if (sM !== null && eM !== null && eM > sM) return { sM, eM };
+                }
+                const keyEl = (el.dataset.key || el.dataset.slotKey) ? el : el.closest('[data-key],[data-slot-key]');
+                const keyStr = keyEl ? (keyEl.dataset.key || keyEl.dataset.slotKey || '') : '';
+                const km = keyStr.match(/(\d{1,2}:\d{2})[_~-](\d{1,2}:\d{2})/);
+                if (km) {
+                    const sM = toMins(km[1]), eM = toMins(km[2]);
+                    if (sM !== null && eM !== null && eM > sM) return { sM, eM };
+                }
+                return fallbackRange;
+            };
+
+            modal.querySelectorAll('table').forEach(table => {
+                const allItems = Array.from(table.querySelectorAll('tbody .sub-line-item'));
+                if (!allItems.length) return;
+
+                const headerCols = parseHeaderCols(table);
+                const byPerson = new Map();
+
+                Array.from(table.querySelectorAll('tbody tr')).forEach((tr, rowIdx) => {
+                    const firstCellText = (tr.cells[0]?.textContent || '').replace(/\s+/g, '');
+                    const locId = tr.dataset.loc || tr.dataset.locId || '';
+                    const isMobile = locId === 'pt_6' || firstCellText.includes('機動');
+                    const isRest = locId === 'pt_7' || firstCellText.includes('休息');
+
+                    let colCursor = 0;
+                    Array.from(tr.cells || []).forEach(td => {
+                        const span = Math.max(1, Number(td.colSpan) || 1);
+                        if (colCursor > 0) {
+                            const fallbackRange = headerCols[colCursor] || null;
+                            td.querySelectorAll('.sub-line-item').forEach(el => {
+                                const rawName = (el.dataset.name || '').trim();
+                                if (!rawName) return;
+                                const range = extractItemRange(el, fallbackRange);
+                                if (!range) return;
+                                const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(rawName) : rawName;
+                                if (!byPerson.has(canon)) byPerson.set(canon, []);
+                                byPerson.get(canon).push({
+                                    el,
+                                    canon,
+                                    rowIdx,
+                                    rowLabel: firstCellText || locId || `第${rowIdx + 1}列`,
+                                    isMobile,
+                                    isRest,
+                                    sM: range.sM,
+                                    eM: range.eM
+                                });
+                            });
+                        }
+                        colCursor += span;
+                    });
+                });
+
+                const conflictReasonMap = new Map();
+                byPerson.forEach((entries) => {
+                    if (entries.length < 2) return;
+                    entries.forEach(a => {
+                        const overlaps = entries.filter(b => b.el !== a.el && a.sM < b.eM && b.sM < a.eM);
+                        if (!overlaps.length) return;
+
+                        const nonMobileRows = new Set(overlaps.filter(x => !x.isMobile).map(x => x.rowIdx));
+                        const realConflicts = overlaps.filter(b => {
+                            if (b.rowIdx === a.rowIdx) return true;
+                            const ovEnd = Math.min(a.eM, b.eM);
+                            if (a.isMobile) {
+                                return ovEnd > 8 * 60 || b.isRest || nonMobileRows.size > 1;
+                            }
+                            return !b.isMobile || a.isRest || ovEnd > 8 * 60;
+                        });
+
+                        if (realConflicts.length > 0) {
+                            const locNames = Array.from(new Set([a.rowLabel, ...realConflicts.map(x => x.rowLabel)]));
+                            conflictReasonMap.set(a.el, `⚠️ 疊位提醒：${a.canon} 同時出現在【${locNames.join('、')}】`);
+                        }
+                    });
+                });
+
+                allItems.forEach(el => {
+                    const reason = conflictReasonMap.get(el);
+                    if (reason) {
+                        if (!el.classList.contains('slot-overlap-warn')) el.classList.add('slot-overlap-warn');
+                        if (el.getAttribute('title') !== reason) el.setAttribute('title', reason);
+                    } else {
+                        if (el.classList.contains('slot-overlap-warn')) el.classList.remove('slot-overlap-warn');
+                        if (el.getAttribute('title')?.startsWith('⚠️ 疊位提醒：')) el.removeAttribute('title');
+                    }
+                });
+            });
+        };
+
+        (function initScheduleOverlapObserver() {
+            const bind = () => {
+                const modal = $('scheduleManageModal');
+                if (!modal || modal._overlapObsBound) return;
+                modal._overlapObsBound = true;
+                let rafId = 0;
+                const scheduleCheck = () => {
+                    if (rafId) return;
+                    rafId = requestAnimationFrame(() => {
+                        rafId = 0;
+                        window.refreshScheduleOverlapHighlights();
+                    });
+                };
+                const obs = new MutationObserver(scheduleCheck);
+                obs.observe(modal, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-name'] });
+                scheduleCheck();
+            };
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind, { once: true });
+            else bind();
+        })();
 
 // 🚨 排班表即時疊位框框偵測（排除 08:00 前「機動＋單一執勤崗位」兼崗）
         window.refreshScheduleOverlapHighlights = () => {
