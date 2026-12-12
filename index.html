@@ -16106,7 +16106,7 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                 return cat;
             };
 
-            // 依「同檔號 ＋ 同分類」分組疊加（無標題者不強制合併）
+// 依「同檔號 ＋ 同分類」分組疊加（無標題者不強制合併）
             const groupMap = new Map();
             filtered.forEach(item => {
                 const normCat = getItemDisplayCat(item);
@@ -16115,7 +16115,15 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                 if (!groupMap.has(gKey)) groupMap.set(gKey, []);
                 groupMap.get(gKey).push(item);
             });
-            const groupedList = Array.from(groupMap.values());
+            const groupedList = Array.from(groupMap.values()).map(groupItems => {
+                if (groupItems.length <= 1) return groupItems;
+                // 堆疊內部依拍攝順序由先到後排序：先拍的固定在第 1 張（封面），展開由左到右依序排列
+                return [...groupItems].sort((a, b) => {
+                    const timeCompare = (a.time || '00:00').localeCompare(b.time || '00:00');
+                    if (timeCompare !== 0) return timeCompare;
+                    return (a.createdAt || 0) - (b.createdAt || 0) || (a.id || '').localeCompare(b.id || '');
+                });
+            });
 
             const renderedCards = groupedList.map((groupItems, groupIdx) => {
                 const topItem = groupItems[0];
