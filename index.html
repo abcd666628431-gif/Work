@@ -703,6 +703,12 @@ tr[class*="pref-row-highlight-"] .sub-line-item[data-name=""] {
         .apple-ios-switch.is-on::after {
             transform: translateX(13px);
         }
+        .map-halo-male {
+            background: #b8e6fc;
+        }
+        .map-halo-female {
+            background: #fbc4dc;
+        }
     </style>
     <script type="module">
         import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
@@ -2650,6 +2656,72 @@ instance.onversionchange = () => {
                 tx.onabort = () => reject(tx.error || new Error(`IndexedDB 刪除中止：${key}`));
             });
         };
+        const idbGetAllKeys = async () => {
+            const dbInstance = await openIDB();
+            return new Promise((resolve, reject) => {
+                const tx = dbInstance.transaction(IDB_STORE, 'readonly');
+                const req = tx.objectStore(IDB_STORE).getAllKeys();
+                req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+                req.onerror = () => reject(req.error || new Error('IndexedDB 讀取鍵值清單失敗'));
+                tx.onabort = () => reject(tx.error || new Error('IndexedDB 讀取鍵值清單中止'));
+            });
+        };
+        window.cleanupOrphanedGalleryIdbCache = async (force = false) => {
+            try {
+                if (!window._galleryCloudLoaded || !navigator.onLine) return 0;
+                const lastRun = Number(localStorage.getItem('work_last_idb_gc_ts') || 0);
+                if (!force && (Date.now() - lastRun) < 12 * 3600 * 1000) return 0;
+                localStorage.setItem('work_last_idb_gc_ts', String(Date.now()));
+
+                const keepVerMap = new Map();
+                (galleryItems || []).forEach(it => {
+                    if (!it?.id) return;
+                    const idStr = String(it.id);
+                    keepVerMap.set(idStr, String(window.getGalleryImgVer ? window.getGalleryImgVer(it) : (it.imgVersion || it.createdAt || 0)));
+                });
+                const protectedIds = new Set(keepVerMap.keys());
+                const pendingSources = [
+                    ...(window._uploadQueue || []),
+                    ...(window.pendingUploadImages || []),
+                    ...(getLocal('work_pending_offline_uploads', []) || [])
+                ];
+                pendingSources.forEach(q => {
+                    const qid = String(q?.tempId || q?.id || '');
+                    if (qid) protectedIds.add(qid);
+                });
+
+                const allKeys = await idbGetAllKeys();
+                const toDelete = [];
+                allKeys.forEach(k => {
+                    if (typeof k !== 'string') return;
+                    const body = k.startsWith('thumb_') ? k.slice(6) : k;
+                    if (!body.startsWith('img_')) return;
+                    const vIdx = body.lastIndexOf('_v_');
+                    const baseId = vIdx > 0 ? body.slice(0, vIdx) : body;
+                    const verStr = vIdx > 0 ? body.slice(vIdx + 3) : '';
+                    if (!protectedIds.has(baseId)) {
+                        toDelete.push(k);
+                    } else if (verStr && keepVerMap.has(baseId) && verStr !== keepVerMap.get(baseId)) {
+                        toDelete.push(k);
+                    }
+                });
+                if (!toDelete.length) return 0;
+
+                const dbInstance = await openIDB();
+                await new Promise((resolve, reject) => {
+                    const tx = dbInstance.transaction(IDB_STORE, 'readwrite');
+                    const store = tx.objectStore(IDB_STORE);
+                    toDelete.forEach(k => store.delete(k));
+                    tx.oncomplete = () => resolve(true);
+                    tx.onerror = () => reject(tx.error);
+                    tx.onabort = () => reject(tx.error);
+                });
+                return toDelete.length;
+            } catch (e) {
+                console.warn('清理過期本機圖庫快取略過:', e);
+                return 0;
+            }
+        };
 
 const dataURLToBlob = (dataURL) => {
             if (typeof dataURL !== 'string' || !dataURL.includes(';base64,')) {
@@ -3983,15 +4055,17 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
                     ? `${window.esc(name)}-<span class="font-mono text-[10.5px] text-slate-600">${window.esc(staffIdStr)}</span>`
                     : `${window.esc(name)}`;
 
-                const avatarHtml = prof.avatar
-                    ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-300 shrink-0 shadow-2xs bg-[#fdfbf7]">`
-                    : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center shrink-0 shadow-2xs"><i data-lucide="user" class="w-3.5 h-3.5 text-slate-700"></i></div>`;
+                const isCleanRole = window.currentMapRole === 'clean';
+                const avatarHtml = isCleanRole
+                    ? window.buildCleanAvatarBadgeHtml(prof, { sizeCls: 'w-7 h-7', haloInset: '-inset-[2px]' })
+                    : (prof.avatar
+                        ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-300 shrink-0 shadow-2xs bg-[#fdfbf7]">`
+                        : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center shrink-0 shadow-2xs"><i data-lucide="user" class="w-3.5 h-3.5 text-slate-700"></i></div>`);
 
                 const cardOpacityCls = isChecked
                     ? 'bg-white border-slate-200 shadow-2xs'
                     : 'bg-slate-100/70 border-slate-200 opacity-50';
 
-                const isCleanRole = window.currentMapRole === 'clean';
                 const resType = prof.residency || '本地';
                 const isResident = !!prof.isResident;
                 const attInfo = isCleanRole ? getCleanAtt(name) : null;
@@ -4681,20 +4755,34 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
                     </button>
                     
                     <div class="relative group cursor-pointer mb-2 mt-1">
-                        <div class="w-20 h-20 rounded-2xl border-2 border-slate-200 overflow-hidden shadow-inner flex items-center justify-center bg-[#fdfbf7]">
-                            ${profile.avatar 
-                                ? `<img id="popupMemberAvatarImg" src="${profile.avatar}" class="w-full h-full object-cover">` 
-                                : `<div id="popupMemberAvatarImg" class="w-full h-full flex flex-col items-center justify-center text-slate-300">
-                                    <i data-lucide="user" class="w-10 h-10"></i>
-                                    <span class="text-[9px] font-bold text-slate-400 mt-0.5">未上傳</span>
-                                   </div>`
-                            }
-                        </div>
-                        <label class="absolute inset-0 bg-black/40 text-white rounded-2xl flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-xs font-bold cursor-pointer">
-                            <i data-lucide="camera" class="w-5 h-5 mb-1"></i>
-                            <span>更換頭像</span>
-                            <input type="file" accept="image/*" class="hidden" onchange="window.handleUploadMemberAvatar('${safeNameAttr}', this)">
-                        </label>
+                        ${window.currentMapRole === 'clean' ? `
+                            ${window.buildCleanAvatarBadgeHtml(profile, {
+                                sizeCls: 'w-20 h-20',
+                                haloInset: '-inset-[3.5px]',
+                                borderCls: 'border-2 border-white shadow-md',
+                                imgId: 'popupMemberAvatarImg'
+                            })}
+                            <label class="absolute inset-0 bg-black/40 text-white rounded-full flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-xs font-bold cursor-pointer z-20">
+                                <i data-lucide="camera" class="w-5 h-5 mb-1"></i>
+                                <span>更換頭像</span>
+                                <input type="file" accept="image/*" class="hidden" onchange="window.handleUploadMemberAvatar('${safeNameAttr}', this)">
+                            </label>
+                        ` : `
+                            <div class="w-20 h-20 rounded-2xl border-2 border-slate-200 overflow-hidden shadow-inner flex items-center justify-center bg-[#fdfbf7]">
+                                ${profile.avatar 
+                                    ? `<img id="popupMemberAvatarImg" src="${profile.avatar}" class="w-full h-full object-cover">` 
+                                    : `<div id="popupMemberAvatarImg" class="w-full h-full flex flex-col items-center justify-center text-slate-300">
+                                        <i data-lucide="user" class="w-10 h-10"></i>
+                                        <span class="text-[9px] font-bold text-slate-400 mt-0.5">未上傳</span>
+                                       </div>`
+                                }
+                            </div>
+                            <label class="absolute inset-0 bg-black/40 text-white rounded-2xl flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-xs font-bold cursor-pointer">
+                                <i data-lucide="camera" class="w-5 h-5 mb-1"></i>
+                                <span>更換頭像</span>
+                                <input type="file" accept="image/*" class="hidden" onchange="window.handleUploadMemberAvatar('${safeNameAttr}', this)">
+                            </label>
+                        `}
                     </div>
 
                     <div class="w-full mb-1.5 flex items-center gap-1">
@@ -8107,7 +8195,28 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
                 }
 
                 const previewUrl = canvas.toDataURL('image/jpeg', 0.85);
-                return { chunks, previewSrc: previewUrl, width: w, height: h };
+                let thumbSrc = '';
+                try {
+                    const thumbMax = 320;
+                    const tScale = Math.min(1, thumbMax / Math.max(w || 1, h || 1));
+                    const tCvs = document.createElement('canvas');
+                    tCvs.width = Math.max(1, Math.round(w * tScale));
+                    tCvs.height = Math.max(1, Math.round(h * tScale));
+                    const tCtx = tCvs.getContext('2d');
+                    if (tCtx) {
+                        tCtx.fillStyle = '#ffffff';
+                        tCtx.fillRect(0, 0, tCvs.width, tCvs.height);
+                        tCtx.imageSmoothingEnabled = true;
+                        tCtx.imageSmoothingQuality = 'high';
+                        tCtx.drawImage(canvas, 0, 0, tCvs.width, tCvs.height);
+                        thumbSrc = tCvs.toDataURL('image/jpeg', 0.68);
+                    }
+                    tCvs.width = 0;
+                    tCvs.height = 0;
+                } catch (thumbErr) {
+                    thumbSrc = '';
+                }
+                return { chunks, previewSrc: previewUrl, thumbSrc, width: w, height: h };
             } finally {
                 if (bitmap && typeof bitmap.close === 'function') { try { bitmap.close(); } catch (e) {} }
                 if (canvas) { canvas.width = 0; canvas.height = 0; }
@@ -8290,6 +8399,20 @@ const getFullImageUrlAsync = async (item, onProgress = null) => {
                 onProgress?.(94);
                 return idbCached;
             }
+            if (!item.imgVersion) {
+                const baseMem = memoryImageCache.get(String(id));
+                if (baseMem) {
+                    memoryImageCache.set(verKey, baseMem);
+                    onProgress?.(94);
+                    return baseMem;
+                }
+                const baseIdb = await window._safeIdbGet(String(id));
+                if (baseIdb) {
+                    memoryImageCache.set(verKey, baseIdb);
+                    onProgress?.(94);
+                    return baseIdb;
+                }
+            }
 
             if (!currentUser && navigator.onLine) {
                 onProgress?.(4);
@@ -8379,6 +8502,11 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
             const verKey = `thumb_${id}_v_${window.getGalleryImgVer(item)}`;
 
             if (thumbImageCache.has(verKey)) return thumbImageCache.get(verKey);
+            if (item.thumb && typeof item.thumb === 'string' && item.thumb.startsWith('data:image/')) {
+                thumbImageCache.set(verKey, item.thumb);
+                window.updateGalleryThumbProgress(id, 100);
+                return item.thumb;
+            }
             if (window._inflightThumbMap.has(verKey)) return window._inflightThumbMap.get(verKey);
 
             const task = (async () => {
@@ -8566,11 +8694,11 @@ window._isProcessingFiles = false;
                 const failReasons = [];
                 for (let i = 0; i < validFiles.length; i++) {
                     try {
-                        const { chunks, previewSrc } = await splitImageTo4ChunksAsync(validFiles[i]);
+                        const { chunks, previewSrc, thumbSrc } = await splitImageTo4ChunksAsync(validFiles[i]);
                         const tempId = `img_${Date.now()}_${initialCount + i}_${Math.random().toString(36).substr(2, 4)}`;
 
                         window.pendingUploadImages.push({
-                            tempId, chunks, src: previewSrc,
+                            tempId, chunks, src: previewSrc, thumb: thumbSrc || '',
                             prefix: "", code: "", markStatus: "", title: "", time, category: defaultCat,
                             createdAt: Date.now()
                         });
@@ -8748,6 +8876,9 @@ const newTimestamp = Date.now();
                 const newThumb = await getLowResThumbUrlAsync({ id: itemId, imgVersion: newTimestamp, updatedAt: newTimestamp });
                 thumbImageCache.set(thumbVerKey, newThumb);
                 await idbSet(thumbVerKey, newThumb);
+                if (targetItem && newThumb && newThumb.length < 55000) {
+                    targetItem.thumb = newThumb;
+                }
 
                 await saveGalleryItemsSafe(galleryItems);
 
@@ -8760,7 +8891,9 @@ const newTimestamp = Date.now();
                 if (navigator.onLine && currentUser && db) {
                     try {
                         const blob = dataURLToBlob(rotatedDataUrl);
-                        const { chunks } = await splitImageTo4ChunksAsync(blob);
+                        const { chunks, thumbSrc } = await splitImageTo4ChunksAsync(blob);
+                        const finalThumb = (thumbSrc && thumbSrc.length < 55000) ? thumbSrc : ((newThumb && newThumb.length < 55000) ? newThumb : '');
+                        if (targetItem && finalThumb) targetItem.thumb = finalThumb;
                         const batch = writeBatch(db);
 
                         chunks.forEach((chunkStr, idx) => {
@@ -8768,8 +8901,10 @@ const newTimestamp = Date.now();
                             batch.set(chunkRef, { index: idx, data: chunkStr });
                         });
 
-const mainRef = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(itemId));
-                        batch.set(mainRef, { imgVersion: newTimestamp, updatedAt: newTimestamp }, { merge: true });
+                        const mainRef = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(itemId));
+                        const mainPatch = { imgVersion: newTimestamp, updatedAt: newTimestamp };
+                        if (finalThumb) mainPatch.thumb = finalThumb;
+                        batch.set(mainRef, mainPatch, { merge: true });
 
                         await Promise.race([
                             batch.commit(),
@@ -9824,72 +9959,104 @@ window._cachedExportDirHandle = null;
                 window._cachedExportDirHandle = dirHandle;
                 await saveDirHandleToIDB(dirHandle);
 
-                window.showToast(`準備導出共 ${targetItems.length} 張 PNG 圖片...`);
+                window.showToast(`準備導出共 ${targetItems.length} 張輕量壓縮圖片...`);
+                window.setUploadProgress(5, `準備導出圖片 (0 / ${targetItems.length})...`);
                 let successCount = 0, failCount = 0;
 
+                const toLightJpgBlob = async (srcUrl) => {
+                    if (typeof srcUrl === 'string' && srcUrl.startsWith('data:image/jpeg;base64,')) {
+                        try { return dataURLToBlob(srcUrl); } catch (e) {}
+                    }
+                    return new Promise((res) => {
+                        const img = new Image();
+                        img.onload = () => {
+                            const cvs = document.createElement('canvas');
+                            cvs.width = img.naturalWidth || img.width;
+                            cvs.height = img.naturalHeight || img.height;
+                            const ctx = cvs.getContext('2d');
+                            if (!ctx) return res(null);
+                            ctx.fillStyle = '#ffffff';
+                            ctx.fillRect(0, 0, cvs.width, cvs.height);
+                            ctx.drawImage(img, 0, 0);
+                            cvs.toBlob(b => { cvs.width = 0; cvs.height = 0; res(b); }, 'image/jpeg', 0.85);
+                        };
+                        img.onerror = () => res(null);
+                        img.src = srcUrl;
+                    });
+                };
+
+                const PREFETCH_AHEAD = 4;
+                const prefetchPromises = new Map();
+                const startPrefetch = (idx) => {
+                    if (idx < 0 || idx >= targetItems.length || prefetchPromises.has(idx)) return;
+                    prefetchPromises.set(idx, getFullImageUrlAsync(targetItems[idx]).catch(() => ''));
+                };
+                for (let p = 0; p < Math.min(PREFETCH_AHEAD, targetItems.length); p++) startPrefetch(p);
+
+                const exportedItemsForCloud = [];
                 for (let i = 0; i < targetItems.length; i++) {
+                    startPrefetch(i + PREFETCH_AHEAD);
                     const item = targetItems[i];
                     try {
-                        const fullSrc = await getFullImageUrlAsync(item);
-                        if (!fullSrc) continue;
+                        const fullSrc = await (prefetchPromises.get(i) || getFullImageUrlAsync(item));
+                        prefetchPromises.delete(i);
+                        if (!fullSrc) { failCount++; continue; }
 
-                        const pngBlob = await new Promise((res) => {
-                            const img = new Image();
-                            img.onload = () => {
-                                const cvs = document.createElement('canvas');
-                                cvs.width = img.naturalWidth || img.width;
-                                cvs.height = img.naturalHeight || img.height;
-                                const ctx = cvs.getContext('2d');
-                                ctx.drawImage(img, 0, 0);
-                                cvs.toBlob(b => res(b), 'image/png');
-                            };
-                            img.onerror = () => res(null);
-                            img.src = fullSrc;
-                        });
-
-                        if (!pngBlob) continue;
+                        const jpgBlob = await toLightJpgBlob(fullSrc);
+                        if (!jpgBlob) { failCount++; continue; }
 
                         let safeName = (item.title?.trim() || `圖片_${i + 1}`).replace(/[\\/:*?"<>|]/g, '_');
-                        let fileName = `${safeName}.png`, uniqueIdx = 2;
+                        let fileName = `${safeName}.jpg`, uniqueIdx = 2;
                         while (true) {
                             try {
                                 await dirHandle.getFileHandle(fileName);
-                                fileName = `${safeName}(${uniqueIdx++}).png`;
+                                fileName = `${safeName}(${uniqueIdx++}).jpg`;
                             } catch (err) {
-                                if (err.name === 'NotFoundError') {
-                                    break;
-                                }
-                                throw err; // 若為權限不足或其他 IO 錯誤，終止寫入以保護原檔
+                                if (err.name === 'NotFoundError') break;
+                                throw err;
                             }
                         }
 
                         const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
                         const writable = await fileHandle.createWritable();
-                        await writable.write(pngBlob);
-                        await writable.close(); // 確保磁碟檔案物理寫入完成
-                        
+                        await writable.write(jpgBlob);
+                        await writable.close();
+
                         item.isExported = true;
                         item.exportedAt = Date.now();
-                        if (currentUser && db) {
-                            setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(item.id)), {
-                                isExported: true,
-                                exportedAt: item.exportedAt
-                            }, { merge: true }).catch(() => {});
-                        }
-                        
+                        exportedItemsForCloud.push(item);
                         successCount++;
-                        await new Promise(r => setTimeout(r, 120));
+                        const pct = Math.round(((i + 1) / targetItems.length) * 100);
+                        window.setUploadProgress(pct, `導出圖片中：${i + 1} / ${targetItems.length} (${pct}%)`);
                     } catch (singleErr) {
                         failCount++;
                         console.error('匯出圖片失敗：', item.title || item.id, singleErr);
                     }
                 }
+                window.setUploadProgress(-1, '');
+
+                if (currentUser && db && exportedItemsForCloud.length) {
+                    try {
+                        for (let bIdx = 0; bIdx < exportedItemsForCloud.length; bIdx += 400) {
+                            const batch = writeBatch(db);
+                            exportedItemsForCloud.slice(bIdx, bIdx + 400).forEach(it => {
+                                batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(it.id)), {
+                                    isExported: true,
+                                    exportedAt: it.exportedAt
+                                }, { merge: true });
+                            });
+                            await batch.commit();
+                        }
+                    } catch (syncErr) {
+                        console.warn('批次標記已導出狀態略過:', syncErr);
+                    }
+                }
 
                 await saveGalleryItemsSafe(galleryItems);
 
-                window.writeGalleryLog('導出圖片', `分類: ${currentGalleryCategory}`, `成功導出 ${successCount} / ${targetItems.length} 張圖片，失敗 ${failCount} 張`);
+                window.writeGalleryLog('導出圖片', `分類: ${currentGalleryCategory}`, `成功導出 ${successCount} / ${targetItems.length} 張輕量圖片，失敗 ${failCount} 張`);
 
-                window.showToast(failCount > 0 ? `⚠️ 成功 ${successCount} 張，失敗 ${failCount} 張（詳見 Console）` : `✅ 成功導出 ${successCount} / ${targetItems.length} 張 PNG 圖片！`, failCount > 0);
+                window.showToast(failCount > 0 ? `⚠️ 成功 ${successCount} 張，失敗 ${failCount} 張（詳見 Console）` : `✅ 成功導出 ${successCount} / ${targetItems.length} 張輕量圖片！`, failCount > 0);
                 
                 window.isGallerySelectMode = false;
                 window.selectedGalleryIds.clear();
@@ -9897,6 +10064,7 @@ window._cachedExportDirHandle = null;
                 window.renderGallery();
 
 } catch (err) {
+                window.setUploadProgress(-1, '');
                 console.error('導出圖片中止或失敗:', err);
                 if (err.name === 'AbortError') {
                     if (/active|already/i.test(err.message || '')) {
@@ -11304,7 +11472,8 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
 
                 if (groupItems.length === 1) {
                     const i = topItem;
-                    const thumbSrc = thumbImageCache.get(`thumb_${i.id}_v_${window.getGalleryImgVer(i)}`) || '';
+                    const tVerKey = `thumb_${i.id}_v_${window.getGalleryImgVer(i)}`;
+                    const thumbSrc = thumbImageCache.get(tVerKey) || (i.thumb && i.thumb.startsWith('data:image/') ? (thumbImageCache.set(tVerKey, i.thumb), i.thumb) : '');
                     const safeTitleEscaped = window.jsAttr(i.title || '圖片');
                     const isSelected = window.selectedGalleryIds.has(i.id);
                     const exportedCheck = i.isExported 
@@ -11381,7 +11550,8 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                 const startX = colPos === 0 ? 10 : (colPos === 2 ? -totalSpan - 10 : -totalSpan / 2);
 
                 const fanItemsHtml = groupItems.map((item, idx) => {
-                    const thumbSrc = thumbImageCache.get(`thumb_${item.id}_v_${window.getGalleryImgVer(item)}`) || '';
+                    const tVerKey = `thumb_${item.id}_v_${window.getGalleryImgVer(item)}`;
+                    const thumbSrc = thumbImageCache.get(tVerKey) || (item.thumb && item.thumb.startsWith('data:image/') ? (thumbImageCache.set(tVerKey, item.thumb), item.thumb) : '');
                     const safeTitleEscaped = window.jsAttr(item.title || '圖片');
                     const fx = Math.round(startX + idx * stepX);
                     const normPos = n > 1 ? ((idx / (n - 1)) * 2 - 1) : 0;
@@ -11454,14 +11624,14 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                 </div>`;
 
             grid.innerHTML = `${overlayHtml}<div class="grid grid-cols-3 gap-1.5 pb-8">${cameraSlotHtml}${renderedCards.join('')}</div>`;
-            const needThumbs = filtered.filter(i => !thumbImageCache.has(`thumb_${i.id}_v_${window.getGalleryImgVer(i)}`));
+            const needThumbs = filtered.filter(i => !thumbImageCache.has(`thumb_${i.id}_v_${window.getGalleryImgVer(i)}`) && !(i.thumb && i.thumb.startsWith('data:image/')));
             if (needThumbs.length > 0) {
                 let cursor = 0;
                 const runWorker = async () => {
                     while (cursor < needThumbs.length) {
                         const target = needThumbs[cursor++];
-try {
-const src = await getLowResThumbUrlAsync(target);
+                        try {
+                            const src = await getLowResThumbUrlAsync(target);
                             if (!src) {
                                 window.markGalleryThumbFailed(target.id);
                                 continue;
@@ -11478,7 +11648,7 @@ const src = await getLowResThumbUrlAsync(target);
                         }
                     }
                 };
-                const workers = Math.min(4, needThumbs.length);
+                const workers = Math.min(6, needThumbs.length);
                 for (let w = 0; w < workers; w++) runWorker();
             }
 window.safeCreateIcons({ root: grid });
@@ -11694,19 +11864,25 @@ window.safeCreateIcons = (opts) => {
                 items.forEach((it, idx) => {
                     it.createdAt = it.createdAt || (nowTs + idx);
                     it.updatedAt = nowTs + idx;
-                    const verKey = `${it.tempId}_v_${it.updatedAt}`;
+                    const imgVer = window.getGalleryImgVer(it);
+                    const verKey = `${it.tempId}_v_${imgVer}`;
+                    const thumbVerKey = `thumb_${it.tempId}_v_${imgVer}`;
                     memoryImageCache.set(it.tempId, it.src);
                     memoryImageCache.set(verKey, it.src);
+                    if (it.thumb) thumbImageCache.set(thumbVerKey, it.thumb);
                 });
 
                 window.enqueueGalleryUploads(items);
 
                 let idbFailedCount = 0;
                 for (let it of items) {
-                    const verKey = `${it.tempId}_v_${it.updatedAt}`;
+                    const imgVer = window.getGalleryImgVer(it);
+                    const verKey = `${it.tempId}_v_${imgVer}`;
+                    const thumbVerKey = `thumb_${it.tempId}_v_${imgVer}`;
                     try {
                         await idbSet(it.tempId, it.src);
                         await idbSet(verKey, it.src);
+                        if (it.thumb) await idbSet(thumbVerKey, it.thumb);
                     } catch (idbErr) {
                         idbFailedCount++;
                         console.error('本機 IndexedDB 寫入圖片失敗（仍繼續雲端上傳）:', it.tempId, idbErr);
@@ -11724,6 +11900,7 @@ window.safeCreateIcons = (opts) => {
                         sessionId: clientSessionId,
                         isDeleted: false
                     };
+                    if (it.thumb && it.thumb.length < 55000) localItem.thumb = it.thumb;
                     const map = new Map();
                     [localItem, ...galleryItems].forEach(x => { if (x?.id) map.set(x.id, x); });
                     galleryItems = Array.from(map.values()).sort((a, b) => (b.id || '').localeCompare(a.id || ''));
@@ -12704,6 +12881,7 @@ window._uploadQueue = (() => {
                 const copy = { ...q };
                 delete copy.src;
                 delete copy.chunks;
+                delete copy.thumb;
                 return copy;
             });
             safeSetLocal('work_pending_offline_uploads', safeQueue);
@@ -12718,7 +12896,7 @@ window._uploadQueue = (() => {
                 const id = String(it.tempId || it.id || '');
                 if (!id) return;
                 const prev = map.get(id);
-                map.set(id, prev ? { ...prev, ...it, src: it.src || prev.src, chunks: it.chunks || prev.chunks } : it);
+                map.set(id, prev ? { ...prev, ...it, src: it.src || prev.src, chunks: it.chunks || prev.chunks, thumb: it.thumb || prev.thumb } : it);
             });
             window._uploadQueue = Array.from(map.values());
             window.persistUploadQueueSafe();
@@ -12797,19 +12975,22 @@ window.resumeBatchUploadQueue = async () => {
                     const copy = { ...q };
                     delete copy.src;
                     delete copy.chunks;
+                    delete copy.thumb;
                     return copy;
                 });
                 safeSetLocal('work_pending_offline_uploads', remainSafe);
             };
 
             try {
-                while (window._uploadQueue.length > 0) {
-                    if (!navigator.onLine) break;
+                const activeIds = new Set();
+                let firstFatalErr = null;
+                const UPLOAD_CONCURRENCY = 3;
 
-                    const totalInRun = processedInThisRun + window._uploadQueue.length;
-                    const item = window._uploadQueue[0];
+                const uploadOneItem = async (item) => {
                     const docId = String(item.tempId || item.id);
-                    const verKey = `${docId}_v_${item.updatedAt || item.createdAt || 0}`;
+                    const imgVer = window.getGalleryImgVer(item);
+                    const verKey = `${docId}_v_${imgVer}`;
+                    const thumbVerKey = `thumb_${docId}_v_${imgVer}`;
 
                     if (!item.src) {
                         item.src = memoryImageCache.get(verKey) || memoryImageCache.get(docId);
@@ -12817,37 +12998,33 @@ window.resumeBatchUploadQueue = async () => {
                             try { item.src = (await idbGet(verKey)) || (await idbGet(docId)); } catch (e) { console.error('讀取 IDB 圖片失敗:', docId, e); }
                         }
                     }
-if (!item.chunks && item.src) {
+                    if ((!item.chunks || !item.thumb) && item.src) {
                         try {
                             const blob = dataURLToBlob(item.src);
                             const res = await splitImageTo4ChunksAsync(blob);
-                            item.chunks = res.chunks;
+                            if (!item.chunks) item.chunks = res.chunks;
+                            if (!item.thumb && res.thumbSrc) item.thumb = res.thumbSrc;
                         } catch (decodeErr) {
                             console.error('佇列圖片本地編碼損壞，略過此張避免阻塞後續上傳：', docId, decodeErr);
-                            item.chunks = null;
+                            if (!item.chunks) item.chunks = null;
                         }
                     }
 
                     if (!item.chunks || !item.chunks.length) {
                         skippedCount++;
                         console.error('上傳佇列切片遺失或損壞，移出佇列避免阻塞後續上傳：', docId);
-                        window._uploadQueue.shift();
+                        window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
                         persistSafeUploadQueue();
-                        continue;
+                        return;
                     }
 
                     if (item.src) {
                         memoryImageCache.set(docId, item.src);
                         memoryImageCache.set(verKey, item.src);
-                        try {
-                            await idbSet(docId, item.src);
-                            await idbSet(verKey, item.src);
-                        } catch (e) {
-                            console.warn('同步前補寫 IDB 略過:', docId, e);
-                        }
+                        if (item.thumb) thumbImageCache.set(thumbVerKey, item.thumb);
                     }
 
-const mainDocData = {
+                    const mainDocData = {
                         id: docId,
                         chunkCount: item.chunks.length,
                         title: item.title || '無標題',
@@ -12859,6 +13036,10 @@ const mainDocData = {
                         isDeleted: !!item.isDeleted,
                         sessionId: window.clientSessionId || 'default_sess'
                     };
+                    if (item.imgVersion) mainDocData.imgVersion = item.imgVersion;
+                    if (item.thumb && typeof item.thumb === 'string' && item.thumb.length < 55000) {
+                        mainDocData.thumb = item.thumb;
+                    }
                     if (item.isExported !== undefined) mainDocData.isExported = item.isExported;
                     if (item.exportedAt !== undefined) mainDocData.exportedAt = item.exportedAt;
                     if (item.restored !== undefined) mainDocData.restored = item.restored;
@@ -12875,14 +13056,38 @@ const mainDocData = {
                         new Promise((_, rej) => setTimeout(() => rej(new Error('upload-timeout-25s')), 25000))
                     ]);
 
-                    window._uploadQueue.shift();
+                    window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
                     processedInThisRun++;
                     window._uploadRetryCount = 0;
                     persistSafeUploadQueue();
 
+                    const totalInRun = processedInThisRun + window._uploadQueue.length;
                     const currentPercent = Math.min(100, Math.max(0, Math.round((processedInThisRun / Math.max(1, totalInRun)) * 100)));
                     window.setUploadProgress(currentPercent, `雲端同步中：${processedInThisRun} / ${totalInRun} (${currentPercent}%)`);
-                }
+                };
+
+                const runUploadWorker = async () => {
+                    while (!firstFatalErr && navigator.onLine) {
+                        const nextItem = (window._uploadQueue || []).find(q => {
+                            const qid = String(q?.tempId || q?.id || '');
+                            return qid && !activeIds.has(qid);
+                        });
+                        if (!nextItem) break;
+                        const qid = String(nextItem.tempId || nextItem.id);
+                        activeIds.add(qid);
+                        try {
+                            await uploadOneItem(nextItem);
+                        } catch (err) {
+                            if (!firstFatalErr) firstFatalErr = err;
+                        } finally {
+                            activeIds.delete(qid);
+                        }
+                    }
+                };
+
+                const workerCnt = Math.min(UPLOAD_CONCURRENCY, Math.max(1, (window._uploadQueue || []).length));
+                await Promise.all(Array.from({ length: workerCnt }, () => runUploadWorker()));
+                if (firstFatalErr) throw firstFatalErr;
 
                 if (window._uploadQueue.length === 0) {
                     window.setUploadProgress(-1, "");
@@ -13980,6 +14185,10 @@ const _makeGallerySig = (arr) => (arr || []).map(x => `${x.id}_${x.title || ''}_
                 }
 
                 window._galleryCloudLoaded = true;
+                if (!window._scheduledIdbGc) {
+                    window._scheduledIdbGc = true;
+                    setTimeout(() => window.cleanupOrphanedGalleryIdbCache?.(false), 4500);
+                }
                 if ((Number(window.timeOffset) || 0) === 0 && !isFastForwarding) {
                     window._lastAutoArchiveRunTs = 0;
                     window.autoCleanupGalleryToTrash();
@@ -14006,7 +14215,7 @@ if (_galleryChanged) {
                 const LOG_RETENTION_MS = 5 * 24 * 60 * 60 * 1000;
                 const cutoffTs = Date.now() - LOG_RETENTION_MS;
                 const logColRef = collection(db, 'artifacts', appId, 'public', 'data', 'gallery_logs');
-const logQuery = query(logColRef, where('timestamp', '>=', cutoffTs), orderBy('timestamp', 'desc'), limit(3000));
+                const logQuery = query(logColRef, where('timestamp', '>=', cutoffTs), orderBy('timestamp', 'desc'), limit(800));
 
                 if (!window._didPruneCloudOldLogs) {
                     window._didPruneCloudOldLogs = true;
@@ -14042,6 +14251,73 @@ window.saveAndPruneLogs5Days(list, false);
 
 }
 window.renderMap = () => { const c = $('mapPointsContainer'); if (c) c.innerHTML = ''; window.updateMapSimulation(); };
+
+window.buildGenderDefaultAvatarSvg = (isMale) => {
+            if (isMale) {
+                return `<svg class="w-full h-full block" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                    <path fill="#22252a" d="M32 7C24.2 7 18.8 11.4 18.2 18.2C17.8 20.6 18.4 23.4 19.2 25.8C17.6 26.2 17.2 28.4 17.9 31.4C18.5 34 19.6 35.6 20.8 35.8C21.6 38.8 23.3 41.2 25.5 42.6L25.4 47.4C25.2 49.4 23.4 50.4 19.2 51.6C11.8 53.7 6.8 56.8 5.2 64H58.8C57.2 56.8 52.2 53.7 44.8 51.6C40.6 50.4 38.8 49.4 38.6 47.4L38.5 42.6C40.7 41.2 42.4 38.8 43.2 35.8C44.4 35.6 45.5 34 46.1 31.4C46.8 28.4 46.4 26.2 44.8 25.8C45.8 22.8 46.5 19.6 45.6 16.4C44.9 13.8 43.2 12.2 41.2 11.2C41.8 9.2 39.2 7.8 36 7.3C34.6 7.1 33.3 7 32 7Z"/>
+                </svg>`;
+            }
+            return `<svg class="w-full h-full block" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <path fill="#22252a" d="M32 9.2C30.4 8.2 27.6 8.4 25.2 10.2C20.6 13.5 17.8 20.5 16.8 29.2C16.1 35.4 15.8 40.4 13.8 45.6C13.2 47.2 13.6 49.5 14.8 51.2C14.2 49 14.8 46.5 15.8 44.5C16.2 46.8 16.4 49.2 15.5 51.6C10.5 53.8 7.8 57.2 6.5 64H57.5C56.2 57.2 53.5 53.8 48.5 51.6C47.6 49.2 47.8 46.8 48.2 44.5C49.2 46.5 49.8 49 49.2 51.2C50.4 49.5 50.8 47.2 50.2 45.6C48.2 40.4 47.9 35.4 47.2 29.2C46.2 20.5 43.4 13.5 38.8 10.2C36.4 8.4 33.6 8.2 32 9.2Z"/>
+            </svg>`;
+        };
+
+        window.buildCleanAvatarBadgeHtml = (prof, opts = {}) => {
+            const p = prof || {};
+            const isMale = (p.gender || '女') === '男';
+            const sizeCls = opts.sizeCls || 'w-7 h-7';
+            const haloInset = opts.haloInset || '-inset-[2px]';
+            const borderCls = opts.borderCls || 'border-[1.5px] border-white shadow-2xs';
+            const wrapExtra = opts.wrapExtra || '';
+            const haloCls = isMale ? 'map-halo-male' : 'map-halo-female';
+            const bgCls = p.avatar ? 'bg-[#fdfbf7]' : (isMale ? 'bg-sky-50' : 'bg-pink-50');
+            const content = p.avatar
+                ? `<img ${opts.imgId ? `id="${opts.imgId}"` : ''} src="${p.avatar}" class="w-full h-full object-cover">`
+                : `<div ${opts.imgId ? `id="${opts.imgId}"` : ''} class="w-full h-full">${window.buildGenderDefaultAvatarSvg(isMale)}</div>`;
+            return `
+                <div ${opts.attrs || ''} class="relative ${sizeCls} shrink-0 ${wrapExtra}">
+                    <div class="absolute ${haloInset} rounded-full ${haloCls} pointer-events-none z-0"></div>
+                    <div class="relative w-full h-full rounded-full overflow-hidden ${borderCls} ${bgCls} z-10">${content}${opts.overlayHtml || ''}</div>
+                    ${opts.badgeHtml || ''}
+                </div>`;
+        };
+
+        window.buildMapAvatarHtml = (name, sizeMode = 'lg') => {
+            const prof = window.getMemberProfile ? window.getMemberProfile(name) : {};
+            const isMale = (prof.gender || '女') === '男';
+            const innerHtml = prof.avatar
+                ? `<img src="${prof.avatar}" class="w-full h-full object-cover rounded-full bg-[#fdfbf7]">`
+                : window.buildGenderDefaultAvatarSvg(isMale);
+            const bgCls = prof.avatar ? 'bg-[#fdfbf7]' : (isMale ? 'bg-sky-50' : 'bg-pink-50');
+            const haloCls = isMale ? 'map-halo-male' : 'map-halo-female';
+
+            if (sizeMode === 'sm') {
+                return `
+                    <div class="relative w-5 h-5 flex items-center justify-center shrink-0">
+                        <div class="absolute -inset-[1.5px] rounded-full ${haloCls} pointer-events-none"></div>
+                        <div class="relative w-5 h-5 rounded-full overflow-hidden border border-white ${bgCls} flex items-center justify-center z-10">${innerHtml}</div>
+                    </div>`;
+            }
+            if (sizeMode === 'ext') {
+                return `
+                    <div class="relative flex items-center justify-center my-0.5 shrink-0">
+                        <div class="absolute w-[35px] h-[35px] sm:w-[39px] sm:h-[39px] rounded-full ${haloCls} pointer-events-none z-0"></div>
+                        <div class="relative w-[31px] h-[31px] sm:w-[35px] sm:h-[35px] ${bgCls} rounded-full border-2 border-white shadow-md z-10 flex items-center justify-center overflow-hidden">
+                            ${innerHtml}
+                        </div>
+                    </div>`;
+            }
+            const szCls = sizeMode === 'lg' ? 'w-10 h-10' : 'w-9 h-9';
+            const haloSz = sizeMode === 'lg' ? 'w-11 h-11' : 'w-10 h-10';
+            return `
+                <div class="relative flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <div class="relative ${szCls} ${bgCls} rounded-full border-2 border-white shadow-md z-10 flex items-center justify-center overflow-hidden">
+                        ${innerHtml}
+                    </div>
+                    <div class="absolute ${haloSz} ${haloCls} rounded-full radar-slow pointer-events-none z-0"></div>
+                </div>`;
+        };
 
 window.updateMapSimulation = () => {
             if ($('mapPage')?.classList.contains('hidden')) return;
@@ -14224,10 +14500,6 @@ const isCleanRole = window.currentMapRole === 'clean';
                     } else {
                         names.forEach((n, idx) => {
                             const profile = window.getMemberProfile(n);
-                            const col = window.getMemberColorClass(n);
-                            const avatarHtml = profile.avatar 
-                                ? `<img src="${profile.avatar}" class="w-full h-full object-cover rounded-full">`
-                                : `<i data-lucide="user" class="w-3.5 h-3.5 text-white"></i>`;
                             const hasUniqueId = profile.id && profile.id.trim() !== '' && profile.id.trim().toUpperCase() !== n.trim().toUpperCase();
 
                             nextBoxHtml += `
@@ -14239,18 +14511,13 @@ const isCleanRole = window.currentMapRole === 'clean';
                                             ${hasUniqueId ? `<span class="text-amber-300 font-mono text-[7.5px] font-bold leading-none mt-0.5 truncate max-w-[68px]">${window.esc(profile.id.trim())}</span>` : ''}
                                         </div>
                                     </div>
-                                    <div class="w-[31px] h-[31px] sm:w-[35px] sm:h-[35px] ${col.activeBg} rounded-full border-2 border-white shadow-md flex items-center justify-center overflow-hidden shrink-0">
-                                        ${avatarHtml}
-                                    </div>
+                                    ${window.buildMapAvatarHtml(n, 'ext')}
                                 </div>`;
                         });
 
                         if (names.length === 0) {
                             incoming.forEach(n => {
                                 const profile = window.getMemberProfile(n);
-                                const avatarHtml = profile.avatar 
-                                    ? `<img src="${profile.avatar}" class="w-full h-full object-cover rounded-full">`
-                                    : `<i data-lucide="user" class="w-3.5 h-3.5 text-white"></i>`;
                                 const hasUniqueId = profile.id && profile.id.trim() !== '' && profile.id.trim().toUpperCase() !== n.trim().toUpperCase();
 
                                 nextBoxHtml += `
@@ -14258,9 +14525,7 @@ const isCleanRole = window.currentMapRole === 'clean';
                                         <div class="bg-white border-2 border-orange-500 text-orange-500 px-1.5 py-0.5 rounded-md shadow-md max-w-full mb-0.5 tracking-wider flex flex-col items-center justify-center text-center">
                                             <span class="text-[9.5px] font-black leading-tight truncate max-w-[68px]">頂-${window.esc(n)}</span>${hasUniqueId ? `<span class="text-orange-400 font-mono text-[7.5px] font-bold leading-none mt-0.5 truncate max-w-[68px]">${window.esc(profile.id.trim())}</span>` : ''}
                                         </div>
-                                        <div class="w-[31px] h-[31px] sm:w-[35px] sm:h-[35px] bg-amber-500 rounded-full border-2 border-white shadow-md flex items-center justify-center overflow-hidden shrink-0">
-                                            ${avatarHtml}
-                                        </div>
+                                        ${window.buildMapAvatarHtml(n, 'ext')}
                                     </div>`;
                             });
                         }
@@ -14383,7 +14648,7 @@ memberDutyList.sort((a, b) => a.rank - b.rank || a.subSort - b.subSort || a.name
                         return `
                         <div onclick="window.openMemberProfilePopup('${safeNameAttr}', '今日排班人員')" class="bg-white border border-slate-200/80 rounded-lg p-1.5 px-2.5 flex items-center justify-between shadow-xs hover:border-blue-300 cursor-pointer active:scale-[0.99] transition-all">
                             <div class="flex items-center min-w-0 pr-2 gap-1.5">
-                                ${prof.avatar ? `<img src="${prof.avatar}" class="w-4 h-4 rounded-full object-cover shrink-0 border border-slate-200">` : `<div class="w-2 h-2 rounded-full ${item.col.activeBg} shrink-0"></div>`}
+                                ${isCleanRole ? window.buildMapAvatarHtml(item.name, 'sm') : (prof.avatar ? `<img src="${prof.avatar}" class="w-4 h-4 rounded-full object-cover shrink-0 border border-slate-200">` : `<div class="w-2 h-2 rounded-full ${item.col.activeBg} shrink-0"></div>`)}
                                 <span class="font-black text-[11px] text-slate-800 tracking-wide truncate">${item.name}</span>
                                 ${hasId ? `<span class="text-[9px] font-mono font-bold text-slate-500 bg-slate-100 px-1 py-0.2 rounded shrink-0">${prof.id.trim()}</span>` : ''}
                             </div>
@@ -14421,7 +14686,7 @@ if (!isCleanRole) {
                             marker.innerHTML = nextCsHtml;
                             window.safeCreateIcons({ root: marker });
                         }
-if (marker.parentNode !== container) container.appendChild(marker);
+                        if (marker.parentNode !== container) container.appendChild(marker);
                         const off = names.length > 1 ? (idx - (names.length - 1) / 2) * 75 : 0;
                         marker.style.left = `calc(${loc.x}% + ${off}px - 20px)`;
                         marker.style.top = locId === 'pt_1' ? `calc(${loc.y}% + 22px)` : `calc(${loc.y}% - 6px)`;
@@ -14430,10 +14695,6 @@ if (marker.parentNode !== container) container.appendChild(marker);
                         marker.onclick = null;
                     } else {
                         const profile = window.getMemberProfile(name);
-                        const col = window.getMemberColorClass(name);
-                        const avatarHtml = profile.avatar 
-                            ? `<img src="${profile.avatar}" class="w-full h-full object-cover rounded-full bg-[#fdfbf7]">`
-                            : `<i data-lucide="user" class="w-4 h-4 text-white"></i>`;
                         const hasUniqueId = profile.id && profile.id.trim() !== '' && profile.id.trim().toUpperCase() !== name.trim().toUpperCase();
 
                         const nextCleanHtml = `
@@ -14444,20 +14705,15 @@ if (marker.parentNode !== container) container.appendChild(marker);
                                     ${hasUniqueId ? `<span class="text-amber-300 font-mono text-[8.5px] font-bold leading-none mt-0.5">${window.esc(profile.id.trim())}</span>` : ''}
                                 </div>
                             </div>
-                            <div class="relative flex items-center justify-center group-hover:scale-110 transition-transform">
-                                <div class="w-10 h-10 ${col.activeBg} rounded-full border-2 border-white shadow-md z-10 flex items-center justify-center overflow-hidden">
-                                    ${avatarHtml}
-                                </div>
-                                <div class="absolute w-11 h-11 bg-sky-400/30 rounded-full radar-slow z-0"></div>
-                            </div>`;
+                            ${window.buildMapAvatarHtml(name, 'lg')}`;
                         if (marker.dataset.renderSig !== nextCleanHtml) {
                             marker.dataset.renderSig = nextCleanHtml;
                             marker.innerHTML = nextCleanHtml;
                             window.safeCreateIcons({ root: marker });
                         }
 
-if (marker.parentNode !== container) container.appendChild(marker);
-const step = (locId === 'pt_4') ? 80 : 65;
+                        if (marker.parentNode !== container) container.appendChild(marker);
+                        const step = (locId === 'pt_4') ? 80 : 65;
                         const centerShift = (locId === 'pt_4' && names.length > 1) ? -4 : 0;
                         const off = names.length > 1 ? (idx - (names.length - 1) / 2) * step + centerShift : 0;
                         marker.style.left = `calc(${loc.x}% + ${off}px)`; 
@@ -14486,10 +14742,6 @@ const step = (locId === 'pt_4') ? 80 : 65;
                                 <div class="w-5 h-5 bg-amber-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center"><i data-lucide="user" class="w-3 h-3 text-white"></i></div>`;
                         } else {
                             const profile = window.getMemberProfile(name);
-                            const col = window.getMemberColorClass(name);
-                            const avatarHtml = profile.avatar
-                                ? `<img src="${profile.avatar}" class="w-full h-full object-cover rounded-full bg-[#fdfbf7]">`
-                                : `<i data-lucide="user" class="w-3.5 h-3.5 text-white"></i>`;
                             const hasUniqueId = profile.id && profile.id.trim() !== '' && profile.id.trim().toUpperCase() !== name.trim().toUpperCase();
 
                             nextIncHtml = `
@@ -14499,12 +14751,7 @@ const step = (locId === 'pt_4') ? 80 : 65;
                                         ${hasUniqueId ? `<span class="text-orange-400 font-mono text-[8.5px] font-bold leading-none mt-0.5">${window.esc(profile.id.trim())}</span>` : ''}
                                     </div>
                                 </div>
-                                <div class="relative flex items-center justify-center group-hover:scale-110 transition-transform">
-                                    <div class="w-9 h-9 ${col.activeBg} rounded-full border-2 border-white shadow-md z-10 flex items-center justify-center overflow-hidden">
-                                        ${avatarHtml}
-                                    </div>
-                                    <div class="absolute w-10 h-10 bg-sky-400/30 rounded-full radar-slow z-0"></div>
-                                </div>`;
+                                ${window.buildMapAvatarHtml(name, 'md')}`;
                         }
                         if (marker.dataset.renderSig !== nextIncHtml) {
                             marker.dataset.renderSig = nextIncHtml;
@@ -19620,9 +19867,11 @@ const getExcelActionForCell = (cellEl) => {
                     <label data-pref-sync-row="${idx}" class="flex items-start gap-2.5 p-2.5 rounded-xl border transition-colors cursor-pointer ${item.checked ? 'bg-white border-indigo-200 hover:border-indigo-400 shadow-2xs' : 'bg-slate-50/70 border-slate-200 opacity-60'}">
                         <input type="checkbox" ${item.checked ? 'checked' : ''} onchange="window.SchedLearning.togglePrefSyncItem(${idx}, this.checked)"
                             class="mt-1 w-4 h-4 rounded text-indigo-600 cursor-pointer shrink-0">
-                        ${item.prof.avatar
-                            ? `<img src="${item.prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5">`
-                            : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[11px] font-black ${col.text} shrink-0 mt-0.5">${window.esc(item.canon.slice(0, 1))}</div>`}
+                        ${isClean
+                            ? window.buildCleanAvatarBadgeHtml(item.prof, { sizeCls: 'w-7 h-7', haloInset: '-inset-[2px]', wrapExtra: 'mt-0.5' })
+                            : (item.prof.avatar
+                                ? `<img src="${item.prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5">`
+                                : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[11px] font-black ${col.text} shrink-0 mt-0.5">${window.esc(item.canon.slice(0, 1))}</div>`)}
                         <div class="min-w-0 flex-1 space-y-1">
                             <div class="flex items-center gap-1.5">
                                 <span class="font-black text-xs text-slate-900 truncate">${window.esc(item.canon)}</span>
@@ -19824,9 +20073,11 @@ const getExcelActionForCell = (cellEl) => {
                     <div class="bg-white rounded-xl border border-slate-200 p-3 flex flex-col gap-2 shadow-2xs hover:border-indigo-300 transition-colors">
                         <div class="flex items-center justify-between gap-2">
                             <div class="flex items-center gap-2 min-w-0">
-                                ${r.prof.avatar
-                                    ? `<img src="${r.prof.avatar}" class="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0">`
-                                    : `<div class="w-8 h-8 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-xs font-black ${col.text} shrink-0">${window.esc(r.canon.slice(0, 1))}</div>`}
+                                ${isClean
+                                    ? window.buildCleanAvatarBadgeHtml(r.prof, { sizeCls: 'w-8 h-8', haloInset: '-inset-[2px]' })
+                                    : (r.prof.avatar
+                                        ? `<img src="${r.prof.avatar}" class="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0">`
+                                        : `<div class="w-8 h-8 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-xs font-black ${col.text} shrink-0">${window.esc(r.canon.slice(0, 1))}</div>`)}
                                 <div class="min-w-0">
                                     <div class="flex items-center gap-1.5">
                                         <span class="font-black text-xs text-slate-900 truncate">${window.esc(r.canon)}</span>
@@ -21033,9 +21284,11 @@ const getExcelActionForCell = (cellEl) => {
                     <label data-gap-plan-row="${idx}" class="flex items-center gap-2 p-2 rounded-xl border transition-colors cursor-pointer ${item.checked ? 'bg-white border-indigo-200 hover:border-indigo-400 shadow-2xs' : 'bg-slate-50/70 border-slate-200 opacity-55'}">
                         <input type="checkbox" ${item.checked ? 'checked' : ''} onchange="window.SmartSched.toggleGapPlanItem(${idx}, this.checked)"
                             class="w-4 h-4 rounded text-indigo-600 cursor-pointer shrink-0">
-                        ${prof.avatar
-                            ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0">`
-                            : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[11px] font-black ${col.text} shrink-0">${window.esc(item.canon.slice(0, 1))}</div>`}
+                        ${isClean
+                            ? window.buildCleanAvatarBadgeHtml(prof, { sizeCls: 'w-7 h-7', haloInset: '-inset-[2px]' })
+                            : (prof.avatar
+                                ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0">`
+                                : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[11px] font-black ${col.text} shrink-0">${window.esc(item.canon.slice(0, 1))}</div>`)}
                         <div class="min-w-0 flex-1">
                             <div class="flex items-center gap-1.5 flex-wrap">
                                 <span class="font-black text-xs text-slate-900">${window.esc(item.canon)}</span>
@@ -22008,9 +22261,11 @@ const getExcelActionForCell = (cellEl) => {
                         const isChanged = oldMain !== newMain;
                         return `
                         <div class="bg-white rounded-xl border ${isChanged ? 'border-indigo-200' : 'border-slate-200'} p-2 flex items-start gap-2">
-                            ${prof.avatar
-                                ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5">`
-                                : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[11px] font-black ${col.text} shrink-0 mt-0.5">${window.esc(mp.canon.slice(0, 1))}</div>`}
+                            ${isClean
+                                ? window.buildCleanAvatarBadgeHtml(prof, { sizeCls: 'w-7 h-7', haloInset: '-inset-[2px]', wrapExtra: 'mt-0.5' })
+                                : (prof.avatar
+                                    ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5">`
+                                    : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[11px] font-black ${col.text} shrink-0 mt-0.5">${window.esc(mp.canon.slice(0, 1))}</div>`)}
                             <div class="min-w-0 flex-1 space-y-1">
                                 <div class="flex items-center justify-between gap-1.5 flex-wrap">
                                     <div class="flex items-center gap-1.5">
@@ -22918,10 +23173,18 @@ const getExcelActionForCell = (cellEl) => {
                             onclick="window.selectGridMember('${safeNameAttr}')"
                             title="點擊選取單格點選／拖選排班；按住拖曳到右側崗位表整行排入（放手前即時預覽）">
                             <div data-drawer-card-box="1" class="relative w-full pl-2 pr-1.5 py-[2.5px] text-[11px] font-bold transition-colors flex items-center justify-between gap-1 ${sel ? `${col.activeBg} text-white` : `${col.bg} ${col.text} hover:brightness-95`}">
-                                <div class="flex items-center gap-1.5 min-w-0 truncate" ondblclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')">
-                                    ${prof.avatar
-                                        ? `<img src="${prof.avatar}" draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-[20px] h-[20px] rounded-full object-cover shrink-0 border border-white/70 cursor-pointer">`
-                                        : `<span draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-[20px] h-[20px] rounded-full bg-white/75 text-slate-800 border border-white/80 flex items-center justify-center text-[9.5px] font-black shrink-0 cursor-pointer">${window.esc(canon.slice(0, 1))}</span>`}
+                                <div class="flex items-center gap-1.5 min-w-0" ondblclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')">
+                                    ${isClean
+                                        ? window.buildCleanAvatarBadgeHtml(prof, {
+                                            sizeCls: 'w-[20px] h-[20px]',
+                                            haloInset: '-inset-[1.5px]',
+                                            borderCls: 'border border-white',
+                                            wrapExtra: 'sched-avatar-trigger cursor-pointer',
+                                            attrs: `draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料"`
+                                        })
+                                        : (prof.avatar
+                                            ? `<img src="${prof.avatar}" draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-[20px] h-[20px] rounded-full object-cover shrink-0 border border-white/70 cursor-pointer">`
+                                            : `<span draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-[20px] h-[20px] rounded-full bg-white/75 text-slate-800 border border-white/80 flex items-center justify-center text-[9.5px] font-black shrink-0 cursor-pointer">${window.esc(canon.slice(0, 1))}</span>`)}
                                     <span class="truncate">${window.esc(dispName)}</span>
                                     ${hasUniqueId && !topLearned ? `<span class="text-[8px] font-mono opacity-75 shrink-0">${window.esc(prof.id.trim())}</span>` : ''}
                                 </div>
@@ -22994,17 +23257,27 @@ const getExcelActionForCell = (cellEl) => {
                         onclick="${sum.isOff ? '' : `window.selectGridMember('${safeNameAttr}')`}"
                         title="${sum.isOff ? '今日例休' : '點擊選取單格點選／拖選排班；拖曳到右側崗位表整行排入'}">
                         <div data-drawer-card-box="1" class="relative w-full pl-2 pr-1.5 py-[2px] transition-colors flex items-center gap-1.5 ${detailBoxCls}">
-                            <div draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" class="sched-avatar-trigger shrink-0 cursor-pointer" title="點擊進入個人資料">
-                                <div class="relative w-6 h-6 rounded-full overflow-hidden border-[1.5px] ${sel ? 'border-indigo-600' : ringCls}">
-                                    ${prof.avatar
-                                        ? `<img src="${prof.avatar}" class="w-full h-full object-cover">`
-                                        : `<div class="w-full h-full ${col.bg} flex items-center justify-center text-[9.5px] font-black ${col.text}">${window.esc(canon.slice(0, 1))}</div>`}
-                                    <div class="sched-avatar-hover-mask">
-                                        <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                            ${isClean
+                                ? window.buildCleanAvatarBadgeHtml(prof, {
+                                    sizeCls: 'w-6 h-6',
+                                    haloInset: '-inset-[2px]',
+                                    borderCls: `border-[1.5px] ${sel ? 'border-indigo-600' : 'border-white'}`,
+                                    wrapExtra: 'sched-avatar-trigger cursor-pointer',
+                                    attrs: `draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料"`,
+                                    overlayHtml: `<div class="sched-avatar-hover-mask"><svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></div>`,
+                                    badgeHtml: dotCls ? `<span class="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${dotCls} border border-white z-20 pointer-events-none"></span>` : ''
+                                })
+                                : `<div draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" class="sched-avatar-trigger shrink-0 cursor-pointer" title="點擊進入個人資料">
+                                    <div class="relative w-6 h-6 rounded-full overflow-hidden border-[1.5px] ${sel ? 'border-indigo-600' : ringCls}">
+                                        ${prof.avatar
+                                            ? `<img src="${prof.avatar}" class="w-full h-full object-cover">`
+                                            : `<div class="w-full h-full ${col.bg} flex items-center justify-center text-[9.5px] font-black ${col.text}">${window.esc(canon.slice(0, 1))}</div>`}
+                                        <div class="sched-avatar-hover-mask">
+                                            <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                                        </div>
                                     </div>
-                                </div>
-                                ${dotCls ? `<span class="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${dotCls} border border-white z-10 pointer-events-none"></span>` : ''}
-                            </div>
+                                    ${dotCls ? `<span class="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${dotCls} border border-white z-10 pointer-events-none"></span>` : ''}
+                                </div>`}
                             <div class="min-w-0 flex-1 leading-none">
                                 <div class="flex items-center justify-between gap-1 leading-[13px]">
                                     <div class="flex items-center gap-1 min-w-0">
@@ -23201,9 +23474,17 @@ const getExcelActionForCell = (cellEl) => {
                         <div draggable="true" data-drag-type="member" data-member="${window.escAttr(canon)}" data-gender="${prof.gender || '女'}" data-from-loc="${locId}"
                             class="studio-drag-token flex items-center justify-between gap-1 px-1.5 py-1 rounded-lg bg-slate-50/90 hover:bg-indigo-50/60 border border-slate-200/90">
                             <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                                ${prof.avatar
-                                    ? `<img src="${prof.avatar}" draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeName}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-5 h-5 rounded-full object-cover border border-slate-300 shrink-0 cursor-pointer">`
-                                    : `<div draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeName}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-5 h-5 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[9.5px] font-black ${col.text} shrink-0 cursor-pointer">${window.esc(canon.slice(0, 1))}</div>`}
+                                ${isClean
+                                    ? window.buildCleanAvatarBadgeHtml(prof, {
+                                        sizeCls: 'w-5 h-5',
+                                        haloInset: '-inset-[1.5px]',
+                                        borderCls: 'border border-white',
+                                        wrapExtra: 'sched-avatar-trigger cursor-pointer',
+                                        attrs: `draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeName}', '成員資料')" title="點擊進入個人資料"`
+                                    })
+                                    : (prof.avatar
+                                        ? `<img src="${prof.avatar}" draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeName}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-5 h-5 rounded-full object-cover border border-slate-300 shrink-0 cursor-pointer">`
+                                        : `<div draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeName}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-5 h-5 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[9.5px] font-black ${col.text} shrink-0 cursor-pointer">${window.esc(canon.slice(0, 1))}</div>`)}
                                 <div class="min-w-0 flex-1 flex items-center gap-1 flex-wrap">
                                     <span class="font-black text-[11px] text-slate-900 truncate">${window.esc(dispName)}</span>
                                     <button type="button" onclick="event.stopPropagation(); window.SmartSchedUI.openQuickPopover(event, '${dStr}', '${safeName}', ${firstRg.sIdx}, ${firstRg.eIdx})"
