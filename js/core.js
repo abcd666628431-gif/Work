@@ -2334,20 +2334,20 @@ window.openTabVisibilityModal = () => {
         const isLast = idx === window.tempModalTabOrder.length - 1;
 
         return `
-        <div class="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl border border-slate-200">
-            <div class="flex items-center space-x-2">
-                <div class="flex flex-col space-y-1 mr-1">
-                    <button type="button" onclick="window.moveTabRow(${idx}, -1)" class="p-1 rounded bg-white hover:bg-blue-50 text-slate-500 hover:text-blue-600 border border-slate-200 shadow-2xs ${isFirst ? 'opacity-30 pointer-events-none' : 'active:scale-90'}">
-                        <i data-lucide="chevron-up" class="w-3.5 h-3.5"></i>
+        <div class="flex items-center justify-between px-2 py-1 bg-slate-50 rounded-lg border border-slate-200">
+            <div class="flex items-center gap-1.5 min-w-0">
+                <div class="flex items-center gap-0.5 shrink-0">
+                    <button type="button" onclick="window.moveTabRow(${idx}, -1)" class="p-0.5 rounded bg-white hover:bg-blue-50 text-slate-500 hover:text-blue-600 border border-slate-200 shadow-2xs ${isFirst ? 'opacity-30 pointer-events-none' : 'active:scale-90'}">
+                        <i data-lucide="chevron-up" class="w-3 h-3"></i>
                     </button>
-                    <button type="button" onclick="window.moveTabRow(${idx}, 1)" class="p-1 rounded bg-white hover:bg-blue-50 text-slate-500 hover:text-blue-600 border border-slate-200 shadow-2xs ${isLast ? 'opacity-30 pointer-events-none' : 'active:scale-90'}">
-                        <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i>
+                    <button type="button" onclick="window.moveTabRow(${idx}, 1)" class="p-0.5 rounded bg-white hover:bg-blue-50 text-slate-500 hover:text-blue-600 border border-slate-200 shadow-2xs ${isLast ? 'opacity-30 pointer-events-none' : 'active:scale-90'}">
+                        <i data-lucide="chevron-down" class="w-3 h-3"></i>
                     </button>
                 </div>
-                <i data-lucide="${meta.icon}" class="w-4 h-4 text-slate-500"></i>
+                <i data-lucide="${meta.icon}" class="w-3.5 h-3.5 text-slate-500 shrink-0"></i>
                 <span class="text-xs font-bold text-slate-800">${meta.name}</span>
             </div>
-            <input type="checkbox" id="tab_chk_${key}" ${checked ? 'checked' : ''} class="w-4 h-4 rounded text-blue-600 focus:ring-0 cursor-pointer">
+            <input type="checkbox" id="tab_chk_${key}" ${checked ? 'checked' : ''} class="w-3.5 h-3.5 rounded text-blue-600 focus:ring-0 cursor-pointer shrink-0">
         </div>`;
     }).join('');
 
@@ -3055,7 +3055,7 @@ if (!csMembersStore.includes(name) && !cleanMembersStore.includes(name) && membe
             modal.innerHTML = `
                 <div class="bg-white rounded-2xl p-4 shadow-2xl border border-slate-200 w-full max-w-[420px] max-h-[90vh] flex flex-col ${isFirstOpen ? 'animate-pop-in' : ''} relative select-none" onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between pb-2 border-b border-slate-100 shrink-0">
-                        <div class="flex items-center space-x-2">
+                        <div class="flex items-center gap-1.5 min-w-0">
                             <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
                             <h3 class="font-black text-sm text-slate-800">批次匯入清潔特定排程</h3>
                         </div>
@@ -3427,7 +3427,7 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
             modal.innerHTML = `
                 <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[760px] h-[82vh] max-h-[85vh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
                     <header class="px-3.5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                        <div class="flex items-center space-x-2">
+                        <div class="flex items-center gap-1.5 min-w-0">
                             <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
                                 <i data-lucide="users" class="w-4 h-4"></i>
                             </div>
@@ -6191,7 +6191,7 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
                 <div class="relative p-[2px] rounded-2xl shadow-2xl w-full max-w-[340px] animate-pop-in pointer-events-auto cursor-pointer overflow-hidden group" style="background: linear-gradient(60deg, #38bdf8, #6366f1, #ec4899, #38bdf8); background-size: 300% 300%; animation: border-gradient-move 4s ease infinite;" onclick="window._galleryNewCount = 0; window._galleryNewItemsQueue = []; document.getElementById('galleryTopNotificationBanner')?.remove(); window.switchTab('gallery');">
                     <div class="bg-white/95 text-slate-800 p-4 rounded-[14px] flex flex-col backdrop-blur-md space-y-3">
                         <div class="flex justify-between items-center border-b border-slate-100 pb-2">
-                            <div class="flex items-center space-x-2">
+                            <div class="flex items-center gap-1.5 min-w-0">
                                 <span class="text-xs font-black text-slate-900 tracking-wide">新相片已成功上傳</span>
                                 <span class="bg-blue-600 text-white text-[10px] font-black px-2 py-0.2 rounded-full shadow-xs">+${window._galleryNewCount} 張</span>
                             </div>
