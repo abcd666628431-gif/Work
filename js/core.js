@@ -4256,8 +4256,9 @@ ${locEntries.map(([locKey, locObj]) => `<option value="${window.esc(locKey)}" ${
                 roleBtn.innerText = isClean ? '清潔' : '客服';
             }
 
-            $('mapCsLayer')?.classList.toggle('hidden', isClean);
+$('mapCsLayer')?.classList.toggle('hidden', isClean);
             $('mapCleanLayer')?.classList.toggle('hidden', !isClean);
+            $('mapMyDutyBtn')?.classList.toggle('hidden', isClean);
 
             $('station-pt_2')?.classList.toggle('hidden', isClean);
             const pt6Station = $('station-pt_6');
@@ -5071,6 +5072,15 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 window.scheduleDashboardUpdate?.(); 
             });
 
+            bindSync('duty_checks', 'work_cache_duty_checks', d => {
+                if (!d || !d.checks) return;
+                Object.keys(d.checks).forEach(dateKey => {
+                    window.dutyChecksStore[dateKey] = { ...(window.dutyChecksStore[dateKey] || {}), ...d.checks[dateKey] };
+                });
+                safeSetLocal('work_cache_duty_checks', window.dutyChecksStore);
+                window.refreshMyDutyIfOpen?.();
+            });
+
             bindSync('cleaner_workflow', 'work_cache_cleaner_workflow', d => {
                 if (d && Array.isArray(d.tasks)) {
                     window.cleanerFlowData = { tasks: d.tasks, logs: d.logs || {}, moves: d.moves || {} };
@@ -5576,6 +5586,7 @@ if (hasUpdated) {
                         if (popupDisplay) popupDisplay.innerText = curVal || '---';
                     }
                     window.updateFloatingTempBadgeUI?.();
+                    window.scheduleDashboardUpdate?.();
                 }
             }, err => console.warn('溫度即時監聽異常:', err));
 
@@ -5600,7 +5611,8 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
                     if ($('crAddModal')?.classList.contains('flex')) window.crRenderTenantSelect?.();
                 }
                 if (!$('coldRoomPage')?.classList.contains('hidden')) window.crRenderList();
-                window.checkColdRoomOverdueAlerts();
+                window.scheduleDashboardUpdate?.();
+
             });
 
 onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items'), (snap) => {
@@ -5821,6 +5833,8 @@ galleryCategories = (imp.galleryCategories || galleryCategories).filter(c => c !
                     syncConfig('tab_visibility', { visibility: tabVisibilityState }); syncConfig('coldRoom', { records: crRecords, types: crItemTypes });
                     window.applyTabVisibility(); window.showToast("導入成功！"); window.checkColdRoomOverdueAlerts(); window.checkMemoAlerts();
                     if (!$('closingPage')?.classList.contains('hidden')) window.searchStall();
+        if (!$('dashboardPage')?.classList.contains('hidden')) window.updateDashboardMemoCountdowns?.();
+        window.refreshMyDutyIfOpen?.();
                     $('settingsDropdown')?.classList.add('hidden');
                 } catch(err) { window.showToast("導入失敗", true); }
                 event.target.value = '';
@@ -6028,6 +6042,8 @@ window.syncVisibleTimeViews = (force = false) => {
         if (!$('memoPage')?.classList.contains('hidden')) window.updateMemoCountdowns();
         if (!$('coldRoomPage')?.classList.contains('hidden')) window.crRenderList();
         if (!$('closingPage')?.classList.contains('hidden')) window.searchStall();
+        if (!$('dashboardPage')?.classList.contains('hidden')) window.updateDashboardMemoCountdowns?.();
+        window.refreshMyDutyIfOpen?.();
         window.checkMemoAlerts();
     }
 };

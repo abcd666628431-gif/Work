@@ -455,16 +455,650 @@ window.updateMemoCountdowns = () => {
             } else {
                 futureMemos.push({ id: 'm_' + Date.now(), title, content, date, time });
             }
+            safeSetLocal('work_cache_future_memos', futureMemos);
             syncConfig('future_memos', { memos: futureMemos });
             $('memoEditModal')?.remove();
             window.renderMemos();
+            window.renderDashboard?.();
             window.showToast(editId ? '已更新備忘' : '已新增備忘');
             window.checkMemoAlerts();
         };
         window.saveEditMemo = (id) => window.saveMemo(id);
 
         window.deleteMemo = (id) => {
-            window.showConfirm('刪除備忘', '確定要刪除這筆未來備忘任務嗎？', () => { futureMemos = futureMemos.filter(m => m.id !== id); syncConfig('future_memos', { memos: futureMemos }); window.renderMemos(); });
+            window.showConfirm('刪除備忘', '確定要刪除這筆未來備忘任務嗎？', () => { futureMemos = futureMemos.filter(m => m.id !== id); safeSetLocal('work_cache_future_memos', futureMemos); syncConfig('future_memos', { memos: futureMemos }); window.renderMemos(); window.renderDashboard?.(); });
         };
 
 
+
+        // === 我的今日崗位（客服組個人流程圖） ===
+        window.dutyChecksStore = getLocal('work_cache_duty_checks', {});
+        if (typeof window.pruneDateMapInPlace === 'function' && typeof CLOUD_HISTORY_KEEP_DAYS !== 'undefined') {
+            window.pruneDateMapInPlace(window.dutyChecksStore, CLOUD_HISTORY_KEEP_DAYS);
+        }
+        window._myDutyViewer = '';
+
+        const DUTY_LOC_STYLE = {
+            pt_1: { name: '客服室', cls: 'bg-blue-50 border-blue-300 text-blue-800', dot: 'bg-blue-500' },
+            pt_3: { name: '花園仔', cls: 'bg-emerald-50 border-emerald-300 text-emerald-800', dot: 'bg-emerald-500' },
+            pt_4: { name: '魚檔', cls: 'bg-cyan-50 border-cyan-300 text-cyan-800', dot: 'bg-cyan-500' },
+            pt_5: { name: '整體巡邏', cls: 'bg-violet-50 border-violet-300 text-violet-800', dot: 'bg-violet-500' },
+            pt_2: { name: '一樓大清點', cls: 'bg-amber-50 border-amber-300 text-amber-800', dot: 'bg-amber-500' },
+            pt_6: { name: '地面層 大清點', cls: 'bg-orange-50 border-orange-300 text-orange-800', dot: 'bg-orange-500' },
+            pt_7: { name: '休息', cls: 'bg-slate-50 border-slate-300 text-slate-600', dot: 'bg-slate-400' }
+        };
+const DUTY_COFFEE_SVG = '<svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><path d="M7 2v3M11 2v3M15 2v3"/></svg>';
+const buildDutyHandoffSvg = (colorCls = 'text-blue-500', sizeCls = 'w-[22px] h-3') =>
+            `<svg class="${sizeCls} inline-block shrink-0 align-[-1.5px] mx-0.5 ${colorCls}" viewBox="0 0 30 12" fill="none" aria-hidden="true"><line x1="2" y1="6" x2="7" y2="6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity="0.42"/><line x1="11.8" y1="6" x2="21.8" y2="6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M20.6 2.1 28 6l-7.4 3.9 1.6-3.9-1.6-3.9Z" fill="currentColor"/></svg>`;
+
+        window.getMyDutyMe = () => {
+            let saved = '';
+            try { saved = localStorage.getItem('work_my_duty_member') || ''; } catch (e) {}
+            if (saved && csMembersStore.includes(saved)) return saved;
+            const guess = window.resolveMemberIdentity ? window.resolveMemberIdentity(sysUserName || '') : '';
+            return csMembersStore.includes(guess) ? guess : '';
+        };
+
+        window.setMyDutyMe = (name) => {
+            try { localStorage.setItem('work_my_duty_member', name); } catch (e) {}
+            window._myDutyViewer = name;
+            window.showToast(`已將「${name}」設為你的身份`);
+            window.renderMyDutyModal();
+        };
+
+window.setMyDutyViewer = (name) => {
+            window._myDutyViewer = name || '';
+            try {
+                if (name) localStorage.setItem('work_my_duty_member', name);
+                else localStorage.removeItem('work_my_duty_member');
+            } catch (e) {}
+            window.renderMyDutyModal();
+        };
+
+        window.getCsTodayMergedShifts = () => {
+            const today = getNowInputStrs().date;
+            const toM = (t) => { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+            const raw = (csMultiDaySchedules[today] || []).map(s => ({
+                ...s,
+                name: window.resolveMemberIdentity ? window.resolveMemberIdentity(s.name || '') : s.name
+            })).filter(s => s && s.name && s.locationId && s.start && s.end);
+            const groups = new Map();
+            raw.forEach(s => {
+                const sM = toM(s.start);
+                let eM = toM(s.end);
+                if (eM <= sM) eM += 1440;
+                const k = `${s.name}||${s.locationId}`;
+                if (!groups.has(k)) groups.set(k, []);
+                groups.get(k).push({ name: s.name, loc: s.locationId, sM, eM, start: s.start, end: s.end });
+            });
+            const merged = [];
+            groups.forEach(list => {
+                list.sort((a, b) => a.sM - b.sM);
+                let cur = null;
+                list.forEach(it => {
+                    if (!cur) cur = { ...it };
+                    else if (it.sM <= cur.eM) {
+                        if (it.eM > cur.eM) { cur.eM = it.eM; cur.end = it.end; }
+                    } else { merged.push(cur); cur = { ...it }; }
+                });
+                if (cur) merged.push(cur);
+            });
+            return merged.sort((a, b) => a.sM - b.sM);
+        };
+
+        window.toggleMyDutyCheck = (key) => {
+            const today = getNowInputStrs().date;
+            const store = window.dutyChecksStore;
+            store[today] = store[today] || {};
+            store[today][key] = !store[today][key];
+            safeSetLocal('work_cache_duty_checks', store);
+            syncConfig('duty_checks', { checks: { [today]: store[today] } }, true);
+            window.renderMyDutyModal();
+        };
+
+const DUTY_WALKER_SVG = `
+            <div class="duty-walker-bob">
+                <svg class="w-6 h-6 duty-walker-svg" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <g transform="translate(12.0, 8.5)"><g class="duty-walker-arm-a"><path d="M 0 0 L -0.4 2.8 L 1.1 4.9" stroke="#93c5fd" stroke-width="1.9"/></g></g>
+                    <g transform="translate(11.2, 13.5)"><g class="duty-walker-leg-b"><path d="M 0 0 L 0.6 3.7 L -0.3 7.5" stroke="#60a5fa" stroke-width="2.2"/></g></g>
+                    <circle cx="12.8" cy="4.6" r="2.2" fill="#1d4ed8" stroke="#ffffff" stroke-width="0.9"/>
+                    <path d="M 12.3 7.2 L 11.2 13.5" stroke="#1d4ed8" stroke-width="2.7"/>
+                    <g transform="translate(11.2, 13.5)"><g class="duty-walker-leg-a"><path d="M 0 0 L 0.6 3.7 L -0.3 7.5" stroke="#1e40af" stroke-width="2.2"/></g></g>
+                    <g transform="translate(12.0, 8.5)"><g class="duty-walker-arm-b"><path d="M 0 0 L -0.4 2.8 L 1.1 4.9" stroke="#2563eb" stroke-width="1.9"/></g></g>
+                </svg>
+            </div>`;
+
+window.openMyDutyModal = () => {
+            if (!window._myDutyViewer) window._myDutyViewer = window.getMyDutyMe();
+            let modal = document.getElementById('myDutyModal');
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = 'myDutyModal';
+                modal.className = 'fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-[10400] flex items-center justify-center p-2';
+                modal.onclick = (e) => { if (e.target === modal) window.closeMyDutyModal(); };
+                modal.innerHTML = `
+                    <div class="bg-white rounded-2xl w-full max-w-[420px] max-h-[88vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                        <div class="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80 shrink-0">
+                            <h3 class="text-sm font-black text-slate-800 flex items-center gap-1.5"><i data-lucide="route" class="w-4 h-4 text-blue-600"></i>我的今日崗位</h3>
+                            <button type="button" onclick="window.closeMyDutyModal()" class="w-7 h-7 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button>
+                        </div>
+                        <div id="myDutyChips" class="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2 bg-white shrink-0"></div>
+                        <div id="myDutyBody" class="px-1.5 pb-3 pt-2 overflow-y-auto scrollbar-hide flex-1"></div>
+                    </div>`;
+                document.body.appendChild(modal);
+                if (window.lucide) lucide.createIcons({ root: modal });
+            }
+            if (!window._myDutyResizeBound) {
+                window._myDutyResizeBound = true;
+                window.addEventListener('resize', () => window.drawMyDutyMetroTrack?.(false));
+            }
+            if (window._myDutyWalkerTimer) clearInterval(window._myDutyWalkerTimer);
+            window._myDutyWalkerTimer = setInterval(() => {
+                if (!document.getElementById('myDutyModal')) {
+                    clearInterval(window._myDutyWalkerTimer);
+                    window._myDutyWalkerTimer = null;
+                    return;
+                }
+                window.updateMyDutyMetroProgress?.(true);
+            }, 1000);
+            window.renderMyDutyModal();
+        };
+
+window.closeMyDutyModal = () => {
+            if (window._myDutyWalkerTimer) {
+                clearInterval(window._myDutyWalkerTimer);
+                window._myDutyWalkerTimer = null;
+            }
+            if (window._myDutyResizeObs) {
+                window._myDutyResizeObs.disconnect();
+                window._myDutyResizeObs = null;
+            }
+            document.getElementById('myDutyModal')?.remove();
+        };
+
+        window.refreshMyDutyIfOpen = () => {
+            if (!document.getElementById('myDutyModal')) return;
+            const wrap = document.getElementById('myDutyMetroWrap');
+            if (wrap && wrap._metroCache) {
+                const today = getNowInputStrs().date;
+                const viewer = window._myDutyViewer || '';
+                const all = window.getCsTodayMergedShifts();
+                const nodes = all.filter(s => s.name === viewer);
+                const now = window.getNow();
+                const curMins = now.getHours() * 60 + now.getMinutes();
+                const activeIdx = nodes.findIndex(n => curMins >= n.sM && curMins < n.eM);
+                const checks = (window.dutyChecksStore || {})[today] || {};
+                const nextSig = JSON.stringify({
+                    viewer,
+                    activeIdx,
+                    nodes: nodes.map(n => `${n.loc}|${n.start}|${n.end}|${!!checks[`${n.name}|${n.start}|${n.loc}`]}`)
+                });
+// 同一時段內僅更新小人與軌道進度，不重建 DOM 避免閃動與跳頂
+                if (wrap.dataset.renderSig === nextSig) {
+                    window.updateMyDutyMetroProgress?.(false);
+                    return;
+                }
+            }
+            window.renderMyDutyModal();
+        };
+
+window.updateMyDutyMetroProgress = (checkStageChange = false) => {
+            const wrap = document.getElementById('myDutyMetroWrap');
+            const walker = document.getElementById('myDutyWalker');
+            const cache = wrap?._metroCache;
+            const curW = wrap ? (wrap.clientWidth || wrap.offsetWidth) : 0;
+            const curH = wrap ? (wrap.clientHeight || wrap.offsetHeight) : 0;
+            if (!wrap || !cache || cache.wrapW !== curW || cache.wrapH !== curH) {
+                window.drawMyDutyMetroTrack?.();
+                return;
+            }
+const { pts, segLens, cumLens, totalLen, arrows, basePathEl, curPathEl, curFlowPathEl, curMaskPathEl, greyPathEl, segPathsD } = cache;
+            const now = window.getNow();
+            const curMins = now.getHours() * 60 + now.getMinutes();
+            const curExactMins = curMins + now.getSeconds() / 60;
+
+            if (checkStageChange) {
+                const liveIdx = pts.findIndex(p => curMins >= p.sM && curMins < p.eM);
+                if (String(liveIdx) !== String(wrap.dataset.activeNodeIdx ?? '')) {
+                    window.renderMyDutyModal();
+                    return;
+                }
+            }
+
+            const placeWalker = (x, y, facingLeft, isWalking) => {
+                if (!walker) return;
+                if (!walker.dataset.svgReady) {
+                    walker.innerHTML = `<div class="duty-walker-flip" style="display:inline-block;transform-origin:center;transition:transform 0.2s ease;">${DUTY_WALKER_SVG}</div>`;
+                    walker.dataset.svgReady = '1';
+                }
+                const hadPos = walker.dataset.positioned === '1';
+                walker.style.position = 'absolute';
+                walker.style.zIndex = '25';
+                walker.style.pointerEvents = 'none';
+                walker.style.transform = 'translate(-50%, -76%)';
+walker.style.transition = hadPos ? 'left 1s linear, top 1s linear' : 'none';
+                walker.style.left = `${x.toFixed(1)}px`;
+                walker.style.top = `${y.toFixed(1)}px`;
+                walker.classList.remove('hidden');
+                walker.classList.toggle('is-walking', !!isWalking);
+                walker.dataset.positioned = '1';
+                const flipEl = walker.querySelector('.duty-walker-flip');
+                if (flipEl) {
+                    flipEl.classList.toggle('is-left', !!facingLeft);
+                    flipEl.style.transform = facingLeft ? 'scaleX(-1)' : 'scaleX(1)';
+                }
+            };
+
+            if (pts.length === 1) {
+                const p0 = pts[0];
+                placeWalker(p0.cx, p0.cy, false, curExactMins >= p0.sM && curExactMins < p0.eM);
+                return;
+            }
+
+let walkDist = 0;
+            let greyDist = 0;
+            let segWalkDist = 0;
+            let isWalking = false;
+            let fallbackLeft = false;
+            let activeSegIdx = -1;
+            const lastPt = pts[pts.length - 1];
+
+            if (curExactMins <= pts[0].sM) {
+                walkDist = 0;
+                greyDist = 0;
+                isWalking = false;
+                fallbackLeft = false;
+            } else if (curExactMins >= lastPt.eM) {
+                walkDist = totalLen;
+                greyDist = totalLen;
+                isWalking = false;
+                fallbackLeft = lastPt.row % 2 === 1;
+            } else if (curExactMins >= lastPt.sM) {
+                walkDist = totalLen;
+                greyDist = totalLen;
+                isWalking = true;
+                fallbackLeft = lastPt.row % 2 === 1;
+            } else {
+                for (let i = 0; i < pts.length - 1; i++) {
+                    if (curExactMins >= pts[i].sM && curExactMins < pts[i + 1].sM) {
+                        const span = Math.max(1, pts[i + 1].sM - pts[i].sM);
+                        const frac = Math.min(1, Math.max(0, (curExactMins - pts[i].sM) / span));
+                        greyDist = cumLens[i];
+                        segWalkDist = segLens[i] * frac;
+                        walkDist = greyDist + segWalkDist;
+                        isWalking = true;
+                        activeSegIdx = i;
+                        fallbackLeft = pts[i].row % 2 === 1;
+                        break;
+                    }
+                }
+            }
+
+            walkDist = Math.min(totalLen, Math.max(0, walkDist));
+            greyDist = Math.min(totalLen, Math.max(0, greyDist));
+
+            if (curPathEl && curFlowPathEl) {
+                const activeD = (activeSegIdx >= 0 && segPathsD) ? segPathsD[activeSegIdx] : '';
+                const segLen = activeSegIdx >= 0 ? (segLens[activeSegIdx] || 0) : 0;
+                if (activeD && segWalkDist > 0.5) {
+                    if (curPathEl.getAttribute('d') !== activeD) {
+                        curPathEl.setAttribute('d', activeD);
+                        curFlowPathEl.setAttribute('d', activeD);
+                        if (curMaskPathEl) curMaskPathEl.setAttribute('d', activeD);
+                    }
+                    const dash = `${segWalkDist.toFixed(1)} ${(segLen + 16).toFixed(1)}`;
+                    curPathEl.setAttribute('stroke-dasharray', dash);
+                    if (curMaskPathEl) curMaskPathEl.setAttribute('stroke-dasharray', dash);
+                    curPathEl.style.display = '';
+                    curFlowPathEl.style.display = '';
+                } else {
+                    curPathEl.style.display = 'none';
+                    curFlowPathEl.style.display = 'none';
+                }
+            }
+
+            if (greyPathEl) {
+                if (greyDist > 0.5) {
+                    greyPathEl.setAttribute('stroke-dasharray', `${greyDist.toFixed(1)} ${(totalLen + 16).toFixed(1)}`);
+                    greyPathEl.style.display = '';
+                } else {
+                    greyPathEl.style.display = 'none';
+                }
+            }
+
+            arrows.forEach(ar => {
+                if (!ar.el) return;
+                const walked = ar.dist <= greyDist;
+                ar.el.setAttribute('stroke', walked ? '#94a3b8' : '#ffffff');
+            });
+
+            if (basePathEl && typeof basePathEl.getPointAtLength === 'function') {
+                const walkerPt = basePathEl.getPointAtLength(walkDist);
+                const prevPt = basePathEl.getPointAtLength(Math.max(0, walkDist - 3));
+                const nextPt = basePathEl.getPointAtLength(Math.min(totalLen, walkDist + 3));
+                const dx = nextPt.x - prevPt.x;
+                const dy = nextPt.y - prevPt.y;
+                // 水平移動時嚴格跟隨前進方向；垂直過彎向下時自動朝向下一排前進方向
+                const facingLeft = Math.abs(dx) > 0.25
+                    ? (dx < 0)
+                    : (dy > 0.25 ? !fallbackLeft : fallbackLeft);
+                placeWalker(walkerPt.x, walkerPt.y, facingLeft, isWalking);
+            }
+        };
+
+        window.drawMyDutyMetroTrack = () => {
+            const wrap = document.getElementById('myDutyMetroWrap');
+            const svg = document.getElementById('myDutyMetroSvg');
+            const walker = document.getElementById('myDutyWalker');
+            if (!wrap || !svg) return;
+            const dots = Array.from(wrap.querySelectorAll('[data-duty-dot]'))
+                .sort((a, b) => Number(a.dataset.dutyDot) - Number(b.dataset.dutyDot));
+            const wrapW = wrap.clientWidth || wrap.offsetWidth;
+            const wrapH = wrap.clientHeight || wrap.offsetHeight;
+            if (!wrapW || !wrapH || !dots.length) {
+                svg.innerHTML = '';
+                wrap._metroCache = null;
+                if (walker) walker.classList.add('hidden');
+                return;
+            }
+
+            // 以純佈局偏移計算圓心，完全不受 CSS 縮放與呼吸動畫影響
+            const getLayoutCenter = (el) => {
+                let x = el.offsetWidth / 2;
+                let y = el.offsetHeight / 2;
+                let cur = el;
+                let reached = false;
+                while (cur) {
+                    if (cur === wrap) { reached = true; break; }
+                    x += cur.offsetLeft;
+                    y += cur.offsetTop;
+                    cur = cur.offsetParent;
+                }
+                if (reached) return { cx: x, cy: y };
+                const wr = wrap.getBoundingClientRect();
+                const r = el.getBoundingClientRect();
+                const sx = wr.width ? (wr.width / wrapW) : 1;
+                const sy = wr.height ? (wr.height / wrapH) : 1;
+                return { cx: (r.left - wr.left + r.width / 2) / sx, cy: (r.top - wr.top + r.height / 2) / sy };
+            };
+
+            const pts = dots.map(dot => {
+                const { cx, cy } = getLayoutCenter(dot);
+                return {
+                    cx,
+                    cy,
+                    row: Number(dot.dataset.dutyRow) || 0,
+                    sM: Number(dot.dataset.dutyStart) || 0,
+                    eM: Number(dot.dataset.dutyEnd) || 0
+                };
+            });
+
+if (pts.length === 1) {
+                svg.innerHTML = '';
+                wrap._metroCache = { pts, segLens: [], cumLens: [0], totalLen: 0, arrows: [], basePathEl: null, curPathEl: null, curFlowPathEl: null, curMaskPathEl: null, greyPathEl: null, segPathsD: [], wrapW, wrapH };
+                window.updateMyDutyMetroProgress(false);
+                return;
+            }
+
+            const dParts = [`M ${pts[0].cx.toFixed(1)} ${pts[0].cy.toFixed(1)}`];
+            const segPathsD = [];
+            const arrows = [];
+
+            for (let i = 0; i < pts.length - 1; i++) {
+                const a = pts[i];
+                const b = pts[i + 1];
+                const segCmds = [`M ${a.cx.toFixed(1)} ${a.cy.toFixed(1)}`];
+                if (a.row === b.row) {
+                    const lineCmd = `L ${b.cx.toFixed(1)} ${b.cy.toFixed(1)}`;
+                    dParts.push(lineCmd);
+                    segCmds.push(lineCmd);
+                    arrows.push({ segIdx: i, x: (a.cx + b.cx) / 2, y: a.cy, dir: b.cx > a.cx ? 'right' : 'left' });
+                } else {
+                    const turnRight = a.row % 2 === 0;
+                    const railX = turnRight ? (wrapW - 5.5) : 5.5;
+                    const dy = Math.abs(b.cy - a.cy);
+                    const r = Math.max(4, Math.min(16, dy / 2, Math.abs(railX - a.cx), Math.abs(railX - b.cx)));
+                    const cmds = turnRight
+                        ? [
+                            `L ${(railX - r).toFixed(1)} ${a.cy.toFixed(1)}`,
+                            `Q ${railX.toFixed(1)} ${a.cy.toFixed(1)} ${railX.toFixed(1)} ${(a.cy + r).toFixed(1)}`,
+                            `L ${railX.toFixed(1)} ${(b.cy - r).toFixed(1)}`,
+                            `Q ${railX.toFixed(1)} ${b.cy.toFixed(1)} ${(railX - r).toFixed(1)} ${b.cy.toFixed(1)}`,
+                            `L ${b.cx.toFixed(1)} ${b.cy.toFixed(1)}`
+                        ]
+                        : [
+                            `L ${(railX + r).toFixed(1)} ${a.cy.toFixed(1)}`,
+                            `Q ${railX.toFixed(1)} ${a.cy.toFixed(1)} ${railX.toFixed(1)} ${(a.cy + r).toFixed(1)}`,
+                            `L ${railX.toFixed(1)} ${(b.cy - r).toFixed(1)}`,
+                            `Q ${railX.toFixed(1)} ${b.cy.toFixed(1)} ${(railX + r).toFixed(1)} ${b.cy.toFixed(1)}`,
+                            `L ${b.cx.toFixed(1)} ${b.cy.toFixed(1)}`
+                        ];
+                    dParts.push(...cmds);
+                    segCmds.push(...cmds);
+                    arrows.push({ segIdx: i, x: railX, y: (a.cy + b.cy) / 2, dir: 'down' });
+                }
+                segPathsD.push(segCmds.join(' '));
+            }
+
+            const fullD = dParts.join(' ');
+            const segMeasureHtml = segPathsD.map((d, idx) => `<path data-duty-seg="${idx}" d="${d}" fill="none" stroke="none"/>`).join('');
+            const arrowHtml = arrows.map((ar, idx) => {
+                const rot = ar.dir === 'right' ? 0 : (ar.dir === 'down' ? 90 : 180);
+                return `<path data-duty-arrow="${idx}" d="M -2.2 -3 L 2.2 0 L -2.2 3" transform="translate(${ar.x.toFixed(1)}, ${ar.y.toFixed(1)}) rotate(${rot})" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"/>`;
+            }).join('');
+
+svg.setAttribute('viewBox', `0 0 ${wrapW} ${wrapH}`);
+            svg.innerHTML = `
+                <defs>
+                    <mask id="myDutyCurMask" maskUnits="userSpaceOnUse" x="-20" y="-20" width="${wrapW + 40}" height="${wrapH + 40}">
+                        <path id="myDutyCurMaskPath" d="" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+                    </mask>
+                </defs>
+                <path id="myDutyBasePath" d="${fullD}" fill="none" stroke="#8cc63f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+                <path id="myDutyCurPath" d="" fill="none" stroke="#2563eb" stroke-width="7.4" stroke-linecap="round" stroke-linejoin="round" style="display:none;"/>
+                <path id="myDutyCurFlowPath" class="duty-route-flow" d="" fill="none" stroke="#dbeafe" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 15" opacity="0.85" mask="url(#myDutyCurMask)" style="display:none;"/>
+                <path id="myDutyGreyPath" d="${fullD}" fill="none" stroke="#cbd5e1" stroke-width="7.6" stroke-linecap="round" stroke-linejoin="round" style="display:none;"/>
+                ${segMeasureHtml}
+                ${arrowHtml}`;
+
+            const basePathEl = svg.querySelector('#myDutyBasePath');
+            const curPathEl = svg.querySelector('#myDutyCurPath');
+            const curFlowPathEl = svg.querySelector('#myDutyCurFlowPath');
+            const curMaskPathEl = svg.querySelector('#myDutyCurMaskPath');
+            const greyPathEl = svg.querySelector('#myDutyGreyPath');
+            const segLens = segPathsD.map((_, idx) => svg.querySelector(`[data-duty-seg="${idx}"]`)?.getTotalLength() || 0);
+            const cumLens = [0];
+            for (let i = 0; i < segLens.length; i++) cumLens.push(cumLens[i] + segLens[i]);
+            const totalLen = basePathEl?.getTotalLength() || cumLens[cumLens.length - 1] || 1;
+
+            arrows.forEach((ar, idx) => {
+                ar.dist = cumLens[ar.segIdx] + segLens[ar.segIdx] * 0.5;
+                ar.el = svg.querySelector(`[data-duty-arrow="${idx}"]`);
+            });
+
+            wrap._metroCache = { pts, segLens, cumLens, totalLen, arrows, basePathEl, curPathEl, curFlowPathEl, curMaskPathEl, greyPathEl, segPathsD, wrapW, wrapH };
+            if (typeof ResizeObserver !== 'undefined') {
+                if (window._myDutyResizeObs) window._myDutyResizeObs.disconnect();
+                window._myDutyResizeObs = new ResizeObserver(() => {
+                    const el = document.getElementById('myDutyMetroWrap');
+                    if (!el || !el._metroCache) return;
+                    const w = el.clientWidth || el.offsetWidth;
+                    const h = el.clientHeight || el.offsetHeight;
+                    if (w && h && (w !== el._metroCache.wrapW || h !== el._metroCache.wrapH)) {
+                        window.drawMyDutyMetroTrack?.();
+                    }
+                });
+                window._myDutyResizeObs.observe(wrap);
+            }
+            window.updateMyDutyMetroProgress(false);
+        };
+
+        window.renderMyDutyModal = () => {
+            const modal = document.getElementById('myDutyModal');
+            const chipsEl = document.getElementById('myDutyChips');
+            const bodyEl = document.getElementById('myDutyBody');
+            if (!modal || !chipsEl || !bodyEl) return;
+            const today = getNowInputStrs().date;
+            const now = window.getNow();
+            const curMins = now.getHours() * 60 + now.getMinutes();
+            const me = window.getMyDutyMe();
+            const viewer = window._myDutyViewer || '';
+            const all = window.getCsTodayMergedShifts();
+            const scheduledNames = Array.from(new Set(all.map(s => s.name)));
+            const fmt = (mins) => {
+                const h = Math.floor(mins / 60), m = mins % 60;
+                return h > 0 ? `${h} 小時 ${m} 分` : `${m} 分鐘`;
+            };
+            const avatar = (name, sz) => window.buildCleanAvatarBadgeHtml
+                ? window.buildCleanAvatarBadgeHtml(window.getMemberProfile(name), { sizeCls: sz || 'w-6 h-6' })
+                : '';
+            const label = (n) => window.esc(window.getScheduleDisplayLabel ? window.getScheduleDisplayLabel(n) : n);
+
+            const chipNames = Array.from(new Set([...scheduledNames, ...(me ? [me] : [])]));
+            chipsEl.innerHTML = chipNames.length
+                ? `
+                    <span class="text-[11px] font-black text-slate-500 shrink-0">客服人員</span>
+                    <select id="myDutyMemberSelect" onchange="window.setMyDutyViewer(this.value)"
+                        style="text-align-last: center;"
+                        class="bg-white border border-slate-300 focus:border-rose-400 rounded-full px-3.5 py-1 text-xs font-black text-slate-800 text-center min-w-[136px] focus:outline-none cursor-pointer shadow-2xs transition-colors">
+<option value="" ${!viewer ? 'selected' : ''}>選擇客服人員</option>
+                        ${chipNames.map(n => `<option value="${window.escAttr(n)}" ${n === viewer ? 'selected' : ''}>${label(n)}</option>`).join('')}
+                    </select>`
+                : '<span class="text-[11px] font-bold text-slate-400">今天尚無客服排班</span>';
+
+            let bodyHtml = '';
+            if (!viewer) {
+                bodyHtml = `<div class="py-8 text-center text-xs font-bold text-slate-500 leading-relaxed">請先在上方選單選擇客服人員，<br>系統會記住並顯示今天完整的崗位路線。</div>`;
+            } else {
+                const nodes = all.filter(s => s.name === viewer);
+                const checks = (window.dutyChecksStore || {})[today] || {};
+                if (!nodes.length) {
+                    bodyHtml = `<div class="py-8 text-center text-xs font-bold text-slate-400">${label(viewer)} 今天沒有排班</div>`;
+                } else {
+                    const keyOf = (n) => `${n.name}|${n.start}|${n.loc}`;
+
+                    const renderNodeItem = (n, globalIdx, rowIdx) => {
+                        const st = DUTY_LOC_STYLE[n.loc] || { name: n.loc, cls: 'bg-slate-50 border-slate-300 text-slate-700', dot: 'bg-slate-400' };
+                        const isRest = n.loc === 'pt_7';
+                        const isCur = curMins >= n.sM && curMins < n.eM;
+                        const isPast = curMins >= n.eM;
+                        const key = keyOf(n);
+                        const checked = !!checks[key];
+                        const skipSwap = isRest || n.loc === 'pt_1';
+                        const takeFrom = skipSwap ? null : all.find(o => o.loc === n.loc && o.name !== viewer && Math.abs(o.eM - n.sM) <= 1);
+                        const handTo = skipSwap ? null : all.find(o => o.loc === n.loc && o.name !== viewer && Math.abs(o.sM - n.eM) <= 1);
+
+                        const swapTimeCls = isCur ? 'text-[10.5px] px-[3px]' : 'text-[9px] px-[2px]';
+                        const swapNameCls = isCur ? 'text-[11.5px]' : 'text-[10px]';
+                        const swapTagCls = isCur ? 'text-[9.5px]' : 'text-[8.5px]';
+const swapIconSize = isCur ? 'w-[22px] h-3' : 'w-[18px] h-2.5';
+
+                        const swapLines = [];
+                        if (takeFrom) {
+                            const isTakePassed = isCur && curMins > n.sM;
+                            swapLines.push(
+                                `<div class="flex items-center justify-center gap-0.5 leading-tight ${isTakePassed ? 'opacity-70' : ''}" title="${n.start} 上崗：${label(viewer)} 接替 ${label(takeFrom.name)}">
+                                    <span class="font-mono ${swapTimeCls} font-black py-0 rounded bg-blue-100 text-blue-700 tracking-tighter shrink-0">${n.start}</span>
+                                    <span class="min-w-0 truncate ${swapNameCls} font-bold text-slate-800 tracking-tighter"><span class="text-blue-700 font-black">${label(viewer)}</span><span class="${swapTagCls} text-slate-700 font-bold">(接替)</span>${buildDutyHandoffSvg('text-blue-600', swapIconSize)}${label(takeFrom.name)}</span>
+                                </div>`
+                            );
+                        }
+                        if (handTo) {
+                            swapLines.push(
+                                `<div class="flex items-center justify-center gap-0.5 leading-tight ${isCur ? 'bg-emerald-50 rounded px-0.5 py-[1px] ring-1 ring-emerald-300/80' : ''}" title="${n.end} 交班：${label(handTo.name)} 接替 ${label(viewer)}">
+                                    <span class="font-mono ${swapTimeCls} font-black py-0 rounded bg-emerald-100 text-emerald-700 tracking-tighter shrink-0">${n.end}</span>
+                                    <span class="min-w-0 truncate ${swapNameCls} font-bold text-slate-800 tracking-tighter"><span class="text-emerald-700 font-black">${label(handTo.name)}</span><span class="${swapTagCls} text-slate-700 font-bold">(接替)</span>${buildDutyHandoffSvg('text-emerald-600', swapIconSize)}${label(viewer)}</span>
+                                </div>`
+                            );
+                        }
+                        const swapHtml = swapLines.length
+                            ? `<div class="${isCur ? 'mt-1.5 bg-white/90 rounded-lg px-1 py-1 space-y-1' : 'mt-1 bg-white/80 rounded-md px-0.5 py-0.5 space-y-0.5'} border border-black/5">${swapLines.join('')}</div>`
+                            : '';
+
+                        const isDimPast = isPast && !isCur;
+                        const dotSizeCls = isCur ? 'w-6 h-6 border-[2.5px]' : 'w-5 h-5 border-[2px]';
+                        const dotInner = checked
+                            ? '<svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>'
+                            : `<span class="w-2 h-2 rounded-full ${isCur ? 'bg-white shadow-xs' : (isDimPast ? 'bg-slate-400' : 'bg-[#1e3a5f]')}"></span>`;
+                        const dotCls = checked
+                            ? `${isDimPast ? 'bg-slate-400 border-slate-500' : 'bg-emerald-500'} ${isCur ? 'border-white duty-now-dot-core is-done' : (isDimPast ? '' : 'border-emerald-700')} text-white`
+                            : (isCur
+                                ? 'bg-blue-600 border-white duty-now-dot-core'
+                                : (isDimPast
+                                    ? 'bg-slate-100 border-slate-400 hover:border-slate-500'
+                                    : 'bg-white border-[#1e3a5f] hover:border-emerald-600'));
+                        const dotAttrs = `data-duty-dot="${globalIdx}" data-duty-row="${rowIdx}" data-duty-start="${n.sM}" data-duty-end="${n.eM}"`;
+
+                        const rawCircle = isRest
+                            ? `<div ${dotAttrs} class="${dotSizeCls} rounded-full ${isCur ? 'bg-blue-600 border-white text-white duty-now-dot-core' : (isDimPast ? 'bg-slate-100 border-slate-400 text-slate-400' : 'bg-white border-slate-600 text-slate-600')} flex items-center justify-center shadow-xs">${DUTY_COFFEE_SVG}</div>`
+                            : `<button type="button" ${dotAttrs} onclick="window.toggleMyDutyCheck('${window.jsAttr(key)}')" class="${dotSizeCls} rounded-full flex items-center justify-center shadow-xs transition-transform active:scale-90 ${dotCls}" title="${checked ? '取消完成' : '標記完成'}">${dotInner}</button>`;
+
+                        const rippleCls = checked ? 'duty-now-ripple is-done' : 'duty-now-ripple';
+                        const circle = isCur
+                            ? `<div class="duty-now-dot-wrap"><span class="${rippleCls}"></span>${rawCircle}</div>`
+                            : rawCircle;
+
+                        const cardSizeCls = isCur
+                            ? 'w-full min-h-[88px] rounded-2xl border-2 px-2 py-2.5'
+                            : 'w-[90%] rounded-xl border px-1 py-1';
+                        const cardStyleCls = isDimPast
+                            ? 'bg-slate-100/90 border-slate-300 text-slate-400 grayscale opacity-75'
+                            : `${st.cls} ${isCur ? 'ring-2 ring-blue-500 shadow-md' : 'opacity-90'}`;
+                        const titleCls = isCur ? 'text-[17px]' : 'text-[13px]';
+                        const timeCls = isCur ? 'text-[13.5px]' : 'text-[11px]';
+
+                        return `
+                            <div class="flex-1 min-w-0 flex flex-col items-center justify-end px-0.5">
+                                <div class="${cardSizeCls} flex flex-col justify-center text-center transition-all ${cardStyleCls}">
+                                    <div class="flex items-center justify-center gap-1 min-w-0">
+                                        <span class="${titleCls} font-black truncate leading-tight ${checked ? 'line-through decoration-2' : ''}">${window.esc(st.name)}</span>
+                                        ${isCur ? '<span class="text-[10.5px] font-black bg-blue-600 text-white px-1.5 py-[1px] rounded-full shrink-0 shadow-xs">現在</span>' : ''}
+                                    </div>
+                                    <div class="font-mono ${timeCls} font-black opacity-85 leading-tight mt-0.5">${n.start}–${n.end}</div>
+                                    ${swapHtml}
+                                </div>
+                                <div class="mt-0.5 h-6 flex items-center justify-center relative z-10">${circle}</div>
+                            </div>`;
+                    };
+
+                    const rows = [];
+                    for (let i = 0; i < nodes.length; i += 2) rows.push(nodes.slice(i, i + 2));
+                    const activeNodeIdx = nodes.findIndex(n => curMins >= n.sM && curMins < n.eM);
+                    const renderSig = JSON.stringify({
+                        viewer,
+                        activeIdx: activeNodeIdx,
+                        nodes: nodes.map(n => `${n.loc}|${n.start}|${n.end}|${!!checks[keyOf(n)]}`)
+                    });
+
+                    const flowHtml = `
+                        <div id="myDutyMetroWrap" data-active-node-idx="${activeNodeIdx}" data-render-sig="${window.escAttr(renderSig)}" class="relative px-2 pt-0.5 pb-1">
+                            <svg id="myDutyMetroSvg" class="absolute inset-0 w-full h-full pointer-events-none z-0 overflow-visible"></svg>
+                            <div id="myDutyWalker" class="duty-walker-anchor absolute pointer-events-none z-[25] hidden" style="transform: translate(-50%, -76%);"></div>
+                            <div class="relative z-10 flex flex-col" style="gap: 28px;">
+                                ${rows.map((row, rIdx) => {
+                                    const isRev = rIdx % 2 === 1;
+                                    const isSingle = row.length === 1;
+                                    const cellsHtml = row.map((n, cIdx) => renderNodeItem(n, rIdx * 2 + cIdx, rIdx)).join('')
+                                        + (isSingle ? '<div class="flex-1 px-0.5"></div>' : '');
+                                    return `<div class="flex ${isRev ? 'flex-row-reverse' : 'flex-row'} items-end">${cellsHtml}</div>`;
+                                }).join('')}
+                            </div>
+                        </div>`;
+
+                    bodyHtml = `
+                        <div class="flex items-center gap-2 mb-2.5 px-0.5 min-w-0">
+                            ${avatar(viewer, 'w-8 h-8')}
+                            <div class="min-w-0">
+                                <div class="text-sm font-black text-slate-800 truncate">${label(viewer)}</div>
+                                <div class="text-[10px] font-bold text-slate-500">${today}</div>
+                            </div>
+                        </div>
+                        ${flowHtml}`;
+                }
+            }
+
+            const prevScrollTop = bodyEl.scrollTop;
+            bodyEl.innerHTML = bodyHtml;
+            bodyEl.scrollTop = prevScrollTop;
+            requestAnimationFrame(() => window.drawMyDutyMetroTrack?.());
+        };

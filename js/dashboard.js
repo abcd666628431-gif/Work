@@ -12,7 +12,47 @@
             window.renderDashboard();
         };
 
-        window.checkColdRoomOverdueAlerts = () => {};
+        const DASH_SVGS = {
+            pawBlue: `<svg class="w-[17px] h-[17px] shrink-0 opacity-85" viewBox="0 0 32 32" fill="#5b6d96"><ellipse cx="16" cy="21" rx="6.2" ry="5"/><circle cx="7.8" cy="14" r="2.7"/><circle cx="13.1" cy="9.6" r="2.7"/><circle cx="18.9" cy="9.6" r="2.7"/><circle cx="24.2" cy="14" r="2.7"/></svg>`,
+            pawPink: `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 32 32" fill="#f3a4b5" stroke="#b8536a" stroke-width="1.5"><path d="M16 15.5 C12.5 15.5 9.8 18.2 9.8 21.3 C9.8 23.6 11.8 24.8 13.7 24.4 C14.6 24.2 15.3 23.8 16 23.8 C16.7 23.8 17.4 24.2 18.3 24.4 C20.2 24.8 22.2 23.6 22.2 21.3 C22.2 18.2 19.5 15.5 16 15.5 Z"/><circle cx="7.5" cy="14" r="2.4"/><circle cx="12.8" cy="9.8" r="2.4"/><circle cx="19.2" cy="9.8" r="2.4"/><circle cx="24.5" cy="14" r="2.4"/></svg>`,
+            flowerOrange: `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 32 32" fill="none" stroke="#c86e60" stroke-width="1.7"><circle cx="16" cy="9.5" r="3.4" fill="#fde4de"/><circle cx="22.2" cy="14" r="3.4" fill="#fde4de"/><circle cx="19.8" cy="21.2" r="3.4" fill="#fde4de"/><circle cx="12.2" cy="21.2" r="3.4" fill="#fde4de"/><circle cx="9.8" cy="14" r="3.4" fill="#fde4de"/><circle cx="16" cy="16" r="3.1" fill="#f7d372" stroke="#c88d3a"/></svg>`,
+            sparkles: `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 28 28" fill="none"><path d="M11 3 L12.8 9.2 L19 11 L12.8 12.8 L11 19 L9.2 12.8 L3 11 L9.2 9.2 Z" fill="#f7e2a0" stroke="#c99b2e" stroke-width="1.5" stroke-linejoin="round"/><path d="M21 15 L22 18.2 L25 19.2 L22 20.2 L21 23.5 L20 20.2 L17 19.2 L20 18.2 Z" fill="#d9e8f6" stroke="#6c94bd" stroke-width="1.3" stroke-linejoin="round"/></svg>`,
+            catWhiskers: `<svg class="w-8 h-4 shrink-0" viewBox="0 0 56 24" fill="none" stroke-linecap="round"><path d="M28 17.5 C28 17.5 22.5 13.8 22.5 10.2 C22.5 8.3 23.9 7 25.6 7 C26.7 7 27.6 7.6 28 8.4 C28.4 7.6 29.3 7 30.4 7 C32.1 7 33.5 8.3 33.5 10.2 C33.5 13.8 28 17.5 28 17.5 Z" fill="#ef8fa4" stroke="#b54761" stroke-width="1.5"/><path d="M6 7 L18 9.5 M4 12.5 L17.5 12.5 M7 18 L18 15.2" stroke="#4b5563" stroke-width="1.7"/><path d="M50 7 L38 9.5 M52 12.5 L38.5 12.5 M49 18 L38 15.2" stroke="#4b5563" stroke-width="1.7"/></svg>`,
+            footerDoodle: `<svg class="w-24 h-6 shrink-0 opacity-90" viewBox="0 0 120 28" fill="none"><path d="M26 16 Q 38 10, 46 16 Q 38 22, 26 16 Z" fill="#cde8d3" stroke="#5c9b6f" stroke-width="1.5"/><path d="M94 16 Q 82 10, 74 16 Q 82 22, 94 16 Z" fill="#cde8d3" stroke="#5c9b6f" stroke-width="1.5"/><circle cx="60" cy="9" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="65.5" cy="13" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="63.5" cy="19.5" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="56.5" cy="19.5" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="54.5" cy="13" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="60" cy="14.5" r="2.8" fill="#f7d372" stroke="#c88d3a" stroke-width="1.3"/></svg>`,
+            wmClipboard: `<svg class="w-12 h-12 doodle-wm" viewBox="0 0 48 48" fill="none" stroke="#4c9967" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="9" width="28" height="33" rx="6" fill="#ccecd7"/><rect x="17" y="5" width="14" height="7" rx="3" fill="#ffffff"/><path d="M17 24 L22 29 L32 18" stroke-width="3"/></svg>`,
+            wmSnowflake: `<svg class="w-14 h-14 doodle-wm" viewBox="0 0 56 56" fill="none" stroke="#3d9fb3" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(28 28)"><path d="M0 -20 V20 M-17.3 -10 L17.3 10 M-17.3 10 L17.3 -10"/><path d="M-4.5 -14.5 L0 -10 L4.5 -14.5 M-4.5 14.5 L0 10 L4.5 14.5"/><path d="M-14.5 -3 L-8.7 -5 L-10.5 -11 M14.5 3 L8.7 5 L10.5 11"/><path d="M-10.5 11 L-8.7 5 L-14.5 3 M10.5 -11 L8.7 -5 L14.5 -3"/><circle cx="0" cy="0" r="4.2" fill="#d9f4f9"/><circle cx="0" cy="-21" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="0" cy="21" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="-18.2" cy="-10.5" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="18.2" cy="10.5" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="-18.2" cy="10.5" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="18.2" cy="-10.5" r="2.2" fill="#bceaf2" stroke="none"/></g></svg>`
+        };
+
+        window.jumpToPatrolSlot = (slot, openTemp = false) => {
+            window.switchTab('patrol');
+            if (slot && typeof window.setPatrolSlot === 'function') {
+                window.setPatrolSlot(slot);
+            }
+            if (openTemp && typeof window.openTempModal === 'function') {
+                window.openTempModal();
+            }
+        };
+
+        window.updateDashboardMemoCountdowns = () => {
+            const container = document.getElementById('dashboardContent');
+            if (!container) return;
+            const nowMs = window.getNowMs ? window.getNowMs() : Date.now();
+            container.querySelectorAll('[data-dash-memo-dt]').forEach(el => {
+                const raw = String(el.dataset.dashMemoDt || '');
+                const [dStr, tStr] = raw.split('T');
+                const diff = (window.hkDateTimeToMs ? window.hkDateTimeToMs(dStr, tStr || '00:00') : 0) - nowMs;
+                if (diff <= 0) {
+                    el.className = 'bg-[#fde2e7] text-[#b54761] border border-[#e39eb0] px-1.5 py-0.5 text-[9px] font-black rounded-full shrink-0 animate-pulse';
+                    el.textContent = '已到期 / 進行中';
+                } else {
+                    const d = Math.floor(diff / 86400000);
+                    const h = Math.floor((diff % 86400000) / 3600000);
+                    const min = Math.floor((diff % 3600000) / 60000);
+                    el.className = 'bg-[#fef0cc] text-[#9c6b14] border border-[#e3c173] px-1.5 py-0.5 text-[9px] font-mono font-black rounded-full shrink-0';
+                    el.textContent = `⏳ ${d > 0 ? d + '天 ' : ''}${h}h ${min}m`;
+                }
+            });
+        };
 
         const DEFAULT_CHICKEN_STALL_IDS = ['J-018', 'J-022', 'J-024', 'J-025'];
         const getDashboardStandardStalls = () => {
@@ -45,15 +85,15 @@ window.renderDashboard = () => {
             try {
                 const dashPage = document.getElementById('dashboardPage');
                 if (!dashPage || dashPage.classList.contains('hidden')) return;
-                dashPage.classList.remove('p-3', 'p-4', 'px-3', 'px-4', 'pt-3', 'pt-4');
-                dashPage.classList.add('px-1.5', 'pt-1', 'pb-2');
                 const container = document.getElementById('dashboardContent');
+
+
                 if (!container) return;
-                container.classList.remove('p-3', 'p-4', 'px-3', 'px-4', 'pt-3', 'pt-4');
+
 
                 const todayStr = (typeof getTodayDateStr === 'function') ? getTodayDateStr() : (window.formatDateStrHK ? window.formatDateStrHK() : '');
                 const nowMs = window.getNowMs ? window.getNowMs() : Date.now();
-                const curSlot = (typeof patrolSlot !== 'undefined' && patrolSlot) ? patrolSlot : (window.getAutoPatrolSlot ? window.getAutoPatrolSlot() : '上午9點');
+                const curSlot = (typeof window.getAutoPatrolSlot === 'function') ? window.getAutoPatrolSlot() : ((typeof patrolSlot !== 'undefined' && patrolSlot) ? patrolSlot : '上午9點');
 
                 const dayRecords = (typeof patrolHistoryStore !== 'undefined' && patrolHistoryStore[todayStr]) ? patrolHistoryStore[todayStr] : {};
                 const { all: patrolStalls, firstFloor: STANDARD_FIRST_FLOOR_STALLS, clean: STANDARD_CLEAN_STALLS, chicken: STANDARD_CHICKEN_STALLS } = getDashboardStandardStalls();
@@ -79,7 +119,10 @@ window.renderDashboard = () => {
                     return pDate === todayStr;
                 }) : [];
 
-                const earlyCloseCount = todayPhotos.filter(i => i.category === '提早收工' || i.category === '收工').length;
+                const earlyClosePhotos = todayPhotos.filter(i => i.category === '提早收工' || i.category === '收工');
+                const earlyCloseCount = earlyClosePhotos.length;
+                const earlyCloseStallSet = new Set(earlyClosePhotos.map(i => (i.title || '').trim().replace(/^#/, '').toUpperCase() || String(i.id || '')));
+                const earlyCloseStallCount = earlyCloseStallSet.size;
                 const cleanPhotoCount = todayPhotos.filter(i => i.category === '清潔').length;
 
                 const uploadedCleanCodes = new Set();
@@ -205,12 +248,16 @@ window.renderDashboard = () => {
             let dashGrpSeq = 0;
             userBuckets.forEach(groups => {
                 groups.forEach(g => {
-                    g.id = `dash_grp_${g.dateKey.replace(/[^0-9]/g, '')}_${dashGrpSeq++}_${g.latestTs}_${g.oldestTs}`;
+                    g.id = `dash_grp_${g.dateKey.replace(/[^0-9]/g, '')}_${g.user}_${g.oldestTs}`;
                     logGroups.push(g);
                 });
             });
             logGroups.sort((a, b) => b.latestTs - a.latestTs);
             logGroups = logGroups.slice(0, 5);
+            if (window.expandedDashLogGroups && window.expandedDashLogGroups.size > 0) {
+                const activeIds = new Set(logGroups.map(g => g.id));
+                Array.from(window.expandedDashLogGroups).forEach(id => { if (!activeIds.has(id)) window.expandedDashLogGroups.delete(id); });
+            }
 
                 const allFourSlots = (typeof PATROL_SLOTS !== 'undefined' && Array.isArray(PATROL_SLOTS) && PATROL_SLOTS.length)
                     ? PATROL_SLOTS
@@ -242,9 +289,9 @@ window.renderDashboard = () => {
                     patrolSlots: allFourSlots.map(s => getSlotPatrolFilled(s)),
                     tempSlots: allFourSlots.map(s => getSlotTempFilled(s)),
                     cr: `${activeCrRecords.length}_${crRemainBoxes}`,
-                    photos: `${uploadedFirstFloorCodes.size}_${uploadedChickenCodes.size}_${amTempPhotos}_${pmTempPhotos}_${earlyCloseCount}_${uploadedCleanCodes.size}`,
-                    memos: sortedMemos.map(m => `${m.id}_${m.date}_${m.time}_${m.title}`),
-                    logs: logGroups.map(g => `${g.id}_${g.items.length}_${window.expandedDashLogGroups?.has(g.id) ? 1 : 0}`)
+                    photos: `${uploadedFirstFloorCodes.size}_${uploadedChickenCodes.size}_${amTempPhotos}_${pmTempPhotos}_${earlyCloseStallCount}_${earlyCloseCount}_${uploadedCleanCodes.size}`,
+                    memos: sortedMemos.map(m => `${m.id}_${m.date}_${m.time}_${m.title}_${m.content || ''}`),
+                    logs: logGroups.map(g => `${g.id}_${g.user}_${g.color}_${g.latestTs}_${g.items.length}_${window.expandedDashLogGroups?.has(g.id) ? 1 : 0}`)
                 });
                 if (window._lastDashRenderSig === dashSig && container.children.length > 0) return;
                 window._lastDashRenderSig = dashSig;
@@ -255,7 +302,7 @@ window.renderDashboard = () => {
                     const isCur = slot === curSlot;
                     const boxCls = isFull ? 'bg-[#dff3e4] border-[#84c599] text-[#28633e]' : (isCur ? 'bg-[#fef6e4] border-[#e2b66d] text-[#8f5d14] ring-1 ring-[#e2b66d]' : 'bg-white border-[#d6dce6] text-slate-500');
                     return `
-                        <div class="rounded-lg px-1 py-0.5 border flex flex-col items-center justify-center leading-tight ${boxCls}">
+                        <div onclick="event.stopPropagation(); window.jumpToPatrolSlot('${slot}', false)" title="點擊前往「${slot}」剔檔" class="rounded-lg px-1 py-0.5 border flex flex-col items-center justify-center leading-tight cursor-pointer hover:brightness-95 active:scale-95 transition-all ${boxCls}">
                             <span class="text-[8px] font-bold tracking-tighter">${slot}${isFull ? ' ✔' : ''}</span>
                             <span class="text-[9.5px] font-mono font-black">${cnt}/${totalStallsCount}</span>
                         </div>`;
@@ -263,13 +310,13 @@ window.renderDashboard = () => {
 
                 const allTempSlotsHtml = allFourSlots.map(slot => {
                     const cnt = getSlotTempFilled(slot);
-                    const isFull = cnt >= 12;
+                    const isFull = cnt >= totalTempCount;
                     const isCur = slot === curSlot;
                     const boxCls = isFull ? 'bg-[#dff0fb] border-[#82bce0] text-[#235c82]' : (isCur ? 'bg-[#fef6e4] border-[#e2b66d] text-[#8f5d14] ring-1 ring-[#e2b66d]' : 'bg-white border-[#d6dce6] text-slate-500');
                     return `
-                        <div class="rounded-lg px-1 py-0.5 border flex flex-col items-center justify-center leading-tight ${boxCls}">
+                        <div onclick="event.stopPropagation(); window.jumpToPatrolSlot('${slot}', true)" title="點擊前往「${slot}」溫度記錄" class="rounded-lg px-1 py-0.5 border flex flex-col items-center justify-center leading-tight cursor-pointer hover:brightness-95 active:scale-95 transition-all ${boxCls}">
                             <span class="text-[8px] font-bold tracking-tighter">${slot}${isFull ? ' ✔' : ''}</span>
-                            <span class="text-[9.5px] font-mono font-black ${!isFull && isCur && cnt === 0 ? 'text-rose-600' : ''}">${cnt}/12</span>
+                            <span class="text-[9.5px] font-mono font-black ${!isFull && isCur && cnt === 0 ? 'text-rose-600' : ''}">${cnt}/${totalTempCount}</span>
                         </div>`;
                 }).join('');
 
@@ -289,15 +336,15 @@ window.renderDashboard = () => {
                     const diff = (window.hkDateTimeToMs ? window.hkDateTimeToMs(m.date, m.time || '00:00') : 0) - nowMs;
                     let cdBadge = '';
                     if (diff <= 0) {
-                        cdBadge = `<span class="bg-[#fde2e7] text-[#b54761] border border-[#e39eb0] px-1.5 py-0.5 text-[9px] font-black rounded-full shrink-0 animate-pulse">已到期 / 進行中</span>`;
+                        cdBadge = `<span data-dash-memo-dt="${m.date}T${m.time || '00:00'}" class="bg-[#fde2e7] text-[#b54761] border border-[#e39eb0] px-1.5 py-0.5 text-[9px] font-black rounded-full shrink-0 animate-pulse">已到期 / 進行中</span>`;
                     } else {
                         const d = Math.floor(diff / 86400000);
                         const h = Math.floor((diff % 86400000) / 3600000);
                         const min = Math.floor((diff % 3600000) / 60000);
-                        cdBadge = `<span class="bg-[#fef0cc] text-[#9c6b14] border border-[#e3c173] px-1.5 py-0.5 text-[9px] font-mono font-black rounded-full shrink-0">⏳ ${d > 0 ? d + '天 ' : ''}${h}h ${min}m</span>`;
+                        cdBadge = `<span data-dash-memo-dt="${m.date}T${m.time || '00:00'}" class="bg-[#fef0cc] text-[#9c6b14] border border-[#e3c173] px-1.5 py-0.5 text-[9px] font-mono font-black rounded-full shrink-0">⏳ ${d > 0 ? d + '天 ' : ''}${h}h ${min}m</span>`;
                     }
                     return `
-                    <div onclick="window.openMemoEditorForEdit('${m.id}')" class="${itemBoxCls} p-2 cursor-pointer hover:border-[#8bc0e0] flex items-start justify-between gap-2">
+                    <div onclick="window.openMemoEditorForEdit('${window.jsAttr ? window.jsAttr(m.id) : m.id}')" class="${itemBoxCls} p-2 cursor-pointer hover:border-[#8bc0e0] flex items-start justify-between gap-2">
                         <div class="min-w-0 flex-1">
                             <div class="text-xs font-black text-slate-800 truncate">${window.esc ? window.esc(m.title) : m.title}</div>
                             ${m.content ? `<div class="text-[10px] text-slate-500 line-clamp-1 mt-0.5 break-words">${window.esc ? window.esc(m.content) : m.content}</div>` : ''}
@@ -403,23 +450,23 @@ const detailsHtml = group.items.map((log, idx) => {
                     </div>
                 </div>`;
 
-                const svgPawBlue = `<svg class="w-[17px] h-[17px] shrink-0 opacity-85" viewBox="0 0 32 32" fill="#5b6d96"><ellipse cx="16" cy="21" rx="6.2" ry="5"/><circle cx="7.8" cy="14" r="2.7"/><circle cx="13.1" cy="9.6" r="2.7"/><circle cx="18.9" cy="9.6" r="2.7"/><circle cx="24.2" cy="14" r="2.7"/></svg>`;
-                    const svgPawPink = `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 32 32" fill="#f3a4b5" stroke="#b8536a" stroke-width="1.5"><path d="M16 15.5 C12.5 15.5 9.8 18.2 9.8 21.3 C9.8 23.6 11.8 24.8 13.7 24.4 C14.6 24.2 15.3 23.8 16 23.8 C16.7 23.8 17.4 24.2 18.3 24.4 C20.2 24.8 22.2 23.6 22.2 21.3 C22.2 18.2 19.5 15.5 16 15.5 Z"/><circle cx="7.5" cy="14" r="2.4"/><circle cx="12.8" cy="9.8" r="2.4"/><circle cx="19.2" cy="9.8" r="2.4"/><circle cx="24.5" cy="14" r="2.4"/></svg>`;
-                    const svgFlowerOrange = `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 32 32" fill="none" stroke="#c86e60" stroke-width="1.7"><circle cx="16" cy="9.5" r="3.4" fill="#fde4de"/><circle cx="22.2" cy="14" r="3.4" fill="#fde4de"/><circle cx="19.8" cy="21.2" r="3.4" fill="#fde4de"/><circle cx="12.2" cy="21.2" r="3.4" fill="#fde4de"/><circle cx="9.8" cy="14" r="3.4" fill="#fde4de"/><circle cx="16" cy="16" r="3.1" fill="#f7d372" stroke="#c88d3a"/></svg>`;
-                    const svgFlowerStem = `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M16 17 V28" stroke="#539667" stroke-width="2"/><path d="M16 24 Q10 21 9 25 Q12 27 16 25" fill="#cde8d3" stroke="#539667" stroke-width="1.4"/><path d="M16 23 Q22 20 23 24 Q20 26 16 24" fill="#cde8d3" stroke="#539667" stroke-width="1.4"/><circle cx="16" cy="7.5" r="2.9" fill="#fbdbe3" stroke="#bf657a" stroke-width="1.4"/><circle cx="20.8" cy="11" r="2.9" fill="#fbdbe3" stroke="#bf657a" stroke-width="1.4"/><circle cx="19" cy="16.2" r="2.9" fill="#fbdbe3" stroke="#bf657a" stroke-width="1.4"/><circle cx="13" cy="16.2" r="2.9" fill="#fbdbe3" stroke="#bf657a" stroke-width="1.4"/><circle cx="11.2" cy="11" r="2.9" fill="#fbdbe3" stroke="#bf657a" stroke-width="1.4"/><circle cx="16" cy="12.2" r="2.5" fill="#f7d372" stroke="#c88d3a" stroke-width="1.3"/></svg>`;
-                    const svgHeartBurst = `<svg class="w-5 h-5 shrink-0" viewBox="0 0 32 32" fill="none"><path d="M13 24 C13 24 5.5 18.8 5.5 13.4 C5.5 10.8 7.5 9 9.9 9 C11.4 9 12.5 9.8 13 10.9 C13.5 9.8 14.6 9 16.1 9 C18.5 9 20.5 10.8 20.5 13.4 C20.5 18.8 13 24 13 24 Z" fill="#ef8fa4" stroke="#b54761" stroke-width="1.6" stroke-linejoin="round"/><path d="M21 6 L22.5 9.2 M25.5 9 L23 11.5 M27 14 L23.8 14.4" stroke="#7d5b68" stroke-width="1.7" stroke-linecap="round"/></svg>`;
-                    const svgSparkles = `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 28 28" fill="none"><path d="M11 3 L12.8 9.2 L19 11 L12.8 12.8 L11 19 L9.2 12.8 L3 11 L9.2 9.2 Z" fill="#f7e2a0" stroke="#c99b2e" stroke-width="1.5" stroke-linejoin="round"/><path d="M21 15 L22 18.2 L25 19.2 L22 20.2 L21 23.5 L20 20.2 L17 19.2 L20 18.2 Z" fill="#d9e8f6" stroke="#6c94bd" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
-                    const svgCatWhiskers = `<svg class="w-8 h-4 shrink-0" viewBox="0 0 56 24" fill="none" stroke-linecap="round"><path d="M28 17.5 C28 17.5 22.5 13.8 22.5 10.2 C22.5 8.3 23.9 7 25.6 7 C26.7 7 27.6 7.6 28 8.4 C28.4 7.6 29.3 7 30.4 7 C32.1 7 33.5 8.3 33.5 10.2 C33.5 13.8 28 17.5 28 17.5 Z" fill="#ef8fa4" stroke="#b54761" stroke-width="1.5"/><path d="M6 7 L18 9.5 M4 12.5 L17.5 12.5 M7 18 L18 15.2" stroke="#4b5563" stroke-width="1.7"/><path d="M50 7 L38 9.5 M52 12.5 L38.5 12.5 M49 18 L38 15.2" stroke="#4b5563" stroke-width="1.7"/></svg>`;
-                    const svgFooterDoodle = `<svg class="w-24 h-6 shrink-0 opacity-90" viewBox="0 0 120 28" fill="none"><path d="M26 16 Q 38 10, 46 16 Q 38 22, 26 16 Z" fill="#cde8d3" stroke="#5c9b6f" stroke-width="1.5"/><path d="M94 16 Q 82 10, 74 16 Q 82 22, 94 16 Z" fill="#cde8d3" stroke="#5c9b6f" stroke-width="1.5"/><circle cx="60" cy="9" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="65.5" cy="13" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="63.5" cy="19.5" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="56.5" cy="19.5" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="54.5" cy="13" r="3" fill="#e6ecf7" stroke="#6c7ea6" stroke-width="1.4"/><circle cx="60" cy="14.5" r="2.8" fill="#f7d372" stroke="#c88d3a" stroke-width="1.3"/></svg>`;
+                const { pawBlue: svgPawBlue, pawPink: svgPawPink, flowerOrange: svgFlowerOrange, sparkles: svgSparkles, catWhiskers: svgCatWhiskers, footerDoodle: svgFooterDoodle, wmClipboard: svgWmClipboard, wmSnowflake: svgWmSnowflake } = DASH_SVGS;
+
+
+
+
+
+
+
 
                     const makeShopIcon = (ok) => `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="${ok ? '#388552' : '#746ea1'}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5 L5.2 4.5 H18.8 L20.5 9.5 Z" fill="${ok ? '#cdebd7' : '#e6e2f5'}"/><path d="M3.5 9.5 C3.5 11.2 6.3 11.2 6.3 9.5 C6.3 11.2 9.1 11.2 9.1 9.5 C9.1 11.2 12 11.2 12 9.5 C12 11.2 14.9 11.2 14.9 9.5 C14.9 11.2 17.7 11.2 17.7 9.5 C17.7 11.2 20.5 11.2 20.5 9.5"/><path d="M5.5 11.2 V19.5 H18.5 V11.2" fill="#ffffff"/><rect x="9.5" y="14.2" width="5" height="5.3" rx="1" fill="${ok ? '#f7e2a0' : '#f2dfca'}"/></svg>`;
                     const makeLeafIcon = (ok) => `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="${ok ? '#388552' : '#746ea1'}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 C5 10.5 11.5 5 19.5 4.8 C19.3 12.8 14 19 5 19 Z" fill="${ok ? '#cbead5' : '#e6e2f5'}"/><path d="M5 19 Q 11 13.5 15.5 9"/></svg>`;
                     const makeThermoMini = (ok) => `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="${ok ? '#388552' : '#c77234'}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 14.2 V5.5 A2.5 2.5 0 0 0 9.5 5.5 V14.2 A4.2 4.2 0 1 0 14.5 14.2 Z" fill="#ffffff"/><circle cx="12" cy="17.2" r="2.2" fill="${ok ? '#68bf84' : '#f29e6d'}" stroke="none"/><path d="M12 10.5 V16.5" stroke="${ok ? '#388552' : '#d96b38'}" stroke-width="2"/></svg>`;
                     const makeCleanSparkle = (ok) => `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="${ok ? '#388552' : '#2f8296'}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 L11.6 8.4 L16.5 10 L11.6 11.6 L10 16.5 L8.4 11.6 L3.5 10 L8.4 8.4 Z" fill="${ok ? '#f7e2a0' : '#d4f0f5'}"/><path d="M18.5 13.5 L19.3 16 L21.8 16.8 L19.3 17.6 L18.5 20.1 L17.7 17.6 L15.2 16.8 L17.7 16 Z" fill="${ok ? '#cbead5' : '#fae1c3'}"/></svg>`;
 
-                    const svgWmClipboard = `<svg class="w-12 h-12 doodle-wm" viewBox="0 0 48 48" fill="none" stroke="#4c9967" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="9" width="28" height="33" rx="6" fill="#ccecd7"/><rect x="17" y="5" width="14" height="7" rx="3" fill="#ffffff"/><path d="M17 24 L22 29 L32 18" stroke-width="3"/></svg>`;
+
                     const svgWmThermo = (strokeCol, bulbCol, sizeCls = 'w-11 h-11') => `<svg class="${sizeCls} doodle-wm" viewBox="0 0 48 48" fill="none" stroke="${strokeCol}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M29 28.5 V11 A5 5 0 0 0 19 11 V28.5 A8.5 8.5 0 1 0 29 28.5 Z" fill="#ffffff"/><circle cx="24" cy="34.5" r="4.6" fill="${bulbCol}" stroke="none"/><path d="M24 20 V33" stroke="${bulbCol}" stroke-width="3.2"/><path d="M31 14 H34 M31 19 H33.5 M31 24 H34" stroke-width="2"/></svg>`;
-                    const svgWmSnowflake = `<svg class="w-14 h-14 doodle-wm" viewBox="0 0 56 56" fill="none" stroke="#3d9fb3" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(28 28)"><path d="M0 -20 V20 M-17.3 -10 L17.3 10 M-17.3 10 L17.3 -10"/><path d="M-4.5 -14.5 L0 -10 L4.5 -14.5 M-4.5 14.5 L0 10 L4.5 14.5"/><path d="M-14.5 -3 L-8.7 -5 L-10.5 -11 M14.5 3 L8.7 5 L10.5 11"/><path d="M-10.5 11 L-8.7 5 L-14.5 3 M10.5 -11 L8.7 -5 L14.5 -3"/><circle cx="0" cy="0" r="4.2" fill="#d9f4f9"/><circle cx="0" cy="-21" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="0" cy="21" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="-18.2" cy="-10.5" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="18.2" cy="10.5" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="-18.2" cy="10.5" r="2.2" fill="#bceaf2" stroke="none"/><circle cx="18.2" cy="-10.5" r="2.2" fill="#bceaf2" stroke="none"/></g></svg>`;
+
 
                     container.innerHTML = `
                     <div class="pb-6">
@@ -446,7 +493,7 @@ const detailsHtml = group.items.map((log, idx) => {
                                         <div class="grid grid-cols-2 gap-1 w-full relative z-10">${allPatrolSlotsHtml}</div>
                                     </div>
 
-                                    <div onclick="window.switchTab('patrol'); setTimeout(window.openTempModal, 150);" class="doodle-tile doodle-tile-sky p-2 flex flex-col justify-between cursor-pointer relative overflow-hidden">
+                                    <div onclick="window.jumpToPatrolSlot('${curSlot}', true)" class="doodle-tile doodle-tile-sky p-2 flex flex-col justify-between cursor-pointer relative overflow-hidden">
                                         ${svgWmThermo('#4d93c4', '#72b6e3', 'w-12 h-12')}
                                         <div class="flex items-center justify-between w-full mb-1 relative z-10">
                                             <span class="text-[10.5px] font-black text-[#2b658c]">溫度記錄</span>
@@ -489,13 +536,13 @@ ${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.len
                                             ${!businessReady ? `<div class="text-[9.5px] text-[#c4526d] font-bold truncate" title="缺號: ${missingBusinessStalls.join(', ')}">缺: <span class="font-mono">${missingBusinessStalls.join(', ')}</span></div>` : `<div class="text-[9.5px] text-[#2e6b43] font-bold truncate">已全部拍攝齊全！</div>`}
                                         </div>
 
-                                        <div onclick="window.jumpToGalleryCategory('開工-雞相')" class="doodle-tile ${chickenReady ? 'doodle-tile-mint' : 'doodle-tile-lavender'} p-2 flex flex-col justify-between cursor-pointer" title="點擊前往圖庫「營業相」分類">
+                                        <div onclick="window.jumpToGalleryCategory('開工-雞相')" class="doodle-tile ${chickenReady ? 'doodle-tile-mint' : 'doodle-tile-lavender'} p-2 flex flex-col justify-between cursor-pointer" title="點擊前往圖庫「開工-雞相」分類">
                                             <div class="flex items-center justify-between gap-1 mb-1">
                                                 <span class="font-black text-slate-800 text-[10.5px] flex items-center gap-1 truncate">
                                                     ${makeLeafIcon(chickenReady)}
                                                     <span class="truncate">開工-雞相</span>
                                                 </span>
-                                                ${renderCheckBadge(uploadedChickenCodes.size, 4, chickenReady, 'bg-white text-[#5f598f] border-[#b5aed8]')}
+                                                ${renderCheckBadge(uploadedChickenCodes.size, STANDARD_CHICKEN_STALLS.length, chickenReady, 'bg-white text-[#5f598f] border-[#b5aed8]')}
                                             </div>
                                             ${!chickenReady ? `<div class="text-[9.5px] text-[#c4526d] font-bold truncate" title="缺號: ${missingChickenStalls.join(', ')}">缺: <span class="font-mono">${missingChickenStalls.join(', ')}</span></div>` : `<div class="text-[9.5px] text-[#2e6b43] font-bold truncate">已全部拍攝齊全！</div>`}
                                         </div>
@@ -530,7 +577,7 @@ ${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.len
                                     <div class="grid grid-cols-2 gap-1.5">
                                         <div onclick="window.jumpToGalleryCategory('提早收工')" class="doodle-tile p-2 flex items-center justify-between cursor-pointer" title="點擊前往圖庫「提早收工」分類">
                                             <span class="text-slate-700 font-black text-[10.5px]">提早收工</span>
-                                            <span class="font-mono font-black text-[#b8682d] bg-[#fef5ea] border border-[#e6b889] px-2 py-0.5 rounded-full text-[10px] leading-none">${earlyCloseCount} 個</span>
+                                            <span class="font-mono font-black text-[#b8682d] bg-[#fef5ea] border border-[#e6b889] px-2 py-0.5 rounded-full text-[10px] leading-none">${earlyCloseStallCount} 檔${earlyCloseCount > earlyCloseStallCount ? ` / ${earlyCloseCount} 張` : ''}</span>
                                         </div>
 
                                         <div onclick="window.jumpToGalleryCategory('清潔')" class="doodle-tile ${cleanReady ? 'doodle-tile-mint' : 'doodle-tile-cyan'} p-2 flex flex-col justify-between cursor-pointer" title="點擊前往圖庫「清潔」分類">
@@ -539,9 +586,9 @@ ${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.len
                                                     ${makeCleanSparkle(cleanReady)}
                                                     <span class="truncate">清潔相</span>
                                                 </span>
-                                                ${renderCheckBadge(uploadedCleanCodes.size, 6, cleanReady, 'bg-white text-[#257282] border-[#7ccbd8]')}
+                                                ${renderCheckBadge(uploadedCleanCodes.size, STANDARD_CLEAN_STALLS.length, cleanReady, 'bg-white text-[#257282] border-[#7ccbd8]')}
                                             </div>
-                                            ${!cleanReady && missingCleanStalls.length > 0 ? `<div class="text-[9.5px] text-[#c4526d] font-bold truncate" title="缺號: ${missingCleanStalls.join(', ')}">未齊: <span class="font-mono">${missingCleanStalls.join(', ')}</span></div>` : `<div class="text-[9.5px] text-[#2e6b43] font-bold truncate">6 檔已全部拍齊！</div>`}
+                                            ${!cleanReady && missingCleanStalls.length > 0 ? `<div class="text-[9.5px] text-[#c4526d] font-bold truncate" title="缺號: ${missingCleanStalls.join(', ')}">未齊: <span class="font-mono">${missingCleanStalls.join(', ')}</span></div>` : `<div class="text-[9.5px] text-[#2e6b43] font-bold truncate">${STANDARD_CLEAN_STALLS.length} 檔已全部拍齊！</div>`}
                                         </div>
                                     </div>
                                 </div>

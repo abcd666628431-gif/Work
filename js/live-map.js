@@ -86,6 +86,7 @@ window.updateMapSimulation = () => {
             });
 
 const isCleanRole = window.currentMapRole === 'clean';
+            $('mapMyDutyBtn')?.classList.toggle('hidden', isCleanRole);
             memberSchedules = _resolvedSchedules.filter(s => s && s.name && teamMembers.includes(s.name));
 
             const toDayMins = (tStr) => {

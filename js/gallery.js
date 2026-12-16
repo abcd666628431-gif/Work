@@ -2836,6 +2836,7 @@ const timeStr = item.time || '12:00';
             const targetCat = (mapped && galleryCategories.includes(mapped)) ? mapped : '全部';
             const searchInp = $('gallerySearchInput');
             if (searchInp && searchInp.value) searchInp.value = '';
+            $('gallerySearchClearBtn')?.classList.add('hidden');
             currentGalleryCategory = targetCat;
             window._lastRenderCategory = '';
             window._lastRenderFingerprint = '';
