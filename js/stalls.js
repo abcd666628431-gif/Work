@@ -245,9 +245,14 @@
                         resolve(loadedAny);
                     };
                     tx.onerror = () => resolve(false);
-                }).then(loadedAny => {
-                    if (loadedAny && !$('closingPage')?.classList.contains('hidden') && $('stallQueryInput')?.value.trim()) {
-                        window.searchStall();
+}).then(loadedAny => {
+                    if (loadedAny) {
+                        if (!$('closingPage')?.classList.contains('hidden') && $('stallQueryInput')?.value.trim()) {
+                            window.searchStall();
+                        }
+                        if (!$('patrolPage')?.classList.contains('hidden')) {
+                            window.renderPatrol?.();
+                        }
                     }
                 });
             } catch (e) {
@@ -276,7 +281,9 @@
                 const docKey = `stall_owner_photos_${prefix}`;
                 await syncConfig(docKey, { photos: { [stallKey]: photoDataUrl }, updatedAt: Date.now() }, true);
 
-                window.searchStall();
+                window.searchStall?.();
+                if (!$('patrolPage')?.classList.contains('hidden')) window.renderPatrol?.();
+                window.refreshPatrolOwnerPhotoModal?.(stallKey);
                 window.showToast(`✅ 已更新 ${stallKey} 檔主相片！`);
             } catch (err) {
                 console.error('檔主相片上傳失敗:', err);
@@ -296,7 +303,9 @@
                 if (currentUser && db && navigator.onLine) {
                     setDoc(cfgDoc(docKey), { photos: { [stallKey]: deleteField() }, updatedAt: Date.now() }, { merge: true }).catch(() => {});
                 }
-                window.searchStall();
+                window.searchStall?.();
+                if (!$('patrolPage')?.classList.contains('hidden')) window.renderPatrol?.();
+                window.refreshPatrolOwnerPhotoModal?.(stallKey);
                 window.showToast(`🗑️ 已移除 ${stallKey} 檔主相片`);
             });
         };

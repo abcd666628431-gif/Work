@@ -5339,8 +5339,15 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                         }
                     });
 
-                    if (changed && !$('closingPage')?.classList.contains('hidden') && $('stallQueryInput')?.value.trim()) {
-                        window.searchStall();
+if (changed) {
+                        if (!$('closingPage')?.classList.contains('hidden') && $('stallQueryInput')?.value.trim()) {
+                            window.searchStall();
+                        }
+                        if (!$('patrolPage')?.classList.contains('hidden')) {
+                            window.renderPatrol?.();
+                        }
+                        const openModalKey = document.getElementById('patrolOwnerPhotoModal')?.dataset?.stallKey;
+                        if (openModalKey) window.refreshPatrolOwnerPhotoModal?.(openModalKey);
                     }
                 });
             });

@@ -578,9 +578,12 @@ window.openMyDutyModal = () => {
                 modal.onclick = (e) => { if (e.target === modal) window.closeMyDutyModal(); };
                 modal.innerHTML = `
                     <div class="bg-white rounded-2xl w-full max-w-[420px] max-h-[88vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
-                        <div class="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80 shrink-0">
+<div class="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/80 shrink-0">
                             <h3 class="text-sm font-black text-slate-800 flex items-center gap-1.5"><i data-lucide="route" class="w-4 h-4 text-blue-600"></i>我的今日崗位</h3>
-                            <button type="button" onclick="window.closeMyDutyModal()" class="w-7 h-7 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button>
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="window.testWecomHandoverNotify()" class="px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-black active:scale-95 transition-all cursor-pointer">測試推送</button>
+                                <button type="button" onclick="window.closeMyDutyModal()" class="w-7 h-7 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button>
+                            </div>
                         </div>
                         <div id="myDutyChips" class="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2 bg-white shrink-0"></div>
                         <div id="myDutyBody" class="px-1.5 pb-3 pt-2 overflow-y-auto scrollbar-hide flex-1"></div>
@@ -1097,8 +1100,430 @@ const swapIconSize = isCur ? 'w-[22px] h-3' : 'w-[18px] h-2.5';
                 }
             }
 
-            const prevScrollTop = bodyEl.scrollTop;
+const prevScrollTop = bodyEl.scrollTop;
             bodyEl.innerHTML = bodyHtml;
             bodyEl.scrollTop = prevScrollTop;
             requestAnimationFrame(() => window.drawMyDutyMetroTrack?.());
         };
+
+        // === 企業微信 Webhook：客服組提前 15 分鐘換崗提醒（走 Cloudflare Worker 轉發） ===
+        window.WECOM_NOTIFY_PROXY_URL = 'https://summer-cherry-d66e.abcd666628431.workers.dev';
+        window._wecomHandoverSentMap = getLocal('work_cache_wecom_handover_sent', {});
+
+        window._formatWecomSlotTime = window._formatWecomSlotTime || ((timeStr) => {
+            const [hRaw, mRaw] = String(timeStr || '0:0').split(':').map(Number);
+            const h = isNaN(hRaw) ? 0 : hRaw;
+            const m = isNaN(mRaw) ? 0 : mRaw;
+            const period = h < 12 ? '上午' : (h === 12 ? '中午' : (h < 18 ? '下午' : '晚上'));
+            const h12 = h === 0 ? 12 : (h > 12 ? h - 12 : h);
+            return m > 0 ? `${period}${h12}點${m}分` : `${period}${h12}點`;
+        });
+
+        window.sendWecomNotification = async (content, mentionedMobileList = []) => {
+            const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
+            if (!url) return false;
+            try {
+                const mobiles = Array.from(new Set((mentionedMobileList || []).filter(Boolean)));
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        content,
+                        mentioned_mobile_list: mobiles
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || (typeof data.errcode === 'number' && data.errcode !== 0)) {
+                    console.error('[WeCom] 通知發送失敗：', res.status, data);
+                    window.showToast?.(`⚠️ 推送失敗：${data.errmsg || ('HTTP ' + res.status)}`, true);
+                    return false;
+                }
+                return true;
+            } catch (err) {
+                console.error('[WeCom] 通知發送異常：', err);
+                window.showToast?.('⚠️ 發送異常，請看主控台（F12）', true);
+                return false;
+            }
+        };
+
+        window.checkCsWecomHandoverReminders = async (forceTimeStr = null) => {
+            try {
+                if (typeof isFastForwarding !== 'undefined' && isFastForwarding && !forceTimeStr) return false;
+                if (typeof timeOffset !== 'undefined' && timeOffset !== 0 && !forceTimeStr) return false;
+
+                const all = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
+                if (!all.length) return false;
+
+                const today = getNowInputStrs().date;
+                const now = window.getNow();
+                const curMins = now.getHours() * 60 + now.getMinutes();
+
+                // 篩選客服組現場崗位（排除休息 pt_7 與客服室 pt_1）
+                const fieldShifts = all.filter(s => s.loc !== 'pt_7' && s.loc !== 'pt_1');
+                const groupedByStart = new Map();
+
+                fieldShifts.forEach(s => {
+                    const diff = s.sM - curMins;
+                    const hit = forceTimeStr ? (s.start === forceTimeStr) : (diff >= 14 && diff <= 15);
+                    if (!hit) return;
+                    if (!groupedByStart.has(s.start)) groupedByStart.set(s.start, []);
+                    groupedByStart.get(s.start).push(s);
+                });
+
+                let sentAny = false;
+                for (const [startStr, list] of groupedByStart.entries()) {
+                    const sentKey = `${today}|${startStr}`;
+                    if (!forceTimeStr && window._wecomHandoverSentMap?.[sentKey]) continue;
+
+                    const lines = [];
+                    const mentionNames = new Set();
+
+                    list.forEach(s => {
+                        const locName = DUTY_LOC_STYLE[s.loc]?.name || s.loc;
+                        const prev = fieldShifts.find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
+                        mentionNames.add(s.name);
+                        if (prev) {
+                            mentionNames.add(prev.name);
+                            lines.push(`- ${locName}：${s.name} 接替 ${prev.name}（${s.start}–${s.end}）`);
+                        } else {
+                            lines.push(`- ${locName}：${s.name}（${s.start}–${s.end}，無人接替直接上崗）`);
+                        }
+                    });
+
+                    if (!lines.length) continue;
+
+                    const mobiles = [];
+                    mentionNames.forEach(name => {
+                        const prof = window.getMemberProfile ? window.getMemberProfile(name) : null;
+                        const phone = String(prof?.phone || '').replace(/[^\d+]/g, '').trim();
+                        if (phone) mobiles.push(phone);
+                    });
+
+                    const headerTime = window._formatWecomSlotTime(startStr);
+                    const content = `⏰【15 分鐘後換崗位提醒｜${headerTime}】\n\n${lines.join('\n')}`;
+
+                    if (!forceTimeStr) {
+                        window._wecomHandoverSentMap = window._wecomHandoverSentMap || {};
+                        window._wecomHandoverSentMap[sentKey] = Date.now();
+                        safeSetLocal('work_cache_wecom_handover_sent', window._wecomHandoverSentMap);
+                        syncConfig('wecom_handover_sent', { sent: { [sentKey]: window._wecomHandoverSentMap[sentKey] } }, true);
+                    }
+
+                    const ok = await window.sendWecomNotification(content, mobiles);
+                    if (ok) {
+                        sentAny = true;
+                        if (forceTimeStr) window.showToast?.(`✅ 已送出 ${startStr} 換崗提醒測試`);
+                    }
+                }
+                return sentAny;
+            } catch (err) {
+                console.error('[WeCom] 檢查換崗提醒異常：', err);
+                return false;
+            }
+        };
+
+        window.testWecomHandoverNotify = async (timeStr = '') => {
+            const all = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
+            const fieldShifts = all.filter(s => s.loc !== 'pt_7' && s.loc !== 'pt_1');
+            if (!fieldShifts.length) {
+                window.showToast?.('⚠️ 今天沒有可測試的客服現場崗位', true);
+                return false;
+            }
+            let targetTime = String(timeStr || '').trim();
+            if (!targetTime) {
+                const handoverShift = fieldShifts.find(s =>
+                    fieldShifts.some(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1)
+                );
+                targetTime = (handoverShift || fieldShifts[0]).start;
+            }
+            window.showToast?.(`📤 正在測試推送 ${targetTime} 換崗提醒...`);
+            return await window.checkCsWecomHandoverReminders(targetTime);
+        };
+
+        if (!window._wecomHandoverTimer) {
+            window._wecomHandoverTimer = setInterval(() => {
+                window.checkCsWecomHandoverReminders();
+            }, 30000);
+        }
+
+        // === 企業微信 Webhook：客服組提前 15 分鐘換崗提醒 ===
+        window.WECOM_WEBHOOK_DIRECT_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=d69a3203-21bf-42b8-a2ec-8bc7aae0beab';
+        window._wecomHandoverSentMap = getLocal('work_cache_wecom_handover_sent', {});
+
+window._formatChineseSlotTime = window._formatChineseSlotTime || ((timeStr) => {
+            const [hRaw, mRaw] = String(timeStr || '0:0').split(':').map(Number);
+            const h = isNaN(hRaw) ? 0 : hRaw;
+            const m = isNaN(mRaw) ? 0 : mRaw;
+            const period = h < 12 ? '上午' : (h === 12 ? '中午' : (h < 18 ? '下午' : '晚上'));
+            const h12 = h === 0 ? 12 : (h > 12 ? h - 12 : h);
+            return m > 0 ? `${period}${h12}點${m}分` : `${period}${h12}點`;
+        });
+
+        window.sendWecomNotification = async (content, mentionedMobileList = []) => {
+            const url = (window.WECOM_WEBHOOK_DIRECT_URL || '').trim();
+            if (!url) return false;
+            try {
+                const mobiles = Array.from(new Set((mentionedMobileList || []).filter(Boolean)));
+                const payload = {
+                    msgtype: 'text',
+                    text: {
+                        content,
+                        ...(mobiles.length ? { mentioned_mobile_list: mobiles } : {})
+                    }
+                };
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (!res.ok) {
+                    console.error('[WeCom] 通知發送失敗，HTTP 狀態：', res.status);
+                    window.showToast?.(`⚠️ 測試推送失敗（HTTP ${res.status}）`, true);
+                    return false;
+                }
+                const data = await res.json().catch(() => ({}));
+                if (data && typeof data.errcode === 'number' && data.errcode !== 0) {
+                    console.error('[WeCom] 企業微信回傳錯誤：', data);
+                    window.showToast?.(`⚠️ 企業微信拒收：${data.errmsg || data.errcode}`, true);
+                    return false;
+                }
+                return true;
+            } catch (err) {
+                console.error('[WeCom] 通知發送異常（可能是 CORS 跨網域阻擋或網路問題）：', err);
+                window.showToast?.('⚠️ 瀏覽器直接呼叫被擋或連線失敗，請看主控台', true);
+                return false;
+            }
+        };
+
+        window.checkCsWecomHandoverReminders = async (forceTimeStr = null) => {
+            try {
+                if (typeof isFastForwarding !== 'undefined' && isFastForwarding && !forceTimeStr) return false;
+                if (typeof timeOffset !== 'undefined' && timeOffset !== 0 && !forceTimeStr) return false;
+
+                const all = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
+                if (!all.length) return false;
+
+                const today = getNowInputStrs().date;
+                const now = window.getNow();
+                const curMins = now.getHours() * 60 + now.getMinutes();
+
+                const fieldShifts = all.filter(s => s.loc !== 'pt_7' && s.loc !== 'pt_1');
+                const groupedByStart = new Map();
+
+                fieldShifts.forEach(s => {
+                    const diff = s.sM - curMins;
+                    const hit = forceTimeStr ? (s.start === forceTimeStr) : (diff >= 14 && diff <= 15);
+                    if (!hit) return;
+                    if (!groupedByStart.has(s.start)) groupedByStart.set(s.start, []);
+                    groupedByStart.get(s.start).push(s);
+                });
+
+                let sentAny = false;
+                for (const [startStr, list] of groupedByStart.entries()) {
+                    const sentKey = `${today}|${startStr}`;
+                    if (!forceTimeStr && window._wecomHandoverSentMap?.[sentKey]) continue;
+
+                    const lines = [];
+                    const mentionNames = new Set();
+
+                    list.forEach(s => {
+                        const locName = DUTY_LOC_STYLE[s.loc]?.name || s.loc;
+                        const prev = fieldShifts.find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
+                        mentionNames.add(s.name);
+                        if (prev) {
+                            mentionNames.add(prev.name);
+                            lines.push(`- ${locName}：${s.name} 接替 ${prev.name}（${s.start}–${s.end}）`);
+                        } else {
+                            lines.push(`- ${locName}：${s.name}（${s.start}–${s.end}，無人接替直接上崗）`);
+                        }
+                    });
+
+                    if (!lines.length) continue;
+
+                    const mobiles = [];
+                    mentionNames.forEach(name => {
+                        const prof = window.getMemberProfile ? window.getMemberProfile(name) : null;
+                        const phone = String(prof?.phone || '').replace(/[^\d+]/g, '').trim();
+                        if (phone) mobiles.push(phone);
+                    });
+
+const headerTime = window._formatChineseSlotTime(startStr);
+                    const content = `⏰【15 分鐘後換崗位提醒｜${headerTime}】\n\n${lines.join('\n')}`;
+
+                    if (!forceTimeStr) {
+                        window._wecomHandoverSentMap = window._wecomHandoverSentMap || {};
+                        window._wecomHandoverSentMap[sentKey] = Date.now();
+                        safeSetLocal('work_cache_wecom_handover_sent', window._wecomHandoverSentMap);
+                        syncConfig('wecom_handover_sent', { sent: { [sentKey]: window._wecomHandoverSentMap[sentKey] } }, true);
+                    }
+
+                    const ok = await window.sendWecomNotification(content, mobiles);
+                    if (ok) {
+                        sentAny = true;
+                        if (forceTimeStr) window.showToast?.(`✅ 已送出 ${startStr} 換崗提醒測試`);
+                    }
+                }
+                return sentAny;
+            } catch (err) {
+                console.error('[WeCom] 檢查換崗提醒異常：', err);
+                return false;
+            }
+        };
+
+        window.testWecomHandoverNotify = async (timeStr = '') => {
+            const all = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
+            const fieldShifts = all.filter(s => s.loc !== 'pt_7' && s.loc !== 'pt_1');
+            if (!fieldShifts.length) {
+                window.showToast?.('⚠️ 今天沒有可測試的客服現場崗位', true);
+                return false;
+            }
+            let targetTime = String(timeStr || '').trim();
+            if (!targetTime) {
+                const handoverShift = fieldShifts.find(s =>
+                    fieldShifts.some(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1)
+                );
+                targetTime = (handoverShift || fieldShifts[0]).start;
+            }
+            window.showToast?.(`📤 正在測試推送 ${targetTime} 換崗提醒...`);
+            return await window.checkCsWecomHandoverReminders(targetTime);
+        };
+
+        if (!window._wecomHandoverTimer) {
+            window._wecomHandoverTimer = setInterval(() => {
+                window.checkCsWecomHandoverReminders();
+            }, 30000);
+        }
+
+        // === 企業微信 Webhook：客服組提前 15 分鐘換崗提醒 ===
+        window.WECOM_WEBHOOK_DIRECT_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=d69a3203-21bf-42b8-a2ec-8bc7aae0beab';
+        window._wecomHandoverSentMap = getLocal('work_cache_wecom_handover_sent', {});
+
+        const _formatChineseSlotTime = (timeStr) => {
+            const [hRaw, mRaw] = String(timeStr || '0:0').split(':').map(Number);
+            const h = isNaN(hRaw) ? 0 : hRaw;
+            const m = isNaN(mRaw) ? 0 : mRaw;
+            const period = h < 12 ? '上午' : (h === 12 ? '中午' : (h < 18 ? '下午' : '晚上'));
+            const h12 = h === 0 ? 12 : (h > 12 ? h - 12 : h);
+            return m > 0 ? `${period}${h12}點${m}分` : `${period}${h12}點`;
+        };
+
+        window.sendWecomNotification = async (content, mentionedMobileList = []) => {
+            const url = (window.WECOM_WEBHOOK_DIRECT_URL || '').trim();
+            if (!url) return false;
+            try {
+                const mobiles = Array.from(new Set((mentionedMobileList || []).filter(Boolean)));
+                const payload = {
+                    msgtype: 'text',
+                    text: {
+                        content,
+                        ...(mobiles.length ? { mentioned_mobile_list: mobiles } : {})
+                    }
+                };
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (!res.ok) {
+                    console.error('[WeCom] 通知發送失敗，HTTP 狀態：', res.status);
+                    return false;
+                }
+                return true;
+            } catch (err) {
+                console.error('[WeCom] 通知發送異常：', err);
+                return false;
+            }
+        };
+
+        window.checkCsWecomHandoverReminders = async (forceTimeStr = null) => {
+            try {
+                if (typeof isFastForwarding !== 'undefined' && isFastForwarding && !forceTimeStr) return;
+                if (typeof timeOffset !== 'undefined' && timeOffset !== 0 && !forceTimeStr) return;
+
+                const all = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
+                if (!all.length) return;
+
+                const today = getNowInputStrs().date;
+                const now = window.getNow();
+                const curMins = now.getHours() * 60 + now.getMinutes();
+
+                // 篩選客服組現場崗位（排除休息 pt_7 與客服室 pt_1）
+                const fieldShifts = all.filter(s => s.loc !== 'pt_7' && s.loc !== 'pt_1');
+                const groupedByStart = new Map();
+
+                fieldShifts.forEach(s => {
+                    const diff = s.sM - curMins;
+                    const hit = forceTimeStr ? (s.start === forceTimeStr) : (diff >= 14 && diff <= 15);
+                    if (!hit) return;
+                    if (!groupedByStart.has(s.start)) groupedByStart.set(s.start, []);
+                    groupedByStart.get(s.start).push(s);
+                });
+
+                for (const [startStr, list] of groupedByStart.entries()) {
+                    const sentKey = `${today}|${startStr}`;
+                    if (!forceTimeStr && window._wecomHandoverSentMap?.[sentKey]) continue;
+
+                    const lines = [];
+                    const mentionNames = new Set();
+
+                    list.forEach(s => {
+                        const locName = DUTY_LOC_STYLE[s.loc]?.name || s.loc;
+                        const prev = fieldShifts.find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
+                        mentionNames.add(s.name);
+                        if (prev) {
+                            mentionNames.add(prev.name);
+                            lines.push(`- ${locName}：${s.name} 接替 ${prev.name}（${s.start}–${s.end}）`);
+                        } else {
+                            lines.push(`- ${locName}：${s.name}（${s.start}–${s.end}，無人接替直接上崗）`);
+                        }
+                    });
+
+                    if (!lines.length) continue;
+
+                    const mobiles = [];
+                    mentionNames.forEach(name => {
+                        const prof = window.getMemberProfile ? window.getMemberProfile(name) : null;
+                        const phone = String(prof?.phone || '').replace(/[^\d+]/g, '').trim();
+                        if (phone) mobiles.push(phone);
+                    });
+
+                    const headerTime = _formatChineseSlotTime(startStr);
+                    const content = `⏰【15 分鐘後換崗位提醒｜${headerTime}】\n\n${lines.join('\n')}`;
+
+                    if (!forceTimeStr) {
+                        window._wecomHandoverSentMap = window._wecomHandoverSentMap || {};
+                        window._wecomHandoverSentMap[sentKey] = Date.now();
+                        safeSetLocal('work_cache_wecom_handover_sent', window._wecomHandoverSentMap);
+                        syncConfig('wecom_handover_sent', { sent: { [sentKey]: window._wecomHandoverSentMap[sentKey] } }, true);
+                    }
+
+                    await window.sendWecomNotification(content, mobiles);
+                }
+            } catch (err) {
+                console.error('[WeCom] 檢查換崗提醒異常：', err);
+            }
+        };
+
+window.testWecomHandoverNotify = async (timeStr = '') => {
+            const all = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
+            const fieldShifts = all.filter(s => s.loc !== 'pt_7' && s.loc !== 'pt_1');
+            if (!fieldShifts.length) {
+                window.showToast?.('⚠️ 今天沒有可測試的客服現場崗位', true);
+                return false;
+            }
+            let targetTime = String(timeStr || '').trim();
+            if (!targetTime) {
+                const handoverShift = fieldShifts.find(s =>
+                    fieldShifts.some(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1)
+                );
+                targetTime = (handoverShift || fieldShifts[0]).start;
+            }
+            window.showToast?.(`📤 正在測試推送 ${targetTime} 換崗提醒...`);
+            return await window.checkCsWecomHandoverReminders(targetTime);
+        };
+
+        if (!window._wecomHandoverTimer) {
+            window._wecomHandoverTimer = setInterval(() => {
+                window.checkCsWecomHandoverReminders();
+            }, 30000);
+        }

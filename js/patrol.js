@@ -1419,6 +1419,93 @@ window.jumpToPatrolStall = (targetFloor, targetId) => {
         };
 
 
+const PATROL_OWNER_EMPTY_SVG = `
+            <svg class="w-5 h-5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10.5" cy="8.5" r="3.4"/>
+                <path d="M4.5 19c.6-3.2 3-5 6-5s5.4 1.8 6 5"/>
+                <path d="M18.5 7v5M16 9.5h5"/>
+            </svg>`;
+
+        window.closePatrolOwnerPhotoModal = () => {
+            document.getElementById('patrolOwnerPhotoModal')?.remove();
+        };
+
+        window.openPatrolOwnerPhotoModal = (stallKey) => {
+            const key = String(stallKey || '').toUpperCase();
+            if (!key) return;
+            const stall = (window.getPatrolStalls ? window.getPatrolStalls().find(s => s.id === key) : null)
+                || (window.getStallById ? window.getStallById(key) : null);
+            const info = window.getStallOwnerInfo ? window.getStallOwnerInfo(stall || { id: key }) : {
+                key,
+                ownerName: stall?.name || stall?.owner || '',
+                gender: stall?.gender || '',
+                stallType: stall?.type || ''
+            };
+            const ownerName = info.ownerName || '未登記';
+            const gender = info.gender || '';
+            const floorText = stall?.floor || '';
+            const typeText = info.stallType || stall?.type || '';
+            const shopName = stall?.shopName || (stall?.name && stall.name !== ownerName ? stall.name : '');
+            const photoUrl = window._stallOwnerPhotosMap?.[key] || '';
+            const safeKeyAttr = window.escAttr ? window.escAttr(key) : key;
+            const safeKeyJs = window.jsAttr ? window.jsAttr(key) : key;
+            const escFn = window.esc || ((v) => String(v || ''));
+
+            const genderBadge = gender
+                ? `<span class="${gender === '男' ? 'bg-blue-600' : 'bg-rose-500'} text-white text-xs font-black px-1.5 py-0.5 rounded-md leading-none shrink-0">${escFn(gender)}</span>`
+                : '';
+
+            const subParts = [floorText, typeText, shopName].filter(Boolean);
+            const previewHtml = photoUrl
+                ? `<img src="${photoUrl}" alt="${escFn(ownerName)}" class="w-56 h-56 rounded-2xl object-cover border-2 border-slate-200 shadow-md bg-slate-50 mx-auto">`
+                : `<div class="w-56 h-56 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center gap-2 text-slate-400 mx-auto">
+                       <svg class="w-12 h-12 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.8"/><path d="M5 19.5c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/></svg>
+                       <span class="text-xs font-bold">尚未上傳檔主頭像</span>
+                   </div>`;
+
+            document.getElementById('patrolOwnerPhotoModal')?.remove();
+            const modalHtml = `
+            <div id="patrolOwnerPhotoModal" data-stall-key="${safeKeyAttr}"
+                class="fixed inset-0 bg-slate-900/65 backdrop-blur-sm z-[9900] flex items-center justify-center p-4"
+                onclick="if(event.target === this) window.closePatrolOwnerPhotoModal()">
+                <div class="bg-white rounded-2xl w-full max-w-[310px] shadow-2xl border border-slate-200 overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <div class="px-4 py-3 border-b border-slate-100 bg-slate-50/80 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="bg-slate-950 text-white text-xs font-black px-1.5 py-0.5 rounded-md leading-none shrink-0">${escFn(key)}</span>
+                                ${genderBadge}
+                                <span class="text-base font-black text-slate-900 truncate">${escFn(ownerName)}</span>
+                            </div>
+                            ${subParts.length ? `<div class="text-[11px] font-bold text-slate-500 mt-1 truncate">${escFn(subParts.join(' · '))}</div>` : ''}
+                        </div>
+                        <button type="button" onclick="window.closePatrolOwnerPhotoModal()" class="w-7 h-7 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-400 shrink-0" title="關閉">
+                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                        </button>
+                    </div>
+                    <div class="p-4 flex flex-col items-center">
+                        ${previewHtml}
+                        <div class="w-full mt-4 flex items-center gap-2">
+                            <label class="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black text-center cursor-pointer shadow-xs active:scale-95 transition-all">
+                                ${photoUrl ? '拍照／更換頭像' : '拍照／上傳頭像'}
+                                <input type="file" accept="image/*" class="hidden" onchange="window.handleUploadStallOwnerPhoto('${safeKeyJs}', this)">
+                            </label>
+                            ${photoUrl ? `<button type="button" onclick="window.deleteStallOwnerPhoto('${safeKeyJs}')" class="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-black active:scale-95 transition-all shrink-0">移除</button>` : ''}
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
+        };
+
+        window.refreshPatrolOwnerPhotoModal = (stallKey) => {
+            const modal = document.getElementById('patrolOwnerPhotoModal');
+            if (!modal) return;
+            const currentKey = String(modal.dataset.stallKey || '').toUpperCase();
+            if (!stallKey || currentKey === String(stallKey).toUpperCase()) {
+                window.openPatrolOwnerPhotoModal(currentKey);
+            }
+        };
+
         window.buildPatrolCardHtml = (stall, idx) => {
             const cardBg = 'bg-slate-100 border-slate-300 shadow-none';
             const cardUnfilledBg = 'bg-white border-amber-400 shadow-sm';
@@ -1439,15 +1526,18 @@ window.jumpToPatrolStall = (targetFloor, targetId) => {
             const S = scale === '150' ? {
                 card: 'p-2 px-2.5 gap-1.5 w-full', id: 'text-[27px] px-1.5 py-0.5 rounded-lg', gender: 'text-[18px] px-1.5 py-0.5',
                 name: 'text-sm font-black', sub: 'text-[11px]', badge: 'text-[10px] px-1.5 py-0.5',
-                btn: 'w-10 h-10 rounded-lg', btnMain: 'text-sm', btnSub: 'text-[9px] mt-0.5 scale-90', layout: 'stack'
+                btn: 'w-10 h-10 rounded-lg', btnMain: 'text-sm', btnSub: 'text-[9px] mt-0.5 scale-90',
+                avatar: 'w-12 h-12 rounded-xl', layout: 'stack'
             } : scale === '125' ? {
                 card: 'p-2 px-2.5 gap-1.5 w-full', id: 'text-[22.5px] px-1.5 py-0.5 rounded-md', gender: 'text-[15px] px-1 py-0.5',
                 name: 'text-sm font-black', sub: 'text-[11px]', badge: 'text-[10px] px-1.5 py-0.5',
-                btn: 'w-10 h-10 rounded-lg', btnMain: 'text-sm', btnSub: 'text-[9px] mt-0.5 scale-90', layout: 'stack'
-            } : {
+                btn: 'w-10 h-10 rounded-lg', btnMain: 'text-sm', btnSub: 'text-[9px] mt-0.5 scale-90',
+                avatar: 'w-11 h-11 rounded-xl', layout: 'stack'
+} : {
                 card: 'p-2 px-2 gap-1 w-full', id: 'text-lg px-1.5 py-0.5 rounded-md', gender: 'text-xs px-1 py-0.5',
                 name: 'text-sm font-black', sub: 'text-[11px]', badge: 'text-[10px] px-1.5 py-0.5',
-                btn: 'w-10 h-10 rounded-lg', btnMain: 'text-sm', btnSub: 'text-[9px] mt-0.5 scale-90', layout: 'inline'
+                btn: 'w-10 h-10 rounded-lg', btnMain: 'text-sm', btnSub: 'text-[9px] mt-0.5 scale-90',
+                avatar: 'w-[30px] h-[30px] rounded-lg', layout: 'inline'
             };
 
             const genderTagScaled = stall.gender === '男'
@@ -1474,33 +1564,63 @@ window.jumpToPatrolStall = (targetFloor, targetId) => {
                 </div>`;
 
             const safeName = window.esc ? window.esc(stall.name || '無') : (stall.name || '無');
+            const ownerInfo = window.getStallOwnerInfo ? window.getStallOwnerInfo(stall) : { key: stall.id };
+            const stallKey = String(ownerInfo?.key || stall.id || '').toUpperCase();
+            const safeStallKey = window.jsAttr ? window.jsAttr(stallKey) : stallKey;
+            const photoUrl = window._stallOwnerPhotosMap?.[stallKey] || '';
+            const photoBorderCls = stall.gender === '男'
+                ? 'border-blue-300'
+                : (stall.gender === '女' ? 'border-rose-300' : 'border-slate-300');
+            const emptyToneCls = stall.gender === '男'
+                ? 'bg-blue-50/70 border-blue-200 text-blue-400 hover:border-blue-400 hover:text-blue-600'
+                : (stall.gender === '女'
+                    ? 'bg-rose-50/70 border-rose-200 text-rose-400 hover:border-rose-400 hover:text-rose-600'
+                    : 'bg-slate-50 border-slate-300 text-slate-400 hover:border-slate-400 hover:text-slate-600');
+
+const ownerAvatarHtml = photoUrl
+                ? `<button type="button" onclick="event.stopPropagation(); window.openPatrolOwnerPhotoModal('${safeStallKey}')"
+                       class="${S.avatar} shrink-0 overflow-hidden border-2 ${photoBorderCls} bg-slate-50 shadow-2xs active:scale-95 transition-all cursor-zoom-in"
+                       title="點擊放大或更換檔主頭像">
+                       <img src="${photoUrl}" alt="${safeName}" class="w-full h-full object-cover block pointer-events-none">
+                   </button>`
+                : `<button type="button" onclick="event.stopPropagation(); window.openPatrolOwnerPhotoModal('${safeStallKey}')"
+                       class="${S.avatar} shrink-0 border border-dashed ${emptyToneCls} flex items-center justify-center active:scale-95 transition-all"
+                       title="點擊上傳檔主頭像">
+                       ${PATROL_OWNER_EMPTY_SVG}
+                   </button>`;
 
             if (S.layout === 'stack') {
                 return `
                 <div id="patrol-card-${stall.floor}-${stall.id}" class="${S.card} rounded-2xl border transition-all flex items-center justify-between ${isFilled ? cardBg : cardUnfilledBg}">
-                    <div class="flex flex-col justify-center min-w-0 flex-1 pr-2 ${isFilled ? 'opacity-45' : ''}">
-                        <div class="flex items-center gap-1 mb-0.5">
-                            <span class="bg-slate-950 text-white font-black ${S.id} shrink-0 shadow-xs leading-none tracking-tighter">${stall.id}</span>
-                            ${genderTagScaled}
+                    <div class="flex items-center gap-2 min-w-0 flex-1 pr-1.5 ${isFilled ? 'opacity-45' : ''}">
+                        <div class="flex flex-col justify-center min-w-0">
+                            <div class="flex items-center gap-1 mb-0.5">
+                                <span class="bg-slate-950 text-white font-black ${S.id} shrink-0 shadow-xs leading-none tracking-tighter">${stall.id}</span>
+                                ${genderTagScaled}
+                            </div>
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="${S.sub} text-slate-500 font-bold truncate shrink-0">${stall.floor} · ${stall.type}</span>
+                                <span class="${S.name} font-black text-slate-900 truncate">${safeName}</span>
+                            </div>
                         </div>
-                        <div class="flex items-center gap-1.5 min-w-0">
-                            <span class="${S.sub} text-slate-500 font-bold truncate shrink-0">${stall.floor} · ${stall.type}</span>
-                            <span class="${S.name} font-black text-slate-900 truncate">${safeName}</span>
-                        </div>
+                        ${ownerAvatarHtml}
                     </div>
                     ${btnsHtml}
                 </div>`;
             }
 
-            return `
+return `
             <div id="patrol-card-${stall.floor}-${stall.id}" class="${S.card} rounded-2xl border transition-all flex items-center justify-between ${isFilled ? cardBg : cardUnfilledBg}">
-                <div class="flex flex-col justify-center min-w-0 pr-1 flex-1 ${isFilled ? 'opacity-45' : ''}">
-                    <div class="flex items-center gap-1 mb-0.5 min-w-0">
+                <div class="flex flex-col justify-center min-w-0 pr-1 flex-1 -mt-1 -mb-1.5 ${isFilled ? 'opacity-45' : ''}">
+                    <div class="flex items-center gap-1 min-w-0">
                         <span class="bg-slate-950 text-white font-black ${S.id} shrink-0 shadow-xs leading-none tracking-tighter">${stall.id}</span>
                         ${genderTagScaled}
-                        <span class="${S.name} font-black text-slate-900 truncate ml-0.5">${safeName}</span>
+                        <span class="${S.name} font-black text-slate-900 leading-none truncate ml-0.5">${safeName}</span>
                     </div>
-                    <div class="${S.sub} text-slate-500 font-bold truncate pl-0.5">${stall.floor} · ${stall.type}</div>
+                    <div class="flex items-center gap-2.5 -mt-0.5 min-w-0 pl-0.5">
+                        <span class="${S.sub} text-slate-500 font-bold truncate">${stall.floor} · ${stall.type}</span>
+                        ${ownerAvatarHtml}
+                    </div>
                 </div>
                 ${btnsHtml}
             </div>`;
@@ -1545,7 +1665,10 @@ window.jumpToPatrolStall = (targetFloor, targetId) => {
             }
         };
 
-        window.renderPatrol = () => {
+window.renderPatrol = () => {
+            if (!window._stallPhotosHydrated && typeof window.hydrateStallOwnerPhotosFromIDB === 'function') {
+                window.hydrateStallOwnerPhotosFromIDB();
+            }
             const stalls = window.getFilteredPatrolStalls();
             window.updatePatrolProgressUI();
             const container = $('patrolCardList');
