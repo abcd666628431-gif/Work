@@ -581,6 +581,7 @@ window.openMyDutyModal = () => {
 <div class="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/80 shrink-0">
                             <h3 class="text-sm font-black text-slate-800 flex items-center gap-1.5"><i data-lucide="route" class="w-4 h-4 text-blue-600"></i>我的今日崗位</h3>
                             <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="window.openWecomFormatModal()" class="px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-black active:scale-95 transition-all cursor-pointer">@與格式</button>
                                 <button type="button" onclick="window.testWecomHandoverNotify()" class="px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-black active:scale-95 transition-all cursor-pointer">測試推送</button>
                                 <button type="button" onclick="window.closeMyDutyModal()" class="w-7 h-7 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button>
                             </div>
@@ -1106,9 +1107,42 @@ const prevScrollTop = bodyEl.scrollTop;
             requestAnimationFrame(() => window.drawMyDutyMetroTrack?.());
         };
 
-        // === 企業微信 Webhook：客服組提前 15 分鐘換崗提醒（走 Cloudflare Worker 轉發） ===
+// === 企業微信 Webhook：客服組提前 15 分鐘換崗提醒（走 Cloudflare Worker 轉發） ===
         window.WECOM_NOTIFY_PROXY_URL = 'https://summer-cherry-d66e.abcd666628431.workers.dev';
         window._wecomHandoverSentMap = getLocal('work_cache_wecom_handover_sent', {});
+
+        const DEFAULT_WECOM_CONFIG = {
+            showMentionLine: true,
+            defaultSuffix: '(全職-客戶服務員-街市)',
+            customText: '⏰【15 分鐘後換崗位提醒｜{slotTime}】\n\n{items}{mentions}',
+            targets: {} // { [name]: 'CS011-2-譚建安-66131727' }
+        };
+
+        window.getWecomNotifyConfig = () => {
+            const saved = getLocal('work_cache_wecom_notify_config', null);
+            return {
+                showMentionLine: saved?.showMentionLine !== undefined ? !!saved.showMentionLine : DEFAULT_WECOM_CONFIG.showMentionLine,
+                defaultSuffix: saved?.defaultSuffix !== undefined ? String(saved.defaultSuffix) : DEFAULT_WECOM_CONFIG.defaultSuffix,
+                customText: saved?.customText !== undefined ? String(saved.customText) : DEFAULT_WECOM_CONFIG.customText,
+                targets: {
+                    ...(saved?.targets && typeof saved.targets === 'object' ? saved.targets : {})
+                }
+            };
+        };
+
+        window.saveWecomNotifyConfig = (nextCfg) => {
+            const merged = {
+                showMentionLine: nextCfg?.showMentionLine !== undefined ? !!nextCfg.showMentionLine : true,
+                defaultSuffix: nextCfg?.defaultSuffix !== undefined ? String(nextCfg.defaultSuffix) : '',
+                customText: nextCfg?.customText !== undefined ? String(nextCfg.customText) : DEFAULT_WECOM_CONFIG.customText,
+                targets: {
+                    ...(nextCfg?.targets && typeof nextCfg.targets === 'object' ? nextCfg.targets : {})
+                }
+            };
+            safeSetLocal('work_cache_wecom_notify_config', merged);
+            syncConfig('wecom_notify_config', { config: merged }, true);
+            return merged;
+        };
 
         window._formatWecomSlotTime = window._formatWecomSlotTime || ((timeStr) => {
             const [hRaw, mRaw] = String(timeStr || '0:0').split(':').map(Number);
@@ -1119,18 +1153,67 @@ const prevScrollTop = bodyEl.scrollTop;
             return m > 0 ? `${period}${h12}點${m}分` : `${period}${h12}點`;
         });
 
-        window.sendWecomNotification = async (content, mentionedMobileList = []) => {
+        window.getWecomMemberLabel = (name, cfg = null) => {
+            const c = cfg || window.getWecomNotifyConfig();
+            const rawLabel = String(c.targets?.[name] || name || '').trim().replace(/^@+/, '');
+            return rawLabel || name;
+        };
+
+        window.buildWecomHandoverPayload = (startStr, list, allFieldShifts, cfg = null) => {
+            const c = cfg || window.getWecomNotifyConfig();
+            const lines = [];
+            const mentionLabels = new Set();
+            const suffix = String(c.defaultSuffix || '').trim();
+
+            const addMember = (name) => {
+                if (!name) return;
+                mentionLabels.add(window.getWecomMemberLabel(name, c));
+            };
+
+            (list || []).forEach(s => {
+                const locName = DUTY_LOC_STYLE[s.loc]?.name || s.loc;
+                const prev = (allFieldShifts || []).find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
+                addMember(s.name);
+                if (prev) {
+                    addMember(prev.name);
+                    lines.push(`- ${locName}：${s.name} 接替 ${prev.name}（${s.start}–${s.end}）`);
+                } else {
+                    lines.push(`- ${locName}：${s.name}（${s.start}–${s.end}，無人接替直接上崗）`);
+                }
+            });
+
+            const slotTime = window._formatWecomSlotTime(startStr);
+            const mentionText = (c.showMentionLine && mentionLabels.size)
+                ? `\n\n提醒對象：${Array.from(mentionLabels).map(lbl => `@${lbl}${suffix}`).join(' ')}`
+                : '';
+
+            const tpl = String(c.customText || DEFAULT_WECOM_CONFIG.customText);
+            const hasItems = tpl.includes('{items}');
+            const hasMentions = tpl.includes('{mentions}');
+            let content = tpl
+                .replace(/\{slotTime\}/g, slotTime)
+                .replace(/\{time\}/g, startStr)
+                .replace(/\{items\}/g, lines.join('\n'))
+                .replace(/\{mentions\}/g, mentionText);
+
+            if (!hasItems && lines.length) {
+                content = `${content}\n\n${lines.join('\n')}`;
+            }
+            if (!hasMentions && mentionText) {
+                content = `${content}${mentionText}`;
+            }
+
+            return { content };
+        };
+
+        window.sendWecomNotification = async (content) => {
             const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
             if (!url) return false;
             try {
-                const mobiles = Array.from(new Set((mentionedMobileList || []).filter(Boolean)));
                 const res = await fetch(url, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        content,
-                        mentioned_mobile_list: mobiles
-                    })
+                    body: JSON.stringify({ content })
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok || (typeof data.errcode === 'number' && data.errcode !== 0)) {
@@ -1170,37 +1253,15 @@ const prevScrollTop = bodyEl.scrollTop;
                     groupedByStart.get(s.start).push(s);
                 });
 
+                const cfg = window.getWecomNotifyConfig();
                 let sentAny = false;
+
                 for (const [startStr, list] of groupedByStart.entries()) {
                     const sentKey = `${today}|${startStr}`;
                     if (!forceTimeStr && window._wecomHandoverSentMap?.[sentKey]) continue;
+                    if (!list.length) continue;
 
-                    const lines = [];
-                    const mentionNames = new Set();
-
-                    list.forEach(s => {
-                        const locName = DUTY_LOC_STYLE[s.loc]?.name || s.loc;
-                        const prev = fieldShifts.find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
-                        mentionNames.add(s.name);
-                        if (prev) {
-                            mentionNames.add(prev.name);
-                            lines.push(`- ${locName}：${s.name} 接替 ${prev.name}（${s.start}–${s.end}）`);
-                        } else {
-                            lines.push(`- ${locName}：${s.name}（${s.start}–${s.end}，無人接替直接上崗）`);
-                        }
-                    });
-
-                    if (!lines.length) continue;
-
-                    const mobiles = [];
-                    mentionNames.forEach(name => {
-                        const prof = window.getMemberProfile ? window.getMemberProfile(name) : null;
-                        const phone = String(prof?.phone || '').replace(/[^\d+]/g, '').trim();
-                        if (phone) mobiles.push(phone);
-                    });
-
-                    const headerTime = window._formatWecomSlotTime(startStr);
-                    const content = `⏰【15 分鐘後換崗位提醒｜${headerTime}】\n\n${lines.join('\n')}`;
+                    const built = window.buildWecomHandoverPayload(startStr, list, fieldShifts, cfg);
 
                     if (!forceTimeStr) {
                         window._wecomHandoverSentMap = window._wecomHandoverSentMap || {};
@@ -1209,7 +1270,7 @@ const prevScrollTop = bodyEl.scrollTop;
                         syncConfig('wecom_handover_sent', { sent: { [sentKey]: window._wecomHandoverSentMap[sentKey] } }, true);
                     }
 
-                    const ok = await window.sendWecomNotification(content, mobiles);
+                    const ok = await window.sendWecomNotification(built.content);
                     if (ok) {
                         sentAny = true;
                         if (forceTimeStr) window.showToast?.(`✅ 已送出 ${startStr} 換崗提醒測試`);
@@ -1238,6 +1299,126 @@ const prevScrollTop = bodyEl.scrollTop;
             }
             window.showToast?.(`📤 正在測試推送 ${targetTime} 換崗提醒...`);
             return await window.checkCsWecomHandoverReminders(targetTime);
+        };
+
+        window.refreshWecomFormatPreview = () => {
+            const prevEl = document.getElementById('wecomFormatPreview');
+            if (!prevEl) return;
+            const cfg = window.collectWecomFormatModalInput?.() || window.getWecomNotifyConfig();
+            const sampleBuilt = window.buildWecomHandoverPayload(
+                '10:00',
+                [
+                    { name: '譚建安', loc: 'pt_3', start: '10:00', end: '11:00', sM: 600, eM: 660 },
+                    { name: '小華', loc: 'pt_4', start: '10:00', end: '11:00', sM: 600, eM: 660 }
+                ],
+                [
+                    { name: '阿明', loc: 'pt_3', start: '09:00', end: '10:00', sM: 540, eM: 600 },
+                    { name: '譚建安', loc: 'pt_3', start: '10:00', end: '11:00', sM: 600, eM: 660 },
+                    { name: '小華', loc: 'pt_4', start: '10:00', end: '11:00', sM: 600, eM: 660 }
+                ],
+                cfg
+            );
+            prevEl.textContent = sampleBuilt.content;
+        };
+
+        window.collectWecomFormatModalInput = () => {
+            const base = window.getWecomNotifyConfig();
+            const showMentionLine = !!document.getElementById('wecomShowMentionLine')?.checked;
+            const defaultSuffix = (document.getElementById('wecomDefaultSuffix')?.value ?? base.defaultSuffix).trim();
+            const customText = document.getElementById('wecomCustomText')?.value ?? base.customText;
+            const targets = { ...base.targets };
+
+            document.querySelectorAll('[data-wecom-member]').forEach(row => {
+                const name = row.dataset.wecomMember;
+                if (!name) return;
+                targets[name] = (row.querySelector('.wecom-member-target')?.value || '').trim();
+            });
+
+            return { showMentionLine, defaultSuffix, customText, targets };
+        };
+
+        window.saveWecomFormatFromModal = () => {
+            window.saveWecomNotifyConfig(window.collectWecomFormatModalInput());
+            document.getElementById('wecomFormatModal')?.remove();
+            window.showToast?.('✅ 已儲存提醒設定');
+        };
+
+        window.sendWecomCustomTestFromModal = async () => {
+            const cfg = window.collectWecomFormatModalInput();
+            window.saveWecomNotifyConfig(cfg);
+            const previewText = document.getElementById('wecomFormatPreview')?.textContent || cfg.customText || '測試通知';
+            window.showToast?.('📤 正在送出修改後的測試文本...');
+            const ok = await window.sendWecomNotification(previewText);
+            if (ok) window.showToast?.('✅ 已送出測試文本到企微');
+        };
+
+        window.openWecomFormatModal = () => {
+            document.getElementById('wecomFormatModal')?.remove();
+            const cfg = window.getWecomNotifyConfig();
+            const todayShifts = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
+            const names = Array.from(new Set([
+                ...(Array.isArray(csMembersStore) ? csMembersStore : []),
+                ...todayShifts.map(s => s.name),
+                ...Object.keys(cfg.targets || {})
+            ])).filter(Boolean);
+
+            const memberRowsHtml = names.length
+                ? names.map(n => {
+                    const defaultVal = n === '譚建安' ? 'CS011-2-譚建安-66131727' : n;
+                    const labelVal = window.escAttr(cfg.targets?.[n] || defaultVal);
+                    return `
+                        <div data-wecom-member="${window.escAttr(n)}" class="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+                            <span class="text-xs font-black text-slate-800 w-16 truncate shrink-0">${window.esc(n)}</span>
+                            <input type="text" value="${labelVal}" placeholder="例如：CS011-2-譚建安-66131727" oninput="window.refreshWecomFormatPreview()" class="wecom-member-target flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono focus:border-blue-400 focus:outline-none">
+                        </div>`;
+                }).join('')
+                : '<div class="text-xs text-slate-400 py-3 text-center">目前無客服成員名單</div>';
+
+            const modalHtml = `
+            <div id="wecomFormatModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[10500] flex items-center justify-center p-3" onclick="if(event.target === this) this.remove()">
+                <div class="bg-white rounded-2xl w-full max-w-[400px] max-h-[88vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <div class="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80 shrink-0">
+                        <h3 class="text-sm font-black text-slate-800">提醒設定</h3>
+                        <button type="button" onclick="document.getElementById('wecomFormatModal')?.remove()" class="w-7 h-7 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-400 cursor-pointer"><i data-lucide="x" class="w-4 h-4"></i></button>
+                    </div>
+                    <div class="p-3.5 overflow-y-auto space-y-3 text-xs flex-1">
+                        <div>
+                            <div class="font-bold text-slate-600 mb-1">測試／通知文本（可直接修改）</div>
+                            <textarea id="wecomCustomText" rows="4" oninput="window.refreshWecomFormatPreview()" class="w-full border border-slate-300 rounded-lg p-2 text-xs leading-relaxed focus:border-blue-500 focus:outline-none">${window.esc(cfg.customText)}</textarea>
+                        </div>
+
+                        <label class="flex items-center gap-2 font-bold text-slate-700 cursor-pointer select-none">
+                            <input type="checkbox" id="wecomShowMentionLine" ${cfg.showMentionLine ? 'checked' : ''} onchange="window.refreshWecomFormatPreview()" class="rounded border-slate-300 text-blue-600">
+                            <span>在底部顯示「提醒對象：@完整名稱」</span>
+                        </label>
+
+                        <div>
+                            <div class="font-bold text-slate-600 mb-1">後方職位備註（可留空）</div>
+                            <input type="text" id="wecomDefaultSuffix" value="${window.escAttr(cfg.defaultSuffix)}" placeholder="例如：(全職-客戶服務員-街市)" oninput="window.refreshWecomFormatPreview()" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none">
+                        </div>
+
+                        <div>
+                            <div class="font-bold text-slate-600 mb-1.5">人員顯示名稱</div>
+                            <div class="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">${memberRowsHtml}</div>
+                        </div>
+
+                        <div>
+                            <div class="font-bold text-slate-600 mb-1">通知預覽</div>
+                            <pre id="wecomFormatPreview" class="bg-slate-900 text-slate-100 rounded-xl p-2.5 text-[11px] whitespace-pre-wrap break-words leading-relaxed"></pre>
+                        </div>
+                    </div>
+                    <div class="px-3.5 py-2.5 border-t border-slate-100 flex items-center justify-between gap-2 bg-slate-50 shrink-0">
+                        <button type="button" onclick="window.sendWecomCustomTestFromModal()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer">測試送出文本</button>
+                        <div class="flex items-center gap-2">
+                            <button type="button" onclick="document.getElementById('wecomFormatModal')?.remove()" class="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-600 text-xs font-bold cursor-pointer">取消</button>
+                            <button type="button" onclick="window.saveWecomFormatFromModal()" class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-black cursor-pointer">儲存</button>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
+            if (window.lucide) lucide.createIcons({ root: document.getElementById('wecomFormatModal') || undefined });
+            window.refreshWecomFormatPreview();
         };
 
         if (!window._wecomHandoverTimer) {
