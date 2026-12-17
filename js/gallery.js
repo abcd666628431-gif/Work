@@ -1622,7 +1622,36 @@ let cardsHtml = '';
             window.runModalAutoDetect(false);
         };
 
+window.updateModalEarlyCloseBtnUI = () => {
+            const titleVal = $('editModalTitleInput')?.value.trim() || '';
+            const allowed = window.canSelectEarlyCloseForStall(titleVal);
+            const input = $('editModalCatInput');
+            const earlyBtn = document.querySelector('#editModalCatGroup .modal-cat-btn[data-cat="提早收工"]');
+
+            if (!allowed && input && (input.value === '提早收工' || input.value === '收工')) {
+                input.value = '清潔';
+                document.querySelectorAll('#editModalCatGroup .modal-cat-btn').forEach(btn => {
+                    const isActive = btn.dataset.cat === '清潔';
+                    btn.className = `modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all ${isActive ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
+                });
+            }
+
+            if (earlyBtn) {
+                if (!allowed) {
+                    earlyBtn.className = 'modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                    earlyBtn.textContent = '🔒提早收工';
+                    earlyBtn.title = '一樓只有 1-002、1-020、1-023 可以選擇「提早收工」';
+                } else {
+                    const isActive = input?.value === '提早收工';
+                    earlyBtn.className = `modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all ${isActive ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
+                    earlyBtn.textContent = '提早收工';
+                    earlyBtn.title = '';
+                }
+            }
+        };
+
         window.runModalAutoDetect = (force = false) => {
+            window.updateModalEarlyCloseBtnUI?.();
             if (window._modalUserOverridden && !force) return;
 
             const titleVal = $('editModalTitleInput')?.value.trim() || '';
@@ -1664,7 +1693,8 @@ let cardsHtml = '';
 
             hintBox.classList.remove('hidden');
 
-           const isFirstFloor = prefix === '一樓' || /^1-/i.test(titleVal) || (matched && matched.floor.includes('一樓'));
+            const isFirstFloor = prefix === '一樓' || /^1-/i.test(titleVal) || (matched && matched.floor.includes('一樓'));
+            const allowEarlyClose = window.canSelectEarlyCloseForStall(titleVal);
 
             if (isFirstFloor && targetMins < 600) {
                 hintBox.className = 'mb-2.5 p-2.5 rounded-xl text-[11px] font-bold border border-emerald-200 bg-emerald-50 text-emerald-700 flex flex-col gap-0.5';
@@ -1672,7 +1702,7 @@ let cardsHtml = '';
                     <div class="flex items-center"><i data-lucide="store" class="w-3.5 h-3.5 mr-1 text-emerald-600 shrink-0"></i> 判定：<span class="font-black text-emerald-700 ml-0.5">營業相</span></div>
                     <div class="text-[10px] text-emerald-600 font-medium pl-4.5">[${matched.floor} ${matched.code}] 10:00 前一樓相片自動判定為營業相</div>`;
                 window.setModalEditCat('營業相', false);
-} else if (isChickenStall) {
+            } else if (isChickenStall) {
                 if (targetMins < 720) {
                     hintBox.className = 'mb-2.5 p-2.5 rounded-xl text-[11px] font-bold border border-purple-200 bg-purple-50 text-purple-800 flex flex-col gap-0.5';
                     hintBox.innerHTML = `
@@ -1686,7 +1716,7 @@ let cardsHtml = '';
                         <div class="text-[10px] text-emerald-600 font-medium pl-4.5">[${matched.floor} ${matched.code}] 雞檔 12:00 後判定為清潔</div>`;
                     window.setModalEditCat('清潔', false);
                 }
-            } else if (diff > 30) {
+            } else if (diff > 30 && allowEarlyClose) {
                 hintBox.className = 'mb-2.5 p-2.5 rounded-xl text-[11px] font-bold border border-red-200 bg-red-50 text-red-700 flex flex-col gap-0.5';
                 hintBox.innerHTML = `
                     <div class="flex items-center"><i data-lucide="alert-triangle" class="w-3.5 h-3.5 mr-1 text-red-500 shrink-0"></i> 判定：<span class="font-black text-red-600 ml-0.5">提早收工</span></div>
@@ -1694,9 +1724,11 @@ let cardsHtml = '';
                 window.setModalEditCat('提早收工', false);
             } else {
                 hintBox.className = 'mb-2.5 p-2.5 rounded-xl text-[11px] font-bold border border-emerald-200 bg-emerald-50 text-emerald-700 flex flex-col gap-0.5';
-                const statusDetail = diff > 0 
-                    ? `[${matched.floor} ${matched.code}] 表定 ${closingTime}，提早 ${diff} 分鐘 (在 30 分鐘寬限期內)` 
-                    : `[${matched.floor} ${matched.code}] 表定 ${closingTime}，已過打烊時間`;
+                const statusDetail = (diff > 30 && !allowEarlyClose)
+                    ? `[${matched.floor} ${matched.code}] 一樓僅 1-002、1-020、1-023 可選提早收工，已鎖定為清潔`
+                    : (diff > 0
+                        ? `[${matched.floor} ${matched.code}] 表定 ${closingTime}，提早 ${diff} 分鐘 (在 30 分鐘寬限期內)`
+                        : `[${matched.floor} ${matched.code}] 表定 ${closingTime}，已過打烊時間`);
                 hintBox.innerHTML = `
                     <div class="flex items-center"><i data-lucide="check-circle-2" class="w-3.5 h-3.5 mr-1 text-emerald-600 shrink-0"></i> 判定：<span class="font-black text-emerald-700 ml-0.5">清潔</span></div>
                     <div class="text-[10px] text-emerald-600 font-medium pl-4.5">${statusDetail}</div>`;
@@ -1706,6 +1738,15 @@ let cardsHtml = '';
         };
 
         window.setModalEditCat = (cat, isUserClick = false) => {
+            const titleVal = $('editModalTitleInput')?.value.trim() || '';
+            if ((cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(titleVal)) {
+                if (isUserClick) {
+                    window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                }
+                window.updateModalEarlyCloseBtnUI?.();
+                return;
+            }
+
             const input = $('editModalCatInput');
             if (input) input.value = cat;
 
@@ -1719,10 +1760,11 @@ let cardsHtml = '';
                 }
             }
 
-document.querySelectorAll('.modal-cat-btn').forEach(btn => {
+            document.querySelectorAll('.modal-cat-btn').forEach(btn => {
                 const isActive = btn.dataset.cat === cat;
                 btn.className = `modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all ${isActive ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
             });
+            window.updateModalEarlyCloseBtnUI?.();
         };
 
         window.saveGalleryItemEdit = async (id) => {
@@ -1732,6 +1774,10 @@ document.querySelectorAll('.modal-cat-btn').forEach(btn => {
             const newTitle = $('editModalTitleInput')?.value.trim() || '無標題';
             const newCat = $('editModalCatInput')?.value || '提早收工';
             const newTime = $('editModalTimeInput')?.value || '12:00';
+
+            if ((newCat === '提早收工' || newCat === '收工') && !window.canSelectEarlyCloseForStall(newTitle)) {
+                return window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+            }
 
             const editTs = Date.now();
             const oldTitle = item.title || '無標題';
@@ -2633,18 +2679,24 @@ const oldTitle = item.title || '無標題';
 window.exportGalleryExcelCSV = async () => {
             try { await window.ensureXlsxLoaded(); } catch (e) { console.warn(e); }
 
-            let targetItems = galleryItems.filter(i => !i.isDeleted && (i.category === '提早收工' || i.category === '收工'));
+            const targetItems = galleryItems.filter(i => {
+                if (!i || i.isDeleted) return false;
+                const cat = String(i.category || '').trim();
+                return cat === '提早收工' || cat === '收工';
+            });
 
             if (!targetItems.length) {
                 return window.showToast('目前沒有任何「提早收工」的圖片資料可導出', true);
             }
 
             targetItems.sort((a, b) => {
-                const dA = window.formatDateStrHK ? window.formatDateStrHK(a.createdAt) : '';
-                const dB = window.formatDateStrHK ? window.formatDateStrHK(b.createdAt) : '';
+                const dA = window.formatDateStrHK ? window.formatDateStrHK(a.createdAt || Date.now()) : '';
+                const dB = window.formatDateStrHK ? window.formatDateStrHK(b.createdAt || Date.now()) : '';
                 if (dA !== dB) return dA.localeCompare(dB);
                 return (a.time || '12:00').localeCompare(b.time || '12:00');
             });
+
+            const cleanCellText = (val) => String(val ?? '').replace(/[\r\n\t]+/g, ' ').trim();
 
             const excelRows = [
                 ['日期', '樓層', '檔號', '收工時間', '是否拍照存檔', '其他', '檔主 通知賣清 (Y/N)', '上午檔主 親身經營 (Y/N)', '下午檔主 親身經營 (Y/N)', '檔主']
@@ -2654,12 +2706,16 @@ window.exportGalleryExcelCSV = async () => {
             const seenStalls = new Set();
             const floorNameMap = { '1': '一樓', 'R': '地下', 'J': '花園仔' };
 
-            targetItems.forEach((item) => {
+            targetItems.forEach((item, idx) => {
                 const _hkDate = window.formatDateStrHK(item.createdAt || Date.now()).split('-');
                 const currentDateStr = `${parseInt(_hkDate[1], 10)}/${parseInt(_hkDate[2], 10)}`;
-                const patrolDateKey = window.formatDateStrHK ? window.formatDateStrHK(item.createdAt) : getTodayDateStr();
+                const patrolDateKey = window.formatDateStrHK ? window.formatDateStrHK(item.createdAt || Date.now()) : getTodayDateStr();
 
-                let rawTitle = (item.title || '').trim();
+                const rawTitle = String(item.title || '')
+                    .trim()
+                    .replace(/^#/, '')
+                    .replace(/^RC[-_\s]*/i, 'R-');
+
                 let floor = '';
                 let code = rawTitle;
 
@@ -2683,7 +2739,10 @@ window.exportGalleryExcelCSV = async () => {
                     code = String(parseInt(numMatch[0], 10)); // 去除前導0，如 002 變 2
                 }
 
-                const stallKey = `${currentDateStr}_${floor}_${code}`;
+                const hasValidCode = Boolean(code && code !== '無標題');
+                const stallKey = hasValidCode
+                    ? `${currentDateStr}_${floor}_${code}`
+                    : `${currentDateStr}_single_${item.id || idx}`;
                 if (seenStalls.has(stallKey)) {
                     return;
                 }
@@ -2692,7 +2751,7 @@ window.exportGalleryExcelCSV = async () => {
                 const displayDate = currentDateStr !== lastDateStr ? currentDateStr : '';
                 lastDateStr = currentDateStr;
 
-const timeStr = item.time || '12:00';
+                const timeStr = cleanCellText(item.time || '12:00');
                 const ownerName = window.getStallOwnerName ? window.getStallOwnerName(floor, code) : '';
 
                 const fullFloor = floorNameMap[floor] || '';
@@ -2737,36 +2796,62 @@ const timeStr = item.time || '12:00';
                     amSelfRun,  // 上午檔主 親身經營 (Y/N)
                     pmSelfRun,  // 下午檔主 親身經營 (Y/N)
                     ownerName   // 檔主（最後一欄）
-                ]);
+                ].map(cleanCellText));
             });
+
+            const exportedRowCount = Math.max(0, excelRows.length - 1);
 
             if (typeof XLSX !== 'undefined') {
                 const wb = XLSX.utils.book_new();
                 const ws = XLSX.utils.aoa_to_sheet(excelRows);
 
+                // 將每一格固定設成純文字格式（@），確保日期維持 12/17 不會被轉成日期變 ###，且全表可完整複製
+                const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+                for (let r = range.s.r; r <= range.e.r; r++) {
+                    for (let c = range.s.c; c <= range.e.c; c++) {
+                        const addr = XLSX.utils.encode_cell({ r, c });
+                        if (!ws[addr]) {
+                            ws[addr] = { t: 's', v: '', z: '@' };
+                        } else {
+                            ws[addr].t = 's';
+                            ws[addr].v = String(ws[addr].v ?? '');
+                            ws[addr].z = '@';
+                        }
+                    }
+                }
+
                 ws['!cols'] = [
-                    { wch: 10 }, // 日期
+                    { wch: 14 }, // 日期（加寬並鎖定純文字格式，避免顯示 ###）
                     { wch: 8 },  // 樓層
-                    { wch: 8 },  // 檔號
+                    { wch: 10 }, // 檔號
                     { wch: 12 }, // 收工時間
                     { wch: 14 }, // 是否拍照存檔
                     { wch: 10 }, // 其他
                     { wch: 22 }, // 檔主 通知賣清 (Y/N)
                     { wch: 22 }, // 上午檔主 親身經營 (Y/N)
                     { wch: 22 }, // 下午檔主 親身經營 (Y/N)
-                    { wch: 14 }  // 檔主（移至最後）
+                    { wch: 14 }  // 檔主（最後一欄）
                 ];
 
                 XLSX.utils.book_append_sheet(wb, ws, '提早收工紀錄');
                 XLSX.writeFile(wb, `${window.formatDateStrHK()} 提早收工.xlsx`);
 
-                window.writeGalleryLog('導出報表', '提早收工資料表', `共 ${targetItems.length} 筆資料 (Excel格式)`);
-                window.showToast("✅ 已成功導出高品質 Excel (.xlsx) 資料表！");
+                window.writeGalleryLog('導出報表', '提早收工資料表', `共 ${exportedRowCount} 筆資料 (Excel格式)`);
+                window.showToast(`✅ 已成功導出提早收工 Excel（共 ${exportedRowCount} 筆）！`);
             } else {
-                const csvContent = "\uFEFF" + excelRows.map(e => e.map(x => `"${x}"`).join(",")).join("\n");
+                const formatCsvCell = (val, colIdx, rowIdx) => {
+                    const safe = cleanCellText(val).replace(/"/g, '""');
+                    if (rowIdx > 0 && (colIdx === 0 || colIdx === 3) && safe) {
+                        return `="${safe}"`;
+                    }
+                    return `"${safe}"`;
+                };
+                const csvContent = '\uFEFF' + excelRows
+                    .map((row, rowIdx) => row.map((cell, colIdx) => formatCsvCell(cell, colIdx, rowIdx)).join(','))
+                    .join('\n');
                 const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
                 const blobUrl = URL.createObjectURL(blob);
-                const link = document.createElement("a");
+                const link = document.createElement('a');
                 link.href = blobUrl;
                 link.download = `${window.formatDateStrHK()} 提早收工.csv`;
                 document.body.appendChild(link);
@@ -2774,8 +2859,8 @@ const timeStr = item.time || '12:00';
                 document.body.removeChild(link);
                 setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
 
-                window.writeGalleryLog('導出報表', '提早收工資料表', `共 ${targetItems.length} 筆資料`);
-                window.showToast("✅ 已成功導出提早收工資料表！");
+                window.writeGalleryLog('導出報表', '提早收工資料表', `共 ${exportedRowCount} 筆資料`);
+                window.showToast(`✅ 已成功導出提早收工資料表（共 ${exportedRowCount} 筆）！`);
             }
         };
 
@@ -3274,6 +3359,116 @@ window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, fa
             }, 60);
         };
 
+const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
+
+        window.canSelectEarlyCloseForStall = (titleOrPrefix, codeOpt = undefined) => {
+            let raw = codeOpt !== undefined
+                ? `${String(titleOrPrefix || '').trim()}${formatStallCode(codeOpt || '')}`
+                : String(titleOrPrefix || '').trim();
+            raw = raw.replace(/^#/, '').trim().toUpperCase();
+            const isFirstFloor = /^1-/.test(raw) || raw.startsWith('一樓');
+            if (!isFirstFloor) return true;
+            const numMatch = raw.replace(/^(?:1-|一樓)/, '').match(/\d+/);
+            if (!numMatch) return false;
+            const normId = `1-${String(parseInt(numMatch[0], 10)).padStart(3, '0')}`;
+            return FIRST_FLOOR_EARLY_CLOSE_ALLOWED.has(normId);
+        };
+
+        window.updateBatchEarlyCloseBtnState = () => {
+            const applyBtnLock = (btn, allowed, isSelected) => {
+                if (!btn) return;
+                if (!allowed) {
+                    btn.className = 'flex-1 py-[5px] rounded-lg text-[12px] font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                    btn.textContent = '🔒提早收工';
+                    btn.title = '一樓只有 1-002、1-020、1-023 可以選擇「提早收工」';
+                } else {
+                    btn.className = `flex-1 py-[5px] rounded-lg text-[13px] font-bold border transition-all active:scale-95 ${isSelected ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
+                    btn.textContent = '提早收工';
+                    btn.title = '';
+                }
+            };
+
+            if (window.isBatchMergedView) {
+                const allowed = window.canSelectEarlyCloseForStall(window.mergedBatchForm.prefix, window.mergedBatchForm.code);
+                if (!allowed && (window.mergedBatchForm.category === '提早收工' || window.mergedBatchForm.category === '收工')) {
+                    window.mergedBatchForm.category = '';
+                    window._batchCategoryLocked = false;
+                }
+                applyBtnLock($('merged-cat-btn-提早收工'), allowed, window.mergedBatchForm.category === '提早收工');
+            } else {
+                (window.pendingUploadImages || []).forEach(it => {
+                    const allowed = window.canSelectEarlyCloseForStall(it.prefix, it.code);
+                    if (!allowed && (it.category === '提早收工' || it.category === '收工')) {
+                        it.category = '';
+                        it._categoryLocked = false;
+                    }
+                    applyBtnLock($(`btn-cat-${it.tempId}-提早收工`), allowed, it.category === '提早收工');
+                });
+            }
+        };
+
+        window.checkGalleryStallExists = (prefix, codeRaw, category = '') => {
+            const cat = String(category || '').trim();
+            if (cat === '測溫相') {
+                return { ok: true, skipped: true, empty: false, fullCode: '' };
+            }
+            const pClean = String(prefix || '').trim().toUpperCase();
+            const formattedCode = formatStallCode(codeRaw || '');
+            if (!pClean || !formattedCode) {
+                return { ok: false, skipped: false, empty: true, fullCode: `${pClean}${formattedCode}`.trim() };
+            }
+            const fullCode = `${pClean}${formattedCode}`;
+            const found = typeof window.getStallById === 'function'
+                ? window.getStallById(fullCode)
+                : (window.stallList || []).find(s => String(s.id || '').toUpperCase() === fullCode);
+            return { ok: Boolean(found), skipped: false, empty: false, fullCode, stall: found || null };
+        };
+
+        window.updateBatchUploadBtnState = () => {
+            const btn = document.querySelector('#uploadBatchModal button[onclick*="confirmBatchUpload"]');
+            if (!btn) return;
+
+            let invalidStallCode = '';
+            if (window.isBatchMergedView) {
+                const res = window.checkGalleryStallExists(
+                    window.mergedBatchForm.prefix,
+                    window.mergedBatchForm.code,
+                    window.mergedBatchForm.category
+                );
+                if (!res.ok && !res.skipped && !res.empty) {
+                    invalidStallCode = res.fullCode;
+                }
+            } else {
+                const list = window.pendingUploadImages || [];
+                for (let i = 0; i < list.length; i++) {
+                    const it = list[i];
+                    const res = window.checkGalleryStallExists(it.prefix, it.code, it.category);
+                    if (!res.ok && !res.skipped && !res.empty) {
+                        invalidStallCode = res.fullCode;
+                        break;
+                    }
+                }
+            }
+
+            const isBlocked = Boolean(invalidStallCode);
+            if (btn.dataset.stallBlocked === (isBlocked ? '1' : '0') && btn.dataset.invalidCode === invalidStallCode) {
+                return;
+            }
+            btn.dataset.stallBlocked = isBlocked ? '1' : '0';
+            btn.dataset.invalidCode = invalidStallCode;
+
+            if (isBlocked) {
+                btn.className = 'px-4 py-1.5 bg-slate-300 text-slate-500 rounded-xl text-xs font-bold shadow-none cursor-not-allowed flex items-center transition-all';
+                btn.title = `檔主查核查無「${invalidStallCode}」，請修改檔號名稱後再上傳`;
+                btn.innerHTML = '<i data-lucide="ban" class="w-3.5 h-3.5 mr-1"></i>檔號不存在';
+            } else {
+                btn.className = 'px-4 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl text-xs font-bold shadow-xs active:scale-95 flex items-center transition-all';
+                btn.title = '';
+                btn.innerHTML = '<i data-lucide="check" class="w-3.5 h-3.5 mr-1"></i>確認發布';
+            }
+            window.safeCreateIcons({ root: btn });
+        };
+
         window._isConfirmingBatchUpload = false;
         window.confirmBatchUpload = async () => {
             if (window._isConfirmingBatchUpload) return;
@@ -3308,6 +3503,22 @@ window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, fa
                     let codeFormatted = formatStallCode(codeRaw);
                     const prefixClean = window.mergedBatchForm.prefix || '';
                     const curTime = window.mergedBatchForm.time || '12:00';
+
+                    if (curCategory !== '測溫相') {
+                        const stallCheck = window.checkGalleryStallExists(prefixClean, codeRaw, curCategory);
+                        if (!stallCheck.ok) {
+                            flashMissingBtns(['keypadDisplay-merged']);
+                            const msg = stallCheck.empty
+                                ? '⚠️ 請輸入有效的檔號（檔主查核查無此檔）'
+                                : `⚠️ 檔主查核查無「${stallCheck.fullCode}」，不能上傳，請修改名稱！`;
+                            return window.showToast(msg, true);
+                        }
+                    }
+
+                    if ((curCategory === '提早收工' || curCategory === '收工') && !window.canSelectEarlyCloseForStall(prefixClean, codeRaw)) {
+                        flashMissingBtns(['merged-cat-btn-提早收工', 'keypadDisplay-merged']);
+                        return window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                    }
 
                     if (curCategory === '測溫相') {
                         const [h] = curTime.split(':').map(Number);
@@ -3344,6 +3555,24 @@ window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, fa
                                 `btn-prefix-${it.tempId}-J-`
                             ]);
                             return window.showToast("⚠️ 請先選擇樓層前綴（一樓、魚檔或雞檔）", true);
+                        }
+                        if (curCategory !== '測溫相') {
+                            const inputEl = $(`input-code-${it.tempId}`);
+                            const codeRaw = inputEl ? inputEl.value.trim() : (it.code || '');
+                            const stallCheck = window.checkGalleryStallExists(it.prefix, codeRaw, curCategory);
+                            if (!stallCheck.ok) {
+                                const dispId = `keypadDisplay-${it.tempId}`;
+                                flashMissingBtns([dispId]);
+                                $(dispId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                const msg = stallCheck.empty
+                                    ? '⚠️ 請為所有相片輸入有效的檔號（檔主查核查無此檔）'
+                                    : `⚠️ 檔主查核查無「${stallCheck.fullCode}」，不能上傳，請修改名稱！`;
+                                return window.showToast(msg, true);
+                            }
+                            if ((curCategory === '提早收工' || curCategory === '收工') && !window.canSelectEarlyCloseForStall(it.prefix, codeRaw)) {
+                                flashMissingBtns([`btn-cat-${it.tempId}-提早收工`, `keypadDisplay-${it.tempId}`]);
+                                return window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                            }
                         }
                     }
 
@@ -3875,26 +4104,63 @@ window.toggleBatchMergeView = () => {
             }
         };
 
-        window.updateBatchAutoHintUI = (codeRaw, timeStr, hintBoxId, isMerged = true, tempId = null) => {
-            const hintBox = $(hintBoxId);
-            if (!hintBox) return;
+window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
+            if (isMerged) {
+                window._batchCategoryLocked = false;
+                window.mergedBatchForm.category = '';
+                const inputEl = $('mergedCodeInput');
+                const code = inputEl ? inputEl.value.trim() : (window.mergedBatchForm.code || '');
+                const fullCode = `${window.mergedBatchForm.prefix || ''}${code}`.trim();
+                window.updateBatchAutoHintUI(fullCode, window.mergedBatchForm.time, 'batchMergedAutoHint', true);
+            } else {
+                const it = (window.pendingUploadImages || []).find(x => x.tempId === tempId);
+                if (!it) return;
+                it._categoryLocked = false;
+                it.category = '';
+                window.updateBatchAutoHintUI(it.title, it.time, `hint-pending-${tempId}`, false, tempId);
+            }
+        };
 
-            const currentPrefix = isMerged ? window.mergedBatchForm.prefix : window.pendingUploadImages.find(x => x.tempId === tempId)?.prefix;
-            const currentCategory = isMerged ? window.mergedBatchForm.category : window.pendingUploadImages.find(x => x.tempId === tempId)?.category;
-            const isCategoryLocked = isMerged ? window._batchCategoryLocked : window.pendingUploadImages.find(x => x.tempId === tempId)?._categoryLocked;
+        window.updateBatchAutoHintUI = (codeRaw, timeStr, hintBoxId, isMerged = true, tempId = null) => {
+            window.updateBatchEarlyCloseBtnState?.();
+
+            const hintBox = $(hintBoxId);
+            if (!hintBox) {
+                window.updateBatchUploadBtnState?.();
+                return;
+            }
+
+            const targetPending = isMerged ? null : window.pendingUploadImages.find(x => x.tempId === tempId);
+            const currentPrefix = isMerged ? window.mergedBatchForm.prefix : targetPending?.prefix;
+            const currentCode = isMerged ? window.mergedBatchForm.code : targetPending?.code;
+            const currentCategory = isMerged ? window.mergedBatchForm.category : targetPending?.category;
+            const isCategoryLocked = isMerged ? window._batchCategoryLocked : targetPending?._categoryLocked;
+
+            const stallCheck = window.checkGalleryStallExists(currentPrefix, currentCode, currentCategory);
+            if (!stallCheck.skipped && !stallCheck.ok && !stallCheck.empty) {
+                hintBox.className = 'opacity-100 min-h-[42px] p-2 rounded-xl text-[11px] font-bold border-2 border-rose-400 bg-rose-50 text-rose-700 flex flex-col justify-center gap-0.5 animate-pop-in';
+                hintBox.innerHTML = `
+                    <div class="flex items-center"><i data-lucide="ban" class="w-3.5 h-3.5 mr-1 text-rose-600 shrink-0"></i> 檔主查核查無此檔：<span class="font-mono font-black text-rose-700 ml-0.5">${window.esc(stallCheck.fullCode)}</span></div>
+                    <div class="text-[10px] text-rose-600 font-bold pl-4.5">此檔號不存在，無法上傳，請修改名稱</div>`;
+                window.safeCreateIcons({ root: hintBox });
+                window.updateBatchUploadBtnState?.();
+                return;
+            }
 
             const isManualNonClosingCategory = ['營業相', '開工-雞相', '測溫相'].includes(currentCategory) || isCategoryLocked;
 
             if (isManualNonClosingCategory) {
                 hintBox.className = 'opacity-100 h-[40px] px-2.5 py-1.5 rounded-xl text-[11px] font-bold border border-amber-200 bg-amber-50 text-amber-800 flex items-center justify-between transition-all';
-                hintBox.innerHTML = `<span>✋ 已選取「${currentCategory}」，不進行收工判定</span><button type="button" onclick="${isMerged ? "window._batchCategoryLocked=false; window.setMergedCategory('提早收工', true);" : `window.setPendingItemCategory('${tempId}', '提早收工', true);`}" class="text-[10px] text-blue-600 underline ml-2">切回收工判定</button>`;
-                lucide.createIcons({ root: hintBox });
+                hintBox.innerHTML = `<span>✋ 已選取「${currentCategory}」，不進行收工判定</span><button type="button" onclick="window.resetBatchCategoryAutoDetect(${isMerged ? 'true' : 'false'}, '${window.jsAttr(tempId || '')}')" class="text-[10px] text-blue-600 underline ml-2">切回自動判定</button>`;
+                window.safeCreateIcons({ root: hintBox });
+                window.updateBatchUploadBtnState?.();
                 return;
             }
 
             if (!currentPrefix) {
                 hintBox.className = 'opacity-0 pointer-events-none h-0 p-0 text-[12px] font-bold border border-transparent transition-all flex items-center bg-transparent';
                 hintBox.innerHTML = '';
+                window.updateBatchUploadBtnState?.();
                 return;
             }
 
@@ -3908,6 +4174,7 @@ window.toggleBatchMergeView = () => {
             if (!codeRaw || !window.stallList || !window.stallList.length) {
                 hintBox.className = 'opacity-0 pointer-events-none h-[42px] p-2 rounded-lg text-[10.5px] font-bold border border-transparent transition-all flex items-center bg-transparent';
                 hintBox.innerHTML = '';
+                window.updateBatchUploadBtnState?.();
                 return;
             }
 
@@ -3920,6 +4187,7 @@ window.toggleBatchMergeView = () => {
             if (!cleanCode) {
                 hintBox.className = 'opacity-0 pointer-events-none h-[42px] p-2 rounded-lg text-[10.5px] font-bold border border-transparent transition-all flex items-center bg-transparent';
                 hintBox.innerHTML = '';
+                window.updateBatchUploadBtnState?.();
                 return;
             }
 
@@ -3935,6 +4203,7 @@ window.toggleBatchMergeView = () => {
             if (!matched || !matched.hours) {
                 hintBox.className = 'opacity-0 pointer-events-none h-[42px] p-2 rounded-lg text-[10.5px] font-bold border border-transparent transition-all flex items-center bg-transparent';
                 hintBox.innerHTML = '';
+                window.updateBatchUploadBtnState?.();
                 return;
             }
 
@@ -3946,6 +4215,7 @@ window.toggleBatchMergeView = () => {
             const diff = closeMins - targetMins;
 
             const isFirstFloor = prefix === '一樓' || /^1-/i.test(codeRaw.trim()) || (matched && matched.floor.includes('一樓'));
+            const allowEarlyClose = window.canSelectEarlyCloseForStall(currentPrefix, currentCode);
 
             if (isFirstFloor && targetMins < 600) {
                 hintBox.className = 'opacity-100 h-[42px] p-2 rounded-xl text-[11px] font-bold border border-emerald-200 bg-emerald-50 text-emerald-700 flex flex-col justify-center gap-0.5 animate-pop-in';
@@ -3970,7 +4240,7 @@ window.toggleBatchMergeView = () => {
                     if (isMerged) window.setMergedCategory('清潔', false);
                     else if (tempId) window.setPendingItemCategory(tempId, '清潔', false);
                 }
-            } else if (diff > 30) {
+            } else if (diff > 30 && allowEarlyClose) {
                 hintBox.className = 'opacity-100 h-[42px] p-2 rounded-xl text-[11px] font-bold border border-red-200 bg-red-50 text-red-700 flex flex-col justify-center gap-0.5 animate-pop-in';
                 hintBox.innerHTML = `
                     <div class="flex items-center"><i data-lucide="alert-triangle" class="w-3.5 h-3.5 mr-1 text-red-500 shrink-0"></i> 判定：<span class="font-black text-red-600 ml-0.5">提早收工</span></div>
@@ -3979,16 +4249,19 @@ window.toggleBatchMergeView = () => {
                 else if (tempId) window.setPendingItemCategory(tempId, '提早收工', false);
             } else {
                 hintBox.className = 'opacity-100 h-[42px] p-2 rounded-xl text-[11px] font-bold border border-emerald-200 bg-emerald-50 text-emerald-700 flex flex-col justify-center gap-0.5 animate-pop-in';
-                const statusDetail = diff > 0 
-                    ? `[${matched.floor} ${matched.code}] 表定 ${closingTime}，提早 ${diff} 分鐘 (寬限期內)` 
-                    : `[${matched.floor} ${matched.code}] 表定 ${closingTime}，已過打烊時間`;
+                const statusDetail = (diff > 30 && !allowEarlyClose)
+                    ? `[${matched.floor} ${matched.code}] 一樓僅 1-002、1-020、1-023 可選提早收工，已鎖定為清潔`
+                    : (diff > 0
+                        ? `[${matched.floor} ${matched.code}] 表定 ${closingTime}，提早 ${diff} 分鐘 (寬限期內)`
+                        : `[${matched.floor} ${matched.code}] 表定 ${closingTime}，已過打烊時間`);
                 hintBox.innerHTML = `
                     <div class="flex items-center"><i data-lucide="check-circle-2" class="w-3.5 h-3.5 mr-1 text-emerald-600 shrink-0"></i> 判定：<span class="font-black text-emerald-700 ml-0.5">清潔</span></div>
                     <div class="text-[10px] text-emerald-600 font-medium pl-4.5">${statusDetail}</div>`;
                 if (isMerged) window.setMergedCategory('清潔', false);
                 else if (tempId) window.setPendingItemCategory(tempId, '清潔', false);
             }
-            lucide.createIcons({ root: hintBox });
+            window.safeCreateIcons({ root: hintBox });
+            window.updateBatchUploadBtnState?.();
         };
 
        
@@ -4005,7 +4278,7 @@ window.toggleBatchMergeView = () => {
             });
 
 
-const fullCode = `${window.mergedBatchForm.prefix || ''}${window.mergedBatchForm.code || ''}`.trim();
+            const fullCode = `${window.mergedBatchForm.prefix || ''}${window.mergedBatchForm.code || ''}`.trim();
             window.updateBatchAutoHintUI(fullCode, window.mergedBatchForm.time, 'batchMergedAutoHint', true);
             if (window.mergedBatchForm.prefix === 'J-') {
                 window.autoFixChickenUploadItems(window.pendingUploadImages);
@@ -4013,34 +4286,32 @@ const fullCode = `${window.mergedBatchForm.prefix || ''}${window.mergedBatchForm
         };
 
         window.setMergedCategory = (cat, isUserClick = false) => {
+            if ((cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(window.mergedBatchForm.prefix, window.mergedBatchForm.code)) {
+                if (isUserClick) {
+                    window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                }
+                window.updateBatchEarlyCloseBtnState?.();
+                return;
+            }
+
             window.mergedBatchForm.category = cat;
 
             if (isUserClick) {
-                if (cat === '提早收工' || cat === '收工') {
-                    window._batchCategoryLocked = false;
-                    const inputEl = $('mergedCodeInput');
-                    const code = inputEl ? inputEl.value.trim() : (window.mergedBatchForm.code || '');
-                    const fullCode = `${window.mergedBatchForm.prefix || ''}${code}`.trim();
-                    window.updateBatchAutoHintUI(fullCode, window.mergedBatchForm.time, 'batchMergedAutoHint', true);
-                } else {
-                    window._batchCategoryLocked = true;
-                    const hintBox = $('batchMergedAutoHint');
-                    if (hintBox) {
-                        hintBox.classList.remove('hidden');
-                        hintBox.className = 'opacity-100 h-[40px] px-2.5 py-1.5 rounded-xl text-[11px] font-bold border border-amber-200 bg-amber-50 text-amber-800 flex items-center justify-between transition-all';
-                        hintBox.innerHTML = `<span>✋ 已選取「${cat}」，不進行收工判定</span><button type="button" onclick="window.setMergedCategory('提早收工', true);" class="text-[10px] text-blue-600 underline ml-2">切回收工判定</button>`;
-                        lucide.createIcons({ root: hintBox });
-                    }
-                }
+                window._batchCategoryLocked = !(cat === '提早收工' || cat === '收工');
+                const inputEl = $('mergedCodeInput');
+                const code = inputEl ? inputEl.value.trim() : (window.mergedBatchForm.code || '');
+                const fullCode = `${window.mergedBatchForm.prefix || ''}${code}`.trim();
+                window.updateBatchAutoHintUI(fullCode, window.mergedBatchForm.time, 'batchMergedAutoHint', true);
             }
 
-['提早收工', '清潔', '營業相', '開工-雞相', '測溫相'].forEach(c => {
+            ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相'].forEach(c => {
                 const btn = $(`merged-cat-btn-${c}`);
                 if (btn) {
                     const isSelected = (c === cat);
                     btn.className = `flex-1 py-[5px] rounded-lg text-[13px] font-bold border transition-all active:scale-95 ${isSelected ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
                 }
             });
+            window.updateBatchEarlyCloseBtnState?.();
             if (cat === '開工-雞相') {
                 window.autoFixChickenUploadItems(window.pendingUploadImages);
             }
@@ -4049,31 +4320,30 @@ const fullCode = `${window.mergedBatchForm.prefix || ''}${window.mergedBatchForm
         window.setPendingItemCategory = (tempId, cat, isUserClick = false) => {
             const item = window.pendingUploadImages.find(x => x.tempId === tempId);
             if (!item) return;
+
+            if ((cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(item.prefix, item.code)) {
+                if (isUserClick) {
+                    window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                }
+                window.updateBatchEarlyCloseBtnState?.();
+                return;
+            }
+
             item.category = cat;
 
             if (isUserClick) {
-                if (cat === '提早收工' || cat === '收工') {
-                    item._categoryLocked = false;
-                    window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, false, tempId);
-} else {
-                    item._categoryLocked = true;
-                    const hintBox = $(`hint-pending-${tempId}`);
-                    if (hintBox) {
-                        hintBox.classList.remove('hidden');
-                        hintBox.className = 'opacity-100 h-[40px] px-2.5 py-1.5 rounded-xl text-[11px] font-bold border border-amber-200 bg-amber-50 text-amber-800 flex items-center justify-between transition-all';
-                        hintBox.innerHTML = `<span>✋ 已選取「${cat}」，不進行收工判定</span><button type="button" onclick="window.setPendingItemCategory('${tempId}', '提早收工', true);" class="text-[10px] text-blue-600 underline ml-2">切回收工判定</button>`;
-                        window.safeCreateIcons({ root: hintBox });
-                    }
-                }
+                item._categoryLocked = !(cat === '提早收工' || cat === '收工');
+                window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, false, tempId);
             }
 
-['提早收工', '清潔', '營業相', '開工-雞相', '測溫相'].forEach(c => {
+            ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相'].forEach(c => {
                 const btn = $(`btn-cat-${tempId}-${c}`);
                 if (btn) {
                     const isSelected = (c === cat);
                     btn.className = `flex-1 py-[5px] rounded-lg text-[13px] font-bold border transition-all active:scale-95 ${isSelected ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
                 }
             });
+            window.updateBatchEarlyCloseBtnState?.();
             if (cat === '開工-雞相') {
                 window.autoFixChickenUploadItems([item]);
             }
@@ -4380,11 +4650,13 @@ ${window.pendingUploadImages.slice(0, 5).map((img) => `
                     setTimeout(() => window.setKeypadTarget(curId), 50);
                 }
             }
-            list.querySelectorAll('img[data-temp-id]').forEach(img => {
+list.querySelectorAll('img[data-temp-id]').forEach(img => {
                 const it = window.pendingUploadImages.find(x => x.tempId === img.dataset.tempId);
                 if (it && it.src) img.src = it.src;
             });
             window.safeCreateIcons({ root: list });
+            window.updateBatchEarlyCloseBtnState?.();
+            window.updateBatchUploadBtnState?.();
         };
 window._uploadQueue = (() => {
             const saved = getLocal('work_pending_offline_uploads', []);
