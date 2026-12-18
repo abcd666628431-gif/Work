@@ -200,7 +200,7 @@ window.crOpenEditModal = (id) => {
             const r = crRecords.find(x => x.id === id); if (!r) return;
             const { date, time } = getNowInputStrs(r.depositTime);
             const csList = csMembersStore.length ? csMembersStore : teamMembers;
-            const cardFrameCls = 'bg-white rounded-2xl p-4 w-full max-w-[300px] shadow-2xl relative scrollbar-hide';
+            const cardFrameCls = 'bg-white rounded-2xl p-4 w-full max-w-[320px] max-h-[90dvh] overflow-y-auto shadow-2xl relative scrollbar-hide';
             const staffFieldHtml = `<select id="crEditStaff" class="w-full border border-slate-300 rounded-lg p-2 text-xs focus:border-blue-500 focus:outline-none font-bold text-slate-700 bg-slate-50 text-center"><option value="">未指定</option>${csList.map(m => `<option value="${window.esc(m)}" ${r.staff === m ? 'selected' : ''}>${window.esc(m)}</option>`).join('')}</select>`;
             const saveBtnCls = 'px-3 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-lg text-xs font-bold shadow-sm';
             const tenantList = Array.from(new Set([...(r.tenant ? [r.tenant] : []), ...crStallList.map(s => s.id)]));

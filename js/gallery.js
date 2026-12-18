@@ -1563,8 +1563,8 @@ let cardsHtml = '';
             window._modalUserOverridden = false;
 
             const modalHtml = `
-            <div id="galleryItemEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-4" onclick="if(event.target === this) this.remove();">
-                <div class="bg-white rounded-2xl p-4 w-full max-w-[330px] shadow-2xl relative animate-pop-in" onclick="event.stopPropagation()">
+            <div id="galleryItemEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-3 sm:p-4" onclick="if(event.target === this) this.remove();">
+                <div class="bg-white rounded-2xl p-4 w-full max-w-[340px] max-h-[90dvh] overflow-y-auto scrollbar-hide shadow-2xl relative animate-pop-in" onclick="event.stopPropagation()">
                     <header class="flex justify-between items-center pb-2.5 mb-2.5 border-b border-slate-100">
                         <h3 class="font-bold text-sm text-slate-800 flex items-center">
                             <i data-lucide="edit-3" class="w-4 h-4 mr-1.5 text-blue-500"></i> 修改圖片內容
@@ -1942,7 +1942,7 @@ window.resetGalleryFanTimer = (stackId) => {
             }))).join('');
 
             const innerHtml = `
-                <div class="bg-white rounded-2xl p-4 w-full max-w-[380px] max-h-[82vh] shadow-2xl border border-slate-200 flex flex-col ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
+                <div class="bg-white rounded-2xl p-3.5 sm:p-4 w-full max-w-[380px] max-h-[86dvh] shadow-2xl border border-slate-200 flex flex-col ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
                     <header class="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-100 shrink-0">
                         <div class="min-w-0 pr-2">
                             <h3 class="font-black text-sm text-slate-800 flex items-center gap-1.5 truncate">
@@ -2611,8 +2611,8 @@ const oldTitle = item.title || '無標題';
             }))).join('');
 
             const modalHtml = `
-            <div id="stallAuditResultModal" class="fixed inset-0 bg-slate-900/65 backdrop-blur-sm z-[10055] flex items-center justify-center p-3 sm:p-4" onclick="if(event.target===this)this.remove()">
-                <div class="bg-white rounded-2xl p-4 w-full max-w-[380px] max-h-[85vh] shadow-2xl border-2 border-rose-200 flex flex-col animate-pop-in" onclick="event.stopPropagation()">
+            <div id="stallAuditResultModal" class="fixed inset-0 bg-slate-900/65 backdrop-blur-sm z-[10055] flex items-center justify-center p-2.5 sm:p-4" onclick="if(event.target===this)this.remove()">
+                <div class="bg-white rounded-2xl p-3.5 sm:p-4 w-full max-w-[380px] max-h-[88dvh] shadow-2xl border-2 border-rose-200 flex flex-col animate-pop-in" onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100 shrink-0">
                         <div class="flex items-center gap-1.5">
                             <span class="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping"></span>

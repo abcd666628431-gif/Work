@@ -736,7 +736,7 @@ window.clearCurrentWeekCsRoster = () => {
             if (!modal) {
                 modal = document.createElement('div');
                 modal.id = 'csWeeklyRosterModal';
-                modal.className = 'fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[290] hidden flex-col items-center justify-center p-2 sm:p-4';
+                modal.className = 'fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[290] hidden flex-col items-center justify-center p-1 sm:p-4';
                 modal.onclick = (e) => { if (e.target === modal) window.closeCsWeeklyRosterModal(); };
                 document.body.appendChild(modal);
             }
@@ -1030,10 +1030,10 @@ window.closeCsWeeklyRosterModal = () => {
 
             const modal = document.createElement('div');
             modal.id = 'csRosterImportModal';
-            modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[310] flex items-center justify-center p-3 sm:p-4';
+            modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[310] flex items-center justify-center p-2 sm:p-4';
             modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
             modal.innerHTML = `
-                <div class="bg-white rounded-2xl p-4 w-full max-w-[460px] max-h-[90vh] shadow-2xl border border-slate-200 flex flex-col gap-2.5 animate-pop-in" onclick="event.stopPropagation()">
+                <div class="bg-white rounded-2xl p-3.5 sm:p-4 w-full max-w-[460px] max-h-[92dvh] shadow-2xl border border-slate-200 flex flex-col gap-2.5 animate-pop-in" onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between pb-2 border-b border-slate-100 shrink-0">
                         <div class="flex items-center gap-1.5">
                             <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
@@ -1272,8 +1272,8 @@ window.closeCsWeeklyRosterModal = () => {
             const weekRangeLabel = `${weekDays[0].shortDate} ～ ${weekDays[6].shortDate}`;
 
             modal.innerHTML = `
-                <div id="csRosterModalCard" class="bg-[#fdfbf7] rounded-2xl w-full max-w-[920px] max-h-[92vh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden" onclick="event.stopPropagation()">
-                    <header class="px-3.5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div id="csRosterModalCard" class="bg-[#fdfbf7] rounded-2xl w-full max-w-[920px] max-h-[95dvh] sm:max-h-[92dvh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden" onclick="event.stopPropagation()">
+                    <header class="px-2.5 sm:px-3.5 py-2 sm:py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
                         <div class="flex items-center space-x-2">
                             <div class="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shadow-xs">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2" ry="2" stroke-width="2"/><line x1="16" x2="16" y1="2" y2="6" stroke-width="2" stroke-linecap="round"/><line x1="8" x2="8" y1="2" y2="6" stroke-width="2" stroke-linecap="round"/><line x1="3" x2="21" y1="10" y2="10" stroke-width="2"/></svg>
@@ -3375,7 +3375,7 @@ window.closeDayCardActionMenu = () => {
 
             const isFirstOpen = !modal.firstElementChild;
             modal.innerHTML = `
-                <div class="bg-[#fdfbf7] rounded-2xl w-full ${isExcel ? 'max-w-[96vw]' : 'max-w-[460px]'} max-h-[88vh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full ${isExcel ? 'max-w-[98vw] sm:max-w-[96vw]' : 'max-w-[460px]'} max-h-[92dvh] sm:max-h-[88dvh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
                     <header class="px-3.5 py-2.5 bg-white border-b border-slate-200 space-y-2 shrink-0">
                         <div class="flex items-center justify-between gap-2">
                             <div class="flex items-center gap-2 min-w-0">
@@ -3405,7 +3405,7 @@ window.closeDayCardActionMenu = () => {
             };
             const modal = document.createElement('div');
             modal.id = 'schedExportHubModal';
-            modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[10050] flex items-center justify-center p-2 sm:p-4';
+            modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[10050] flex items-center justify-center p-1.5 sm:p-4';
             modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
             document.body.appendChild(modal);
             window.renderSchedExportHubModal(autoCopy);
@@ -4648,21 +4648,21 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
                 list.innerHTML = `
                 <div class="relative flex flex-col flex-1 min-h-0 w-full h-full overflow-hidden bg-[#e8e3d9]">
                     
-                    <div id="schedTopBar" class="shrink-0 z-40 px-2.5 py-1.5 bg-[#f7f5f0] border-b border-[#d5cfc2] flex flex-wrap items-center justify-between gap-2 w-full">
-                        <div class="flex items-center gap-2 min-w-0">
+                    <div id="schedTopBar" class="shrink-0 z-40 px-2 sm:px-2.5 py-1.5 bg-[#f7f5f0] border-b border-[#d5cfc2] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 w-full">
+                        <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 max-w-full overflow-x-auto scrollbar-hide">
                             <div class="hidden sm:flex items-center gap-1.5 font-black text-[13px] text-slate-800 shrink-0 pr-1" title="5日上下對照排班總表 (前2日・當日・後2日)">
                                 <i data-lucide="calendar-range" class="w-4 h-4 text-indigo-600"></i>
                                 <span>成員排班</span>
                             </div>
-                            <div id="schedRoleIosSeg" class="ios-seg grid-cols-2" style="--seg-count: 2; --seg-idx: ${isCleanRole ? 1 : 0};">
+                            <div id="schedRoleIosSeg" class="ios-seg grid-cols-2 shrink-0" style="--seg-count: 2; --seg-idx: ${isCleanRole ? 1 : 0};">
                                 <div class="ios-seg-thumb" aria-hidden="true"></div>
-                                <button type="button" data-role-mode="cs" onclick="window.switchSchedRoleIos('cs')" class="ios-seg-btn !px-3 ${!isCleanRole ? 'is-active' : ''}">客服</button>
-                                <button type="button" data-role-mode="clean" onclick="window.switchSchedRoleIos('clean')" class="ios-seg-btn !px-3 ${isCleanRole ? 'is-active' : ''}">清潔</button>
+                                <button type="button" data-role-mode="cs" onclick="window.switchSchedRoleIos('cs')" class="ios-seg-btn !px-2.5 sm:!px-3 ${!isCleanRole ? 'is-active' : ''}">客服</button>
+                                <button type="button" data-role-mode="clean" onclick="window.switchSchedRoleIos('clean')" class="ios-seg-btn !px-2.5 sm:!px-3 ${isCleanRole ? 'is-active' : ''}">清潔</button>
                             </div>
 
                             <div class="h-4 w-[1px] bg-slate-300/80 hidden md:block"></div>
 
-                            <div id="schedIosSegControl" class="ios-seg grid-cols-3" style="--seg-count: 3; --seg-idx: ${Math.max(0, ['split', 'station', 'excel'].indexOf(layoutMode))};">
+                            <div id="schedIosSegControl" class="ios-seg grid-cols-3 shrink-0" style="--seg-count: 3; --seg-idx: ${Math.max(0, ['split', 'station', 'excel'].indexOf(layoutMode))};">
                                 <div class="ios-seg-thumb" aria-hidden="true"></div>
                                 <button type="button" data-seg-mode="split" onclick="window.setScheduleViewLayout('split')" class="ios-seg-btn ${layoutMode === 'split' ? 'is-active' : ''}"><i data-lucide="columns-2" class="w-3.5 h-3.5"></i><span>雙介面</span></button>
                                 <button type="button" data-seg-mode="station" onclick="window.setScheduleViewLayout('station')" class="ios-seg-btn ${layoutMode === 'station' ? 'is-active' : ''}"><i data-lucide="map-pin" class="w-3.5 h-3.5"></i><span>崗位</span></button>
@@ -4670,7 +4670,7 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
                             </div>
                         </div>
 
-                        <div class="flex items-center gap-1.5">
+                        <div class="flex items-center gap-1 sm:gap-1.5 flex-wrap ml-auto">
                             <input type="file" id="scheduleExcelImportInput" accept=".csv" class="hidden" onchange="window.importScheduleCSV(event)">
                             <button type="button" onclick="window.openMemberRosterModal()" class="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-colors" title="管理出勤與成員名單">
                                 <i data-lucide="users" class="w-3.5 h-3.5 text-slate-500"></i>

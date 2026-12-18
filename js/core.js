@@ -491,7 +491,7 @@ const grouped = new Map();
             }).join('') : `<div class="text-center text-xs text-slate-400 py-8 font-bold">目前尚無雲端設備名單紀錄</div>`;
 
             wrapper.innerHTML = `
-                <div class="bg-white rounded-2xl p-4 w-full max-w-[400px] max-h-[82vh] shadow-2xl border border-slate-200 flex flex-col animate-pop-in" onclick="event.stopPropagation()">
+                <div class="bg-white rounded-2xl p-3.5 sm:p-4 w-full max-w-[400px] max-h-[88dvh] shadow-2xl border border-slate-200 flex flex-col animate-pop-in" onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-100 shrink-0">
                         <div class="flex items-center gap-1.5">
                             <i data-lucide="users" class="w-4 h-4 text-amber-600"></i>
@@ -3055,7 +3055,7 @@ if (!csMembersStore.includes(name) && !cleanMembersStore.includes(name) && membe
             const targetDate = defaultDate || todayStr;
 
             modal.innerHTML = `
-                <div class="bg-white rounded-2xl p-4 shadow-2xl border border-slate-200 w-full max-w-[420px] max-h-[90vh] flex flex-col ${isFirstOpen ? 'animate-pop-in' : ''} relative select-none" onclick="event.stopPropagation()">
+                <div class="bg-white rounded-2xl p-3.5 sm:p-4 shadow-2xl border border-slate-200 w-full max-w-[420px] max-h-[92dvh] flex flex-col ${isFirstOpen ? 'animate-pop-in' : ''} relative select-none" onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between pb-2 border-b border-slate-100 shrink-0">
                         <div class="flex items-center gap-1.5 min-w-0">
                             <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
@@ -3211,7 +3211,7 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
             if (!modal) {
                 modal = document.createElement('div');
                 modal.id = 'memberRosterModal';
-                modal.className = 'fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[280] hidden flex-col items-center justify-center p-2 sm:p-4';
+                modal.className = 'fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[280] hidden flex-col items-center justify-center p-1 sm:p-4';
                 document.body.appendChild(modal);
             }
             modal.onclick = null;
@@ -3427,19 +3427,19 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
             const isFirstOpen = !modal.firstElementChild || modal.classList.contains('hidden');
 
             modal.innerHTML = `
-                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[760px] h-[82vh] max-h-[85vh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
-                    <header class="px-3.5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[760px] h-[94dvh] sm:h-[82dvh] max-h-[96dvh] sm:max-h-[85dvh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
+                    <header class="px-3 sm:px-3.5 py-2 sm:py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
                         <div class="flex items-center gap-1.5 min-w-0">
-                            <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                            <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
                                 <i data-lucide="users" class="w-4 h-4"></i>
                             </div>
-                            <h3 class="font-black text-sm text-slate-800 flex items-center gap-1.5">
+                            <h3 class="font-black text-sm text-slate-800 flex items-center gap-1.5 flex-wrap">
                                 人員名單 (${isClean ? '清潔' : '客服'})
                                 <span id="rosterDutySummary" class="text-[11px] font-bold px-2 py-0.2 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"></span>
                             </h3>
                         </div>
 
-                        <div class="flex items-center gap-1.5">
+                        <div class="flex items-center gap-1.5 flex-wrap">
                             <button type="button" id="btnToggleCheckAll" onclick="window.toggleAllDutyMembers()" class="px-2.5 py-1 rounded-lg text-xs font-black active:scale-95 transition-all"></button>
                             <button type="button" id="btnToggleFilterMode" onclick="window.toggleDutyDisplayFilterMode()" class="px-2.5 py-1 rounded-lg text-xs font-black active:scale-95 transition-all"></button>
 
@@ -3493,9 +3493,9 @@ ${isClean ? `
                         </div>
                     </div>
 
-                    <footer class="px-4 py-2.5 bg-white border-t border-slate-200 flex justify-between items-center shrink-0">
+                    <footer class="px-3 sm:px-4 py-2 sm:py-2.5 bg-white border-t border-slate-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
                         <span class="text-[11px] font-bold text-slate-500">💡 點擊鉛筆圖示可設定性別、員工編號與排班優先級</span>
-                        <button type="button" onclick="window.closeMemberRosterModal()" class="px-5 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-black shadow-sm active:scale-95">
+                        <button type="button" onclick="window.closeMemberRosterModal()" class="px-4 sm:px-5 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-black shadow-sm active:scale-95 ml-auto">
                             完成並返回排班
                         </button>
                     </footer>
@@ -5081,6 +5081,24 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 window.refreshMyDutyIfOpen?.();
             });
 
+            bindSync('wecom_notify_config', 'work_cache_wecom_notify_config', d => {
+                if (!d || !d.config || typeof d.config !== 'object') return;
+                safeSetLocal('work_cache_wecom_notify_config', d.config);
+                const modal = document.getElementById('wecomFormatModal');
+                if (modal && !modal.contains(document.activeElement)) {
+                    window.openWecomFormatModal?.();
+                }
+            });
+
+            bindSync('wecom_handover_sent', 'work_cache_wecom_handover_sent', d => {
+                if (!d || !d.sent || typeof d.sent !== 'object') return;
+                window._wecomHandoverSentMap = { ...(window._wecomHandoverSentMap || {}), ...d.sent };
+                safeSetLocal('work_cache_wecom_handover_sent', window._wecomHandoverSentMap);
+                if (document.getElementById('wecomFormatModal')) {
+                    window.refreshWecomFormatPreview?.(false);
+                }
+            });
+
             bindSync('cleaner_workflow', 'work_cache_cleaner_workflow', d => {
                 if (d && Array.isArray(d.tasks)) {
                     window.cleanerFlowData = { tasks: d.tasks, logs: d.logs || {}, moves: d.moves || {} };
@@ -6582,7 +6600,7 @@ window.pushMeetingReportsToAllIframes = (reports) => {
             const syncBtnLabel = !authed ? '重試連線' : (pending.total > 0 ? `立即補傳 (${pending.total})` : '立即檢查同步');
 
             modal.innerHTML = `
-                <div class="bg-white rounded-2xl w-full max-w-[330px] shadow-2xl border border-slate-200/90 overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                <div class="bg-white rounded-2xl w-full max-w-[330px] max-h-[90dvh] overflow-y-auto scrollbar-hide shadow-2xl border border-slate-200/90 animate-pop-in" onclick="event.stopPropagation()">
                     <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
                         <div class="flex items-center gap-2">
                             <div class="w-7 h-7 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600">

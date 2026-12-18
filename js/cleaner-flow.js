@@ -497,7 +497,7 @@ window.openCleanerFlowModal = () => {
 
             const modal = document.createElement('div');
             modal.id = 'cleanerFlowModal';
-            modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[1550] flex items-center justify-center p-1.5 sm:p-4';
+            modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[1550] flex items-center justify-center p-1 sm:p-4';
             modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
             document.body.appendChild(modal);
             window.renderCleanerFlowModal();
@@ -830,11 +830,11 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
                         <button type="button" onclick="window._cfState.monthIdx++; if(window._cfState.monthIdx>11){window._cfState.monthIdx=0;window._cfState.monthYear++;} window.renderCleanerFlowModal();" class="px-2.5 py-1 bg-white rounded-lg text-xs font-black text-slate-700 shadow-2xs">下月 ▶</button>
                     </div>
                     <div class="overflow-x-auto pb-1 mb-3">
-                        <div class="min-w-[520px]">
-                            <div class="grid grid-cols-7 gap-1 text-center text-[10px] font-black text-slate-500 mb-1">
+                        <div class="min-w-[300px] sm:min-w-[520px]">
+                            <div class="grid grid-cols-7 gap-0.5 sm:gap-1 text-center text-[10px] font-black text-slate-500 mb-1">
                                 <span class="text-rose-500">日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span class="text-blue-500">六</span>
                             </div>
-<div class="grid grid-cols-7 gap-1">${cellsHtml}</div>
+<div class="grid grid-cols-7 gap-0.5 sm:gap-1">${cellsHtml}</div>
                         </div>
                     </div>
                     ${selDetailHtml}`;
@@ -847,25 +847,27 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
 
             if (!card) {
                 modal.innerHTML = `
-                    <div id="cfModalCard" class="bg-[#fdfbf7] rounded-2xl shadow-2xl w-full ${widthCls} h-[90vh] flex flex-col overflow-hidden border-2 border-slate-200 animate-pop-in" onclick="event.stopPropagation()">
-                        <header class="px-3.5 py-2.5 bg-white border-b border-slate-200 grid grid-cols-[1fr_auto_1fr] items-center gap-2 shrink-0">
+                    <div id="cfModalCard" class="bg-[#fdfbf7] rounded-2xl shadow-2xl w-full ${widthCls} h-[94dvh] sm:h-[90dvh] flex flex-col overflow-hidden border-2 border-slate-200 animate-pop-in" onclick="event.stopPropagation()">
+                        <header class="px-2.5 sm:px-3.5 py-2 sm:py-2.5 bg-white border-b border-slate-200 flex flex-wrap sm:grid sm:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2 shrink-0">
                             <div class="flex items-center gap-2 min-w-0">
                                 <span class="w-7 h-7 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0"><i data-lucide="sparkles" class="w-4 h-4"></i></span>
                                 <h3 class="font-black text-sm text-slate-800 truncate">清潔員工作流程</h3>
                             </div>
-                            <div class="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 justify-self-center shrink-0">
-                                <button type="button" data-cf-mode="day" onclick="window._cfState.viewMode='day'; window.renderCleanerFlowModal();" class="px-2.5 py-0.5 rounded-md text-[11px] font-black">每日</button>
-                                <button type="button" data-cf-mode="week" onclick="window._cfState.viewMode='week'; window.renderCleanerFlowModal();" class="px-2.5 py-0.5 rounded-md text-[11px] font-black">每週</button>
-                                <button type="button" data-cf-mode="month" onclick="window._cfState.viewMode='month'; window.renderCleanerFlowModal();" class="px-2.5 py-0.5 rounded-md text-[11px] font-black">每月</button>
-                            </div>
-                            <div class="flex items-center justify-end gap-1.5 shrink-0">
+                            <div class="flex items-center justify-end gap-1.5 shrink-0 sm:order-3">
                                 <button type="button" onclick="window.openCleanerTaskEditor()" class="px-2.5 sm:px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-black flex items-center gap-1 active:scale-95 shadow-2xs">
                                     <i data-lucide="plus" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">新增排程</span><span class="sm:hidden">新增</span>
                                 </button>
                                 <button type="button" onclick="document.getElementById('cleanerFlowModal')?.remove()" class="p-1 text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
                             </div>
+                            <div class="w-full sm:w-auto flex justify-center sm:order-2">
+                                <div class="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 shrink-0 w-full sm:w-auto justify-center">
+                                    <button type="button" data-cf-mode="day" onclick="window._cfState.viewMode='day'; window.renderCleanerFlowModal();" class="flex-1 sm:flex-initial px-3 sm:px-2.5 py-1 sm:py-0.5 rounded-md text-[11px] font-black">每日</button>
+                                    <button type="button" data-cf-mode="week" onclick="window._cfState.viewMode='week'; window.renderCleanerFlowModal();" class="flex-1 sm:flex-initial px-3 sm:px-2.5 py-1 sm:py-0.5 rounded-md text-[11px] font-black">每週</button>
+                                    <button type="button" data-cf-mode="month" onclick="window._cfState.viewMode='month'; window.renderCleanerFlowModal();" class="flex-1 sm:flex-initial px-3 sm:px-2.5 py-1 sm:py-0.5 rounded-md text-[11px] font-black">每月</button>
+                                </div>
+                            </div>
                         </header>
-                        <div id="cfSearchBar" class="px-3.5 py-2 bg-slate-50/90 border-b border-slate-200 shrink-0">
+                        <div id="cfSearchBar" class="px-2.5 sm:px-3.5 py-2 bg-slate-50/90 border-b border-slate-200 shrink-0">
                             <div class="relative flex items-center">
                                 <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"></i>
                                 <input id="cfSearchInput" type="text" value="${window.escAttr(st.searchQuery || '')}"
@@ -878,12 +880,12 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
                                 </button>
                             </div>
                         </div>
-                        <div id="cfModalBody" class="flex-1 overflow-y-auto p-3 space-y-2.5"></div>
+                        <div id="cfModalBody" class="flex-1 overflow-y-auto p-2.5 sm:p-3 space-y-2.5"></div>
                     </div>`;
                 card = modal.querySelector('#cfModalCard');
                 if (window.lucide) lucide.createIcons({ root: card });
             } else {
-                card.className = `bg-[#fdfbf7] rounded-2xl shadow-2xl w-full ${widthCls} h-[90vh] flex flex-col overflow-hidden border-2 border-slate-200`;
+                card.className = `bg-[#fdfbf7] rounded-2xl shadow-2xl w-full ${widthCls} h-[94dvh] sm:h-[90dvh] flex flex-col overflow-hidden border-2 border-slate-200`;
             }
 
             card.querySelectorAll('[data-cf-mode]').forEach(btn => {
@@ -951,8 +953,8 @@ const curMonthDays = existing?.monthDays || [];
                 </label>`).join('');
 
             const html = `
-            <div id="cleanerTaskEditModal" class="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[1600] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
-                <div class="bg-white rounded-2xl p-4 w-full max-w-[340px] max-h-[90vh] overflow-y-auto shadow-2xl space-y-3 animate-pop-in" onclick="event.stopPropagation()">
+            <div id="cleanerTaskEditModal" class="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[1600] flex items-center justify-center p-3 sm:p-4" onclick="if(event.target===this)this.remove()">
+                <div class="bg-white rounded-2xl p-4 w-full max-w-[340px] max-h-[90dvh] overflow-y-auto shadow-2xl space-y-3 animate-pop-in" onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between border-b pb-2">
                         <h3 class="font-black text-sm text-slate-800">${existing ? '編輯清潔排程' : '新增清潔排程'}</h3>
                         <button type="button" onclick="document.getElementById('cleanerTaskEditModal')?.remove()" class="text-slate-400 hover:text-slate-600">✕</button>

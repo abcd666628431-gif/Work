@@ -559,7 +559,7 @@
                 }).join('');
 
                 modal.innerHTML = `
-                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[640px] max-h-[85vh] shadow-2xl border-2 border-indigo-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[640px] max-h-[90dvh] sm:max-h-[85dvh] shadow-2xl border-2 border-indigo-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
                     <header class="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
                         <div class="flex items-center gap-2">
                             <div class="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
@@ -783,8 +783,8 @@
                 const prevSelEnd = wasSearchFocused ? prevSearchEl.selectionEnd : null;
 
                 modal.innerHTML = `
-                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[920px] h-[88vh] max-h-[92vh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
-                    <header class="px-4 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[920px] h-[94dvh] sm:h-[88dvh] max-h-[95dvh] sm:max-h-[92dvh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
+                    <header class="px-3 sm:px-4 py-2.5 sm:py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
                         <div class="flex items-center gap-2.5">
                             <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-sm">
                                 <i data-lucide="brain-circuit" class="w-5 h-5"></i>
@@ -1976,7 +1976,7 @@
                 }).join('');
 
                 modal.innerHTML = `
-                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[640px] max-h-[85vh] shadow-2xl border-2 border-indigo-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[640px] max-h-[90dvh] sm:max-h-[85dvh] shadow-2xl border-2 border-indigo-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
                     <header class="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
                         <div class="flex items-center gap-2.5 min-w-0">
                             <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shrink-0">
@@ -4347,19 +4347,19 @@
                 const nextStation = !isLastPage ? stations[stepIdx + 1] : null;
 
                 modal.innerHTML = `
-                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[1200px] shadow-2xl border-2 border-indigo-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" style="height: min(90vh, 780px);" onclick="event.stopPropagation()">
-                    <header class="px-4 py-2.5 bg-white border-b border-slate-200 space-y-2 shrink-0">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[1200px] shadow-2xl border-2 border-indigo-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" style="height: min(92dvh, 780px);" onclick="event.stopPropagation()">
+                    <header class="px-3 sm:px-4 py-2 sm:py-2.5 bg-white border-b border-slate-200 space-y-1.5 sm:space-y-2 shrink-0">
                         <div class="flex items-center justify-between gap-2">
-                            <div class="flex items-center gap-2.5 min-w-0">
-                                <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shrink-0">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <div class="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shrink-0">
                                     <i data-lucide="sparkles" class="w-4 h-4"></i>
                                 </div>
                                 <div class="min-w-0">
-                                    <h4 class="font-black text-sm text-slate-900 flex items-center gap-1.5 whitespace-nowrap">
+                                    <h4 class="font-black text-xs sm:text-sm text-slate-900 flex items-center gap-1.5 flex-wrap">
                                         <span>AI 學習排班・逐崗選員（${targetDateStr}）</span>
                                         <span class="text-[10.5px] font-mono font-black px-2 py-0.5 rounded-full ${sim.coveragePct >= 100 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">全場覆蓋 ${sim.coveragePct}%</span>
                                     </h4>
-                                    <p class="text-[10.5px] font-bold text-slate-500 truncate">已按 ${historyDays} 天歷史習慣預選，可逐頁點選各崗位的「主力、頂更、後備」，完成後直接寫入班表</p>
+                                    <p class="hidden sm:block text-[10.5px] font-bold text-slate-500 truncate">已按 ${historyDays} 天歷史習慣預選，可逐頁點選各崗位的「主力、頂更、後備」，完成後直接寫入班表</p>
                                 </div>
                             </div>
                             <button type="button" onclick="document.getElementById('smartActionPreviewModal')?.remove()" class="p-1 text-slate-400 hover:text-slate-700 rounded-lg shrink-0">
@@ -4372,11 +4372,11 @@
                         </div>
                     </header>
 
-                    <div class="px-4 py-2.5 bg-white/95 border-b border-slate-200 space-y-2 shrink-0">
-                        <div class="flex items-center justify-between gap-2 min-h-[28px]">
-                            <div class="flex items-center gap-2 min-w-0 flex-1">
+                    <div class="px-3 sm:px-4 py-2 sm:py-2.5 bg-white/95 border-b border-slate-200 space-y-1.5 sm:space-y-2 shrink-0">
+                        <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-h-[28px]">
+                            <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
                                 <span class="w-3 h-3 rounded-sm shrink-0" style="background:${curMeta.dot || '#64748b'};"></span>
-                                <span class="font-black text-sm text-slate-900 shrink-0 whitespace-nowrap">第 ${stepIdx + 1}/${stations.length} 頁：${window.esc(curSt.title)}</span>
+                                <span class="font-black text-xs sm:text-sm text-slate-900 shrink-0 whitespace-nowrap">第 ${stepIdx + 1}/${stations.length} 頁：${window.esc(curSt.title)}</span>
                                 <span class="text-[10.5px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md truncate" title="${window.escAttr(curSt.ruleText)}">${window.esc(curSt.ruleText)}</span>
                             </div>
                             <button type="button" onclick="window.SmartSched.autoSuggestCurrentStationRelievers('${curLocId}')"
@@ -4388,9 +4388,9 @@
                         ${pickedChipsRowHtml}
 
                         <div class="space-y-1">
-                            <div class="flex items-center justify-between gap-2 h-[22px]">
+                            <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-h-[22px]">
                                 ${gapBannerHtml}
-                                <div class="flex items-center gap-2.5 text-[10px] font-bold text-slate-600 shrink-0 whitespace-nowrap">
+                                <div class="flex items-center gap-2 sm:gap-2.5 text-[10px] font-bold text-slate-600 shrink-0 whitespace-nowrap">
                                     <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-indigo-500"></span>主力</span>
                                     <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-amber-400"></span>頂更</span>
                                     <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-rose-500"></span>沒人</span>
@@ -4411,26 +4411,26 @@
                         </div>
                     </div>
 
-                    <div id="aiWizardScrollArea" class="flex-1 min-h-[140px] overflow-y-auto p-3 space-y-1.5" style="scrollbar-gutter: stable;">
+                    <div id="aiWizardScrollArea" class="flex-1 min-h-[120px] overflow-y-auto p-2.5 sm:p-3 space-y-1.5" style="scrollbar-gutter: stable;">
                         ${candRowsHtml}
                     </div>
 
                     <footer class="bg-white border-t border-slate-200 shrink-0">
-                        <div class="px-4 py-1.5 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-2 text-[10.5px] font-bold text-slate-600">
+                        <div class="px-3 sm:px-4 py-1.5 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-2 text-[10.5px] font-bold text-slate-600">
                             <div class="truncate">
                                 ${footerSummaryHtml}
                             </div>
                         </div>
-                        <div class="px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 min-h-[52px]">
+                        <div class="px-3 sm:px-4 py-2 sm:py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-h-[48px]">
                             <div class="flex items-center gap-1.5">
                                 <button type="button" onclick="window.SmartSched.resetAiWizardDefaults()"
                                     class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1 active:scale-95">
                                     <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i><span>恢復 AI 推薦</span>
                                 </button>
                                 <button type="button" onclick="document.getElementById('smartActionPreviewModal')?.remove()"
-                                    class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 text-xs font-bold active:scale-95">取消</button>
+                                    class="px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 text-xs font-bold active:scale-95">取消</button>
                             </div>
-                            <div class="flex items-center gap-1.5">
+                            <div class="flex items-center gap-1.5 flex-wrap justify-end ml-auto">
                                 ${!isFirstPage ? `
                                 <button type="button" onclick="window.SmartSched.setAiWizardStep(${stepIdx - 1})"
                                     class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-black flex items-center gap-1 active:scale-95">
@@ -5161,8 +5161,8 @@
 
                 return `
                 <div class="w-full bg-[#faf8f4] border-b border-[#dfd8ca]">
-                    <div class="px-2 sm:px-3 py-1.5 border-b border-[#ebe5d9] flex flex-wrap items-center justify-between gap-2">
-                        <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-hide py-0.5">
+                    <div class="px-2 sm:px-3 py-1.5 border-b border-[#ebe5d9] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+                        <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-hide py-0.5 max-w-full">
                             ${dayPillsHtml}
                             ${!isStationCards ? `
                             <div class="h-4 w-[1px] bg-slate-300/70 mx-0.5 shrink-0"></div>
@@ -5174,7 +5174,7 @@
                             </div>` : ''}
                         </div>
 
-                        <div class="flex items-center gap-2 flex-wrap">
+                        <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap ml-auto">
                             <button type="button" onclick="window.SmartSched.runLearnedAutoAssign('${dStr}')"
                                 class="apple-ai-neon-btn px-3.5 py-1 rounded-full text-[11.5px] font-black flex items-center gap-1.5"
                                 title="逐個崗位選擇今日主力、頂更與後備人選，完成後直接排入班表">
@@ -5202,22 +5202,22 @@
                         </div>
                     </div>
 
-                    <div class="px-2 sm:px-3 py-1.5 bg-[#f7f4ed] flex flex-wrap items-center justify-between gap-2">
-                        <div class="flex items-center gap-1.5 flex-wrap">
+                    <div class="px-2 sm:px-3 py-1.5 bg-[#f7f4ed] flex items-center justify-between gap-1.5 sm:gap-2 overflow-x-auto scrollbar-hide">
+                        <div class="flex items-center gap-1.5 shrink-0">
                             <div class="apple-glass-pill inline-flex items-center rounded-full px-1 py-0.5">
                                 <button type="button" onclick="window.SmartSched.undo()" ${undoCount ? '' : 'disabled'}
-                                    class="px-2 py-0.5 rounded-full text-[11px] font-black flex items-center gap-1 ${undoCount ? 'text-slate-700 hover:bg-slate-900/5 active:scale-95' : 'text-slate-300 cursor-not-allowed'}" title="復原 (Ctrl+Z)">
+                                    class="px-2 py-0.5 rounded-full text-[11px] font-black flex items-center gap-1 whitespace-nowrap ${undoCount ? 'text-slate-700 hover:bg-slate-900/5 active:scale-95' : 'text-slate-300 cursor-not-allowed'}" title="復原 (Ctrl+Z)">
                                     <i data-lucide="undo-2" class="w-3.5 h-3.5"></i><span>復原</span>
                                 </button>
                                 <div class="w-[1px] h-3.5 bg-slate-200 mx-0.5"></div>
                                 <button type="button" onclick="window.SmartSched.redo()" ${redoCount ? '' : 'disabled'}
-                                    class="px-2 py-0.5 rounded-full text-[11px] font-black flex items-center gap-1 ${redoCount ? 'text-slate-700 hover:bg-slate-900/5 active:scale-95' : 'text-slate-300 cursor-not-allowed'}" title="重做 (Ctrl+Y)">
+                                    class="px-2 py-0.5 rounded-full text-[11px] font-black flex items-center gap-1 whitespace-nowrap ${redoCount ? 'text-slate-700 hover:bg-slate-900/5 active:scale-95' : 'text-slate-300 cursor-not-allowed'}" title="重做 (Ctrl+Y)">
                                     <i data-lucide="redo-2" class="w-3.5 h-3.5"></i><span>重做</span>
                                 </button>
                             </div>
                         </div>
 
-                        <div class="flex items-center gap-1.5 flex-wrap">
+                        <div class="flex items-center gap-1.5 shrink-0">
                             ${isStation ? `
                             <button type="button" data-cards-view-toggle="1" onclick="window.SmartSchedUI.toggleCardsView()"
                                 class="apple-glass-pill px-2.5 py-1 rounded-full text-[11px] font-black flex items-center gap-1.5 ${isStationCards ? 'ring-1 ring-sky-400/70 text-sky-700' : 'text-slate-700'}"

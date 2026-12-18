@@ -327,7 +327,7 @@ window.clearCurrentHygieneDay = (e) => {
             window._hygieneCalFirstOpen = false;
             return `
             <div class="fixed inset-0 z-[9980]" onclick="window.hygieneCalOpen=false; const h=document.getElementById('hygieneCalHost'); if(h) h.innerHTML=''; else window.renderHygienePage();"></div>
-            <div class="absolute left-2 top-12 z-[9990] bg-white rounded-3xl shadow-2xl border border-slate-200 p-4 w-[290px] ${calAnimCls} select-none" onclick="event.stopPropagation()">
+            <div class="absolute left-2 top-12 z-[9990] bg-white rounded-3xl shadow-2xl border border-slate-200 p-3.5 sm:p-4 w-[290px] max-w-[calc(100vw-1rem)] ${calAnimCls} select-none" onclick="event.stopPropagation()">
                 <div class="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
                     <button type="button" onclick="window.changeHygieneCalMonth(-1, event)" class="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg font-black text-sm">❮</button>
                     <span class="font-black text-base text-slate-900 tracking-tight">${y}年 ${m}月</span>
@@ -659,25 +659,25 @@ window.renderHygienePage = () => {
 
                 return `
                 <div id="hyg-card-${sId}" class="w-full px-1.5 py-1 rounded-xl border ${rowBgCls} shadow-2xs flex items-center gap-1 whitespace-nowrap overflow-hidden transition-all">
-                    <span class="w-[40px] h-[26px] flex items-center justify-center bg-slate-900 text-white font-mono font-black text-[10.5px] rounded-md shrink-0 leading-none" title="${window.esc(ownerName)}">${sId}</span>
+                    <span class="w-[36px] sm:w-[40px] h-[26px] flex items-center justify-center bg-slate-900 text-white font-mono font-black text-[10px] sm:text-[10.5px] rounded-md shrink-0 leading-none" title="${window.esc(ownerName)}">${sId}</span>
                     <select onchange="window.updateHygieneField('${sId}', 'opt1', this.value)" style="text-align-last: center;"
-                        class="w-[34px] h-[26px] appearance-none text-center bg-slate-50 border ${r.opt1 ? 'border-blue-400 text-blue-700 bg-blue-50/40' : 'border-slate-300 text-slate-500'} rounded-md p-0 text-[10.5px] font-black shrink-0 cursor-pointer leading-none focus:border-blue-500 focus:outline-none">
+                        class="w-[30px] sm:w-[34px] h-[26px] appearance-none text-center bg-slate-50 border ${r.opt1 ? 'border-blue-400 text-blue-700 bg-blue-50/40' : 'border-slate-300 text-slate-500'} rounded-md p-0 text-[10px] sm:text-[10.5px] font-black shrink-0 cursor-pointer leading-none focus:border-blue-500 focus:outline-none">
                         <option value="">--</option>
                         ${HYGIENE_OPT1_LIST.map(o => `<option value="${o}" ${r.opt1 === o ? 'selected' : ''}>${o}</option>`).join('')}
                     </select>
                     <select onchange="window.updateHygieneField('${sId}', 'opt2', this.value)" style="text-align-last: center;"
-                        class="w-[34px] h-[26px] appearance-none text-center bg-slate-50 border ${r.opt2 ? 'border-blue-400 text-blue-700 bg-blue-50/40' : 'border-slate-300 text-slate-500'} rounded-md p-0 text-[10.5px] font-black shrink-0 cursor-pointer leading-none focus:border-blue-500 focus:outline-none">
+                        class="w-[30px] sm:w-[34px] h-[26px] appearance-none text-center bg-slate-50 border ${r.opt2 ? 'border-blue-400 text-blue-700 bg-blue-50/40' : 'border-slate-300 text-slate-500'} rounded-md p-0 text-[10px] sm:text-[10.5px] font-black shrink-0 cursor-pointer leading-none focus:border-blue-500 focus:outline-none">
                         <option value="">--</option>
                         ${HYGIENE_OPT2_LIST.map(o => `<option value="${o}" ${r.opt2 === o ? 'selected' : ''}>${o}</option>`).join('')}
                     </select>
                     <select onchange="window.updateHygieneField('${sId}', 'opt3', this.value)" style="text-align-last: center;"
-                        class="w-[34px] h-[26px] appearance-none text-center bg-slate-50 border ${r.opt3 ? 'border-blue-400 text-blue-700 bg-blue-50/40' : 'border-slate-300 text-slate-500'} rounded-md p-0 text-[10.5px] font-black shrink-0 cursor-pointer leading-none focus:border-blue-500 focus:outline-none">
+                        class="w-[30px] sm:w-[34px] h-[26px] appearance-none text-center bg-slate-50 border ${r.opt3 ? 'border-blue-400 text-blue-700 bg-blue-50/40' : 'border-slate-300 text-slate-500'} rounded-md p-0 text-[10px] sm:text-[10.5px] font-black shrink-0 cursor-pointer leading-none focus:border-blue-500 focus:outline-none">
                         <option value="">--</option>
                         ${HYGIENE_OPT3_LIST.map(o => `<option value="${o}" ${r.opt3 === o ? 'selected' : ''}>${o}</option>`).join('')}
                     </select>
                     <input type="text" value="${window.esc(r.remark || '')}" placeholder="備註"
                         oninput="window.updateHygieneField('${sId}', 'remark', this.value)"
-                        class="flex-1 min-w-[36px] w-0 h-[26px] bg-slate-50 border border-slate-300 rounded-md px-1.5 py-0 text-[11px] font-bold text-slate-800 leading-none transition-all focus:bg-white focus:border-blue-500 focus:outline-none">
+                        class="flex-1 min-w-[32px] w-0 h-[26px] bg-slate-50 border border-slate-300 rounded-md px-1 sm:px-1.5 py-0 text-[11px] font-bold text-slate-800 leading-none transition-all focus:bg-white focus:border-blue-500 focus:outline-none">
                     <div class="flex items-center gap-0.5 shrink-0 h-[26px]">
                         <span class="hidden sm:inline text-[10px] font-black text-slate-600 select-none mr-0.5">巡查</span>
                         <button type="button" onclick="window.setHygieneCheck('${sId}', 'V')" title="正常 / 合格"
@@ -690,7 +690,7 @@ window.renderHygienePage = () => {
                         </button>
                     </div>
                     <button type="button" onclick="window.updateHygieneField('${sId}', 'notified')"
-                        class="w-[52px] h-[26px] flex items-center justify-center rounded-md text-[10px] font-black border shrink-0 leading-none active:scale-95 transition-all ${notifyBtnCls}">
+                        class="w-[46px] sm:w-[52px] h-[26px] flex items-center justify-center rounded-md text-[9.5px] sm:text-[10px] font-black border shrink-0 leading-none active:scale-95 transition-all ${notifyBtnCls}">
                         ${isNotified ? '✔已通知' : '完成通知'}
                     </button>
                 </div>`;
