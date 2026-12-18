@@ -27,13 +27,13 @@
     <script type="module">
         import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, getDocs, deleteDoc, onSnapshot, writeBatch, addDoc, query, where, orderBy, limit, deleteField } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, getDocs, deleteDoc, onSnapshot, writeBatch, addDoc, query, where, orderBy, limit, deleteField, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         const fb = {
             initializeApp, getApps, getApp,
             getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged,
             getFirestore, collection, doc, getDoc, setDoc, updateDoc, getDocs, deleteDoc,
-            onSnapshot, writeBatch, addDoc, query, where, orderBy, limit, deleteField
+            onSnapshot, writeBatch, addDoc, query, where, orderBy, limit, deleteField, runTransaction
         };
         window.__pendingFirebaseSdk = fb;
         if (window.__workAppBooted && typeof window.__initFirebaseAndBoot === 'function') {
@@ -61,6 +61,8 @@
                         <button onclick="window.openLogsModal(); window.toggleSettingsMenu();" class="w-full flex items-center px-3 py-2 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-600 rounded-xl transition-colors text-left"><i data-lucide="scroll-text" class="w-3.5 h-3.5 mr-2 text-blue-500"></i> 操作日誌</button>
                         <button onclick="window.openCleanerFlowModal(); window.toggleSettingsMenu();" class="w-full flex items-center px-3 py-2 text-xs font-bold text-slate-700 hover:bg-teal-50 hover:text-teal-700 rounded-xl transition-colors text-left"><i data-lucide="sparkles" class="w-3.5 h-3.5 mr-2 text-teal-600"></i> 清潔員流程</button>
                         <div class="border-t border-slate-100 my-1"></div>
+                        <button onclick="window.openUserManageModal(); window.toggleSettingsMenu();" class="w-full flex items-center px-3 py-2 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 rounded-xl transition-colors text-left"><i data-lucide="key-round" class="w-3.5 h-3.5 mr-2 text-indigo-500"></i> 用戶管理</button>
+                        <button onclick="window.openWecomFormatModal(); window.toggleSettingsMenu();" class="w-full flex items-center px-3 py-2 text-xs font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700 rounded-xl transition-colors text-left"><i data-lucide="bell-ring" class="w-3.5 h-3.5 mr-2 text-amber-500"></i> 提醒設定</button>
                         <button onclick="window.openTabVisibilityModal()" class="w-full flex items-center px-3 py-2 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-600 rounded-xl transition-colors text-left"><i data-lucide="layout-grid" class="w-3.5 h-3.5 mr-2 text-slate-400"></i> 調整分頁顯示</button>
                         <div class="border-t border-slate-100 my-1"></div>
 <input type="file" id="importInput" accept=".json" class="hidden" onchange="window.importData(event)">
@@ -358,14 +360,14 @@
         </main>
 
                <main id="mapPage" class="hidden flex-1 min-h-0 flex flex-col relative z-10 bg-[#f0ebe1] overflow-y-auto overflow-x-hidden scrollbar-hide" style="-webkit-overflow-scrolling: touch; touch-action: pan-y;">
-            <div class="sticky top-0 p-2 border-b border-[#e6e2d6] flex justify-between items-center gap-1.5 bg-white/95 backdrop-blur-md shrink-0 shadow-sm z-30">
-                <div class="hidden sm:block sm:w-20 shrink-0"></div>
-                <div class="flex items-center gap-1 sm:gap-1.5 z-10 min-w-0">
+            <div class="sticky top-0 p-2 border-b border-[#e6e2d6] grid grid-cols-[1fr_auto_1fr] items-center gap-1 bg-white/95 backdrop-blur-md shrink-0 shadow-sm z-30">
+                <div></div>
+                <div class="flex items-center justify-center gap-1 sm:gap-1.5 z-10 justify-self-center">
                     <div class="sync-clock-display flex items-center justify-center tabular-nums px-2.5 sm:px-3 py-1 font-mono text-xs sm:text-base font-black text-slate-800 bg-slate-100 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-200 transition-colors whitespace-nowrap" onclick="window.promptChangeTime()" title="修改時間">--:--:--</div>
                     <button type="button" class="sim-restore-btn hidden bg-white border border-slate-200 text-slate-600 hover:text-blue-600 rounded-md w-6 h-6 shadow-sm active:scale-95 flex items-center justify-center shrink-0" onclick="window.restoreRealTime()"><i data-lucide="rotate-ccw" class="w-3.5 h-3.5 pointer-events-none"></i></button>
                     <button type="button" class="sim-toggle-btn bg-white border border-slate-200 text-slate-600 hover:text-blue-600 rounded-md w-6 h-6 shadow-sm active:scale-95 flex items-center justify-center shrink-0" onclick="window.toggleSimulation()"><i data-lucide="fast-forward" class="w-3.5 h-3.5 pointer-events-none"></i></button>
                 </div>
-                <button onclick="window.openScheduleManager()" class="bg-slate-50 text-slate-600 border border-slate-200 px-2 sm:px-2.5 py-1.5 rounded-lg flex items-center hover:bg-emerald-50 active:scale-95 text-[11px] font-bold tracking-wide transition-colors shrink-0 shadow-sm z-10 whitespace-nowrap"><i data-lucide="users" class="w-3.5 h-3.5 mr-1 text-emerald-500"></i> <span id="scheduleBtnText">成員排班</span></button>
+                <button onclick="window.openScheduleManager()" class="justify-self-end bg-slate-50 text-slate-600 border border-slate-200 px-2 sm:px-2.5 py-1.5 rounded-lg flex items-center hover:bg-emerald-50 active:scale-95 text-[11px] font-bold tracking-wide transition-colors shrink-0 shadow-sm z-10 whitespace-nowrap"><i data-lucide="users" class="w-3.5 h-3.5 mr-1 text-emerald-500"></i> <span id="scheduleBtnText">成員排班</span></button>
             </div>
             <div class="flex flex-1 w-full max-w-full h-auto min-h-full relative items-stretch">
                 <div class="flex-1 min-w-0 flex flex-col p-1.5 sm:p-2 pb-20 relative h-auto" id="mapScrollContainer" style="touch-action: pan-y;">
@@ -536,14 +538,14 @@
 
                 <main id="coldRoomPage" class="hidden flex-1 min-h-0 flex flex-col relative z-10 bg-[#fdfbf7] overflow-hidden">
             <div class="p-2 border-b border-[#e6e2d6] bg-white shrink-0 shadow-sm z-20 relative flex flex-col space-y-1.5">
-                <div class="flex justify-between items-center gap-1.5 relative">
-                    <h2 class="text-xs sm:text-sm font-bold text-slate-800 tracking-wider sm:tracking-widest flex items-center z-10 whitespace-nowrap shrink-0"><i data-lucide="snowflake" class="w-3.5 h-3.5 mr-1 text-blue-500"></i>雪房存貨</h2>
-                    <div class="flex items-center gap-1 z-10 min-w-0">
+                <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-1 relative">
+                    <h2 class="justify-self-start text-xs sm:text-sm font-bold text-slate-800 tracking-wider sm:tracking-widest flex items-center z-10 whitespace-nowrap shrink-0"><i data-lucide="snowflake" class="w-3.5 h-3.5 mr-1 text-blue-500"></i>雪房存貨</h2>
+                    <div class="justify-self-center flex items-center justify-center gap-1 z-10">
                         <div class="sync-clock-display flex items-center justify-center tabular-nums px-2.5 sm:px-3 py-1 font-mono text-xs sm:text-base font-black text-slate-800 bg-slate-100 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-200 transition-colors whitespace-nowrap" onclick="window.promptChangeTime()" title="修改時間">--:--:--</div>
                         <button type="button" class="sim-restore-btn hidden bg-white border border-slate-200 text-slate-600 rounded-md w-6 h-6 shadow-sm active:scale-95 flex items-center justify-center shrink-0" onclick="window.restoreRealTime()"><i data-lucide="rotate-ccw" class="w-3.5 h-3.5 pointer-events-none"></i></button>
                         <button type="button" class="sim-toggle-btn bg-white border border-slate-200 text-slate-600 rounded-md w-6 h-6 shadow-sm active:scale-95 flex items-center justify-center shrink-0" onclick="window.toggleSimulation()"><i data-lucide="fast-forward" class="w-3.5 h-3.5 pointer-events-none"></i></button>
                     </div>
-<div class="flex items-center space-x-1.5 z-10 shrink-0">
+<div class="justify-self-end flex items-center space-x-1.5 z-10 shrink-0">
                         <button onclick="window.crExportToCSV()" class="text-slate-500 hover:text-emerald-600 p-1.5 rounded-full active:scale-95 shadow-sm border border-transparent hover:border-emerald-200" title="匯出CSV"><i data-lucide="file-spreadsheet" class="w-4 h-4 pointer-events-none"></i></button>
                     </div>
                 </div>

@@ -2805,32 +2805,49 @@ window.exportGalleryExcelCSV = async () => {
                 const wb = XLSX.utils.book_new();
                 const ws = XLSX.utils.aoa_to_sheet(excelRows);
 
-                // 將每一格固定設成純文字格式（@），確保日期維持 12/17 不會被轉成日期變 ###，且全表可完整複製
+                // 套用與主表一致的文字樣式（Arial 18 號字、不加粗、黑色、水平及垂直置中、細黑框線、純文字格式）
+                const thinBlackBorder = {
+                    top: { style: 'thin', color: { rgb: '000000' } },
+                    bottom: { style: 'thin', color: { rgb: '000000' } },
+                    left: { style: 'thin', color: { rgb: '000000' } },
+                    right: { style: 'thin', color: { rgb: '000000' } }
+                };
+                const buildCellStyle = (isHeader) => ({
+                    font: { name: 'Arial', sz: 18, bold: false, color: { rgb: '000000' } },
+                    alignment: { horizontal: 'center', vertical: 'center', wrapText: isHeader },
+                    border: thinBlackBorder,
+                    numFmt: '@'
+                });
+
                 const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
                 for (let r = range.s.r; r <= range.e.r; r++) {
+                    const cellStyle = buildCellStyle(r === 0);
                     for (let c = range.s.c; c <= range.e.c; c++) {
                         const addr = XLSX.utils.encode_cell({ r, c });
                         if (!ws[addr]) {
-                            ws[addr] = { t: 's', v: '', z: '@' };
+                            ws[addr] = { t: 's', v: '', z: '@', s: cellStyle };
                         } else {
                             ws[addr].t = 's';
                             ws[addr].v = String(ws[addr].v ?? '');
                             ws[addr].z = '@';
+                            ws[addr].s = cellStyle;
                         }
                     }
                 }
 
+                ws['!rows'] = excelRows.map((_, rIdx) => ({ hpt: rIdx === 0 ? 68 : 24 }));
+
                 ws['!cols'] = [
-                    { wch: 14 }, // 日期（加寬並鎖定純文字格式，避免顯示 ###）
-                    { wch: 8 },  // 樓層
-                    { wch: 10 }, // 檔號
-                    { wch: 12 }, // 收工時間
-                    { wch: 14 }, // 是否拍照存檔
-                    { wch: 10 }, // 其他
-                    { wch: 22 }, // 檔主 通知賣清 (Y/N)
-                    { wch: 22 }, // 上午檔主 親身經營 (Y/N)
-                    { wch: 22 }, // 下午檔主 親身經營 (Y/N)
-                    { wch: 14 }  // 檔主（最後一欄）
+                    { wch: 15 }, // 日期（配合 18 號字加寬並鎖定純文字格式，避免顯示 ###）
+                    { wch: 13 }, // 樓層
+                    { wch: 14 }, // 檔號
+                    { wch: 15 }, // 收工時間
+                    { wch: 16 }, // 是否拍照存檔
+                    { wch: 14 }, // 其他
+                    { wch: 24 }, // 檔主 通知賣清 (Y/N)
+                    { wch: 24 }, // 上午檔主 親身經營 (Y/N)
+                    { wch: 24 }, // 下午檔主 親身經營 (Y/N)
+                    { wch: 16 }  // 檔主（最後一欄）
                 ];
 
                 XLSX.utils.book_append_sheet(wb, ws, '提早收工紀錄');
