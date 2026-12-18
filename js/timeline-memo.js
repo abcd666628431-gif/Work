@@ -488,8 +488,8 @@ window.updateMemoCountdowns = () => {
             pt_7: { name: '休息', cls: 'bg-slate-50 border-slate-300 text-slate-600', dot: 'bg-slate-400' }
         };
 const DUTY_COFFEE_SVG = '<svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><path d="M7 2v3M11 2v3M15 2v3"/></svg>';
-const buildDutyHandoffSvg = (colorCls = 'text-blue-500', sizeCls = 'w-[22px] h-3') =>
-            `<svg class="${sizeCls} inline-block shrink-0 align-[-1.5px] mx-0.5 ${colorCls}" viewBox="0 0 30 12" fill="none" aria-hidden="true"><line x1="2" y1="6" x2="7" y2="6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity="0.42"/><line x1="11.8" y1="6" x2="21.8" y2="6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M20.6 2.1 28 6l-7.4 3.9 1.6-3.9-1.6-3.9Z" fill="currentColor"/></svg>`;
+const buildDutyHandoffSvg = (colorCls = 'text-blue-500', sizeCls = 'w-[14px] h-2.5 sm:w-[17px] sm:h-3') =>
+            `<svg class="${sizeCls} inline-block shrink-0 align-[-1.5px] mx-[1px] sm:mx-0.5 ${colorCls}" viewBox="0 0 30 12" fill="none" aria-hidden="true"><line x1="2" y1="6" x2="7" y2="6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity="0.42"/><line x1="11.8" y1="6" x2="21.8" y2="6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M20.6 2.1 28 6l-7.4 3.9 1.6-3.9-1.6-3.9Z" fill="currentColor"/></svg>`;
 
         window.getMyDutyMe = () => {
             let saved = '';
@@ -574,7 +574,7 @@ window.openMyDutyModal = () => {
             if (!modal) {
                 modal = document.createElement('div');
                 modal.id = 'myDutyModal';
-                modal.className = 'fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-[10400] flex items-center justify-center p-2';
+                modal.className = 'fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-[10400] flex items-center justify-center p-1.5 sm:p-2';
                 modal.onclick = (e) => { if (e.target === modal) window.closeMyDutyModal(); };
                 modal.innerHTML = `
                     <div class="bg-white rounded-2xl w-full max-w-[420px] max-h-[92dvh] sm:max-h-[88dvh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
@@ -586,7 +586,7 @@ window.openMyDutyModal = () => {
                             </div>
                         </div>
                         <div id="myDutyChips" class="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2 bg-white shrink-0"></div>
-                        <div id="myDutyBody" class="px-1.5 pb-3 pt-2 overflow-y-auto scrollbar-hide flex-1"></div>
+                        <div id="myDutyBody" class="px-1 sm:px-1.5 pb-3 pt-2 overflow-y-auto scrollbar-hide flex-1"></div>
                     </div>`;
                 document.body.appendChild(modal);
                 if (window.lucide) lucide.createIcons({ root: modal });
@@ -991,31 +991,31 @@ svg.setAttribute('viewBox', `0 0 ${wrapW} ${wrapH}`);
                         const takeFrom = skipSwap ? null : all.find(o => o.loc === n.loc && o.name !== viewer && Math.abs(o.eM - n.sM) <= 1);
                         const handTo = skipSwap ? null : all.find(o => o.loc === n.loc && o.name !== viewer && Math.abs(o.sM - n.eM) <= 1);
 
-                        const swapTimeCls = isCur ? 'text-[10.5px] px-[3px]' : 'text-[9px] px-[2px]';
-                        const swapNameCls = isCur ? 'text-[11.5px]' : 'text-[10px]';
-                        const swapTagCls = isCur ? 'text-[9.5px]' : 'text-[8.5px]';
-const swapIconSize = isCur ? 'w-[22px] h-3' : 'w-[18px] h-2.5';
+                        const swapTimeCls = isCur ? 'text-[9px] sm:text-[10px] px-[2px] sm:px-[3px]' : 'text-[8.5px] sm:text-[9px] px-[2px]';
+                        const swapNameCls = isCur ? 'text-[10px] sm:text-[11px]' : 'text-[9.5px] sm:text-[10px]';
+                        const swapTagCls = isCur ? 'text-[8px] sm:text-[9px]' : 'text-[7.5px] sm:text-[8.5px]';
+                        const swapIconSize = isCur ? 'w-[14px] h-2.5 sm:w-[17px] sm:h-3' : 'w-[13px] h-2.5 sm:w-[15px] sm:h-2.5';
 
                         const swapLines = [];
                         if (takeFrom) {
                             const isTakePassed = isCur && curMins > n.sM;
                             swapLines.push(
-                                `<div class="flex items-center justify-center gap-0.5 leading-tight ${isTakePassed ? 'opacity-70' : ''}" title="${n.start} 上崗：${label(viewer)} 接替 ${label(takeFrom.name)}">
+                                `<div class="flex flex-wrap items-center justify-center gap-x-0.5 gap-y-0 leading-tight ${isTakePassed ? 'opacity-70' : ''}" title="${n.start} 上崗：${label(viewer)} 接替 ${label(takeFrom.name)}">
                                     <span class="font-mono ${swapTimeCls} font-black py-0 rounded bg-blue-100 text-blue-700 tracking-tighter shrink-0">${n.start}</span>
-                                    <span class="min-w-0 truncate ${swapNameCls} font-bold text-slate-800 tracking-tighter"><span class="text-blue-700 font-black">${label(viewer)}</span><span class="${swapTagCls} text-slate-700 font-bold">(接替)</span>${buildDutyHandoffSvg('text-blue-600', swapIconSize)}${label(takeFrom.name)}</span>
+                                    <span class="inline-flex items-center whitespace-nowrap ${swapNameCls} font-bold text-slate-800 tracking-tighter"><span class="text-blue-700 font-black">${label(viewer)}</span><span class="${swapTagCls} text-slate-700 font-bold">(接替)</span>${buildDutyHandoffSvg('text-blue-600', swapIconSize)}<span>${label(takeFrom.name)}</span></span>
                                 </div>`
                             );
                         }
                         if (handTo) {
                             swapLines.push(
-                                `<div class="flex items-center justify-center gap-0.5 leading-tight ${isCur ? 'bg-emerald-50 rounded px-0.5 py-[1px] ring-1 ring-emerald-300/80' : ''}" title="${n.end} 交班：${label(handTo.name)} 接替 ${label(viewer)}">
+                                `<div class="flex flex-wrap items-center justify-center gap-x-0.5 gap-y-0 leading-tight ${isCur ? 'bg-emerald-50 rounded px-0.5 py-[1px] ring-1 ring-emerald-300/80' : ''}" title="${n.end} 交班：${label(handTo.name)} 接替 ${label(viewer)}">
                                     <span class="font-mono ${swapTimeCls} font-black py-0 rounded bg-emerald-100 text-emerald-700 tracking-tighter shrink-0">${n.end}</span>
-                                    <span class="min-w-0 truncate ${swapNameCls} font-bold text-slate-800 tracking-tighter"><span class="text-emerald-700 font-black">${label(handTo.name)}</span><span class="${swapTagCls} text-slate-700 font-bold">(接替)</span>${buildDutyHandoffSvg('text-emerald-600', swapIconSize)}${label(viewer)}</span>
+                                    <span class="inline-flex items-center whitespace-nowrap ${swapNameCls} font-bold text-slate-800 tracking-tighter"><span class="text-emerald-700 font-black">${label(handTo.name)}</span><span class="${swapTagCls} text-slate-700 font-bold">(接替)</span>${buildDutyHandoffSvg('text-emerald-600', swapIconSize)}<span>${label(viewer)}</span></span>
                                 </div>`
                             );
                         }
                         const swapHtml = swapLines.length
-                            ? `<div class="${isCur ? 'mt-1.5 bg-white/90 rounded-lg px-1 py-1 space-y-1' : 'mt-1 bg-white/80 rounded-md px-0.5 py-0.5 space-y-0.5'} border border-black/5">${swapLines.join('')}</div>`
+                            ? `<div class="${isCur ? 'mt-1.5 bg-white/90 rounded-lg px-0.5 sm:px-1 py-1 space-y-1' : 'mt-1 bg-white/80 rounded-md px-0.5 py-0.5 space-y-0.5'} border border-black/5">${swapLines.join('')}</div>`
                             : '';
 
                         const isDimPast = isPast && !isCur;
@@ -1042,8 +1042,8 @@ const swapIconSize = isCur ? 'w-[22px] h-3' : 'w-[18px] h-2.5';
                             : rawCircle;
 
                         const cardSizeCls = isCur
-                            ? 'w-full min-h-[88px] rounded-2xl border-2 px-2 py-2.5'
-                            : 'w-[90%] rounded-xl border px-1 py-1';
+                            ? 'w-full min-h-[88px] rounded-2xl border-2 px-1 sm:px-2 py-2 sm:py-2.5'
+                            : 'w-[96%] sm:w-[92%] rounded-xl border px-1 py-1';
                         const cardStyleCls = isDimPast
                             ? 'bg-slate-100/90 border-slate-300 text-slate-400 grayscale opacity-75'
                             : `${st.cls} ${isCur ? 'ring-2 ring-blue-500 shadow-md' : 'opacity-90'}`;
