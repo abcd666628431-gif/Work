@@ -347,17 +347,49 @@
             return window.csShiftPresets;
         };
 
-window._csRosterDebounceTimer = null;
-        window.saveCsWeeklyRosterData = () => {
-            window._lastCsRosterLocalEditTs = Date.now();
+        window._csRosterDebounceTimer = null;
+        window._csRosterSyncDirty = false;
+        window.flushCsWeeklyRosterSave = () => {
+            if (window._csPresetSaveTimer) {
+                clearTimeout(window._csPresetSaveTimer);
+                window._csPresetSaveTimer = null;
+                window._csRosterSyncDirty = true;
+            }
+            if (window._csRosterDebounceTimer) {
+                clearTimeout(window._csRosterDebounceTimer);
+                window._csRosterDebounceTimer = null;
+                window._csRosterSyncDirty = true;
+            }
+            if (!window._csRosterSyncDirty) return;
+            window._csRosterSyncDirty = false;
             window.pruneDateMapInPlace(window.csWeeklyRosterStore, CLOUD_HISTORY_KEEP_DAYS);
             safeSetLocal('work_cache_cs_weekly_roster', window.csWeeklyRosterStore);
             safeSetLocal('work_cache_cs_shift_presets', window.csShiftPresets);
-            
+            syncConfig('cs_weekly_roster', {
+                roster: window.csWeeklyRosterStore,
+                presets: window.csShiftPresets
+            });
+        };
+        if (!window._csRosterFlushBound) {
+            window._csRosterFlushBound = true;
+            window.addEventListener('pagehide', () => window.flushCsWeeklyRosterSave?.());
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'hidden') window.flushCsWeeklyRosterSave?.();
+            });
+        }
+        window.saveCsWeeklyRosterData = () => {
+            window._lastCsRosterLocalEditTs = Date.now();
+            window._csRosterSyncDirty = true;
+            window.pruneDateMapInPlace(window.csWeeklyRosterStore, CLOUD_HISTORY_KEEP_DAYS);
+            safeSetLocal('work_cache_cs_weekly_roster', window.csWeeklyRosterStore);
+            safeSetLocal('work_cache_cs_shift_presets', window.csShiftPresets);
+
             if (window._csRosterDebounceTimer) {
                 clearTimeout(window._csRosterDebounceTimer);
             }
             window._csRosterDebounceTimer = setTimeout(() => {
+                window._csRosterDebounceTimer = null;
+                window._csRosterSyncDirty = false;
                 syncConfig('cs_weekly_roster', {
                     roster: window.csWeeklyRosterStore,
                     presets: window.csShiftPresets
@@ -405,9 +437,9 @@ window._csRosterDebounceTimer = null;
                 cellBg = matchedP.cellBg || 'bg-slate-50';
                 cellContent = `
                     <div class="inline-flex flex-col items-center justify-center px-2 py-0.5 rounded-lg border ${matchedP.bg} ${matchedP.text} ${matchedP.border} shadow-2xs w-[92%] mx-auto pointer-events-none">
-                        <div class="font-black text-xs leading-tight">${matchedP.code}</div>
-                        <div class="text-[9.5px] font-mono font-bold opacity-90 leading-tight mt-0.5">${matchedP.time}</div>
-                        <div class="text-[9px] font-mono opacity-75 leading-none mt-0.5">上${matchedP.work} · 休${matchedP.rest}</div>
+                        <div class="font-black text-xs leading-tight">${window.esc(matchedP.code)}</div>
+                        <div class="text-[9.5px] font-mono font-bold opacity-90 leading-tight mt-0.5">${window.esc(matchedP.time)}</div>
+                        <div class="text-[9px] font-mono opacity-75 leading-none mt-0.5">上${window.esc(matchedP.work)} · 休${window.esc(matchedP.rest)}</div>
                     </div>`;
             }
             return { cellBg, cellContent };
@@ -420,10 +452,12 @@ window._csRosterDebounceTimer = null;
                 <span class="text-[11px] font-black text-slate-500 mr-1">1. 選取班次畫筆：</span>
                 ${presets.map(p => {
                     const isSel = curBrush === p.id;
+                    const safePidAttr = window.escAttr(p.id);
+                    const safePidJs = window.jsAttr(p.id);
                     return `
-                    <button type="button" id="cs-brush-btn-${p.id}" onclick="window.selectCsShiftBrush('${p.id}')" class="px-2.5 py-1 rounded-xl border text-left transition-colors flex items-center gap-1.5 active:scale-95 ${p.bg} ${p.text} ${p.border} ${isSel ? `ring-2 ${p.activeRing} shadow-sm scale-[1.03]` : 'opacity-80 hover:opacity-100'}">
-                        <span class="font-black text-xs" id="cs-brush-code-${p.id}">${p.code}</span>
-                        <span class="text-[10px] font-mono font-bold bg-white/75 px-1.5 py-0.2 rounded border border-black/5" id="cs-brush-meta-${p.id}">${p.time} (上${p.work}·休${p.rest})</span>
+                    <button type="button" id="cs-brush-btn-${safePidAttr}" onclick="window.selectCsShiftBrush('${safePidJs}')" class="px-2.5 py-1 rounded-xl border text-left transition-colors flex items-center gap-1.5 active:scale-95 ${p.bg} ${p.text} ${p.border} ${isSel ? `ring-2 ${p.activeRing} shadow-sm scale-[1.03]` : 'opacity-80 hover:opacity-100'}">
+                        <span class="font-black text-xs" id="cs-brush-code-${safePidAttr}">${window.esc(p.code)}</span>
+                        <span class="text-[10px] font-mono font-bold bg-white/75 px-1.5 py-0.2 rounded border border-black/5" id="cs-brush-meta-${safePidAttr}">${window.esc(p.time)} (上${window.esc(p.work)}·休${window.esc(p.rest)})</span>
                     </button>`;
                 }).join('')}
                 <button type="button" id="cs-brush-btn-OFF" onclick="window.selectCsShiftBrush('OFF')" class="px-3 py-1 rounded-xl border text-xs font-black transition-colors active:scale-95 ${curBrush === 'OFF' ? 'bg-slate-700 text-white border-slate-800 ring-2 ring-slate-500 shadow-sm scale-[1.03]' : 'bg-slate-200 text-slate-700 border-slate-300 opacity-80 hover:opacity-100'}">
@@ -493,6 +527,15 @@ window._csRosterDebounceTimer = null;
                 if (removed && window.activeCsShiftBrush === removed.id) {
                     window.activeCsShiftBrush = presets[0]?.id || 'OFF';
                 }
+                if (removed?.id && window.csWeeklyRosterStore && typeof window.csWeeklyRosterStore === 'object') {
+                    Object.keys(window.csWeeklyRosterStore).forEach(dStr => {
+                        const dayMap = window.csWeeklyRosterStore[dStr];
+                        if (!dayMap || typeof dayMap !== 'object') return;
+                        Object.keys(dayMap).forEach(mName => {
+                            if (dayMap[mName] === removed.id) delete dayMap[mName];
+                        });
+                    });
+                }
                 window.saveCsWeeklyRosterData();
                 const panel = document.getElementById('csRosterPresetPanel');
                 if (panel) panel.innerHTML = window.buildCsPresetsPanelHtml();
@@ -558,18 +601,19 @@ window._csRosterDebounceTimer = null;
             const tbodyHtml = csList.map(memberName => {
                 const col = window.getMemberColorClass(memberName);
                 const safeName = window.jsAttr(memberName);
+                const safeNameAttr = window.escAttr(memberName);
                 return `
                 <tr class="border-b border-slate-200 hover:bg-slate-50/60">
                     <td class="sticky left-0 z-10 bg-white p-1.5 border-r border-slate-300 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.06)]">
                         <div class="flex items-center justify-center px-1">
-                            <span class="font-black text-xs px-2.5 py-0.5 rounded-md border ${col.bg} ${col.text} ${col.border} truncate">${memberName}</span>
+                            <span class="font-black text-xs px-2.5 py-0.5 rounded-md border ${col.bg} ${col.text} ${col.border} truncate">${window.esc(memberName)}</span>
                         </div>
                     </td>
                     ${weekDays.map(d => {
                         const shiftId = window.csWeeklyRosterStore?.[d.dateStr]?.[memberName] || '';
                         const { cellBg, cellContent } = window.getCsRosterCellRenderData(shiftId, d.isToday, presets);
                         return `
-                        <td data-date="${d.dateStr}" data-member="${memberName}" data-is-today="${d.isToday}" onclick="window.applyCsRosterCell('${d.dateStr}', '${safeName}', this)" class="p-1 border-r border-slate-200 cursor-pointer hover:bg-indigo-50/40 select-none align-middle h-[54px] transition-colors ${cellBg}">
+                        <td data-date="${d.dateStr}" data-member="${safeNameAttr}" data-is-today="${d.isToday}" onclick="window.applyCsRosterCell('${d.dateStr}', '${safeName}', this)" class="p-1 border-r border-slate-200 cursor-pointer hover:bg-indigo-50/40 select-none align-middle h-[54px] transition-colors ${cellBg}">
                             ${cellContent}
                         </td>`;
                     }).join('')}
@@ -682,23 +726,28 @@ window._csRosterDebounceTimer = null;
             const curWeek = window.getCsWeekDates(window.csRosterWeekOffset);
             const prevWeek = window.getCsWeekDates(window.csRosterWeekOffset - 1);
 
-            let copiedCount = 0;
-            curWeek.forEach((dayObj, idx) => {
+            const hasPrev = curWeek.some((_, idx) => {
                 const prevDateStr = prevWeek[idx]?.dateStr;
                 const prevData = window.csWeeklyRosterStore?.[prevDateStr];
-                if (prevData && Object.keys(prevData).length > 0) {
-                    window.csWeeklyRosterStore[dayObj.dateStr] = { ...prevData };
-                    copiedCount++;
-                }
+                return prevData && Object.keys(prevData).length > 0;
             });
-
-            if (copiedCount === 0) {
+            if (!hasPrev) {
                 return window.showToast('⚠️ 上一週尚無任何排班紀錄可複製', true);
             }
 
-            window.saveCsWeeklyRosterData();
-            window.refreshCsRosterViewOnly();
-            window.showToast('📋 已成功將上一週的班表複製到本週！');
+            const curRange = `${curWeek[0].shortDate} ～ ${curWeek[6].shortDate}`;
+            window.showConfirm('複製上一週班表', `確定要將上一週的班表複製並覆蓋【${curRange}】的班次嗎？`, () => {
+                curWeek.forEach((dayObj, idx) => {
+                    const prevDateStr = prevWeek[idx]?.dateStr;
+                    const prevData = window.csWeeklyRosterStore?.[prevDateStr];
+                    if (prevData && Object.keys(prevData).length > 0) {
+                        window.csWeeklyRosterStore[dayObj.dateStr] = { ...prevData };
+                    }
+                });
+                window.saveCsWeeklyRosterData();
+                window.refreshCsRosterViewOnly();
+                window.showToast('📋 已成功將上一週的班表複製到本週！');
+            });
         };
 
 window.clearCurrentWeekCsRoster = () => {
@@ -749,7 +798,8 @@ window.clearCurrentWeekCsRoster = () => {
             modal.classList.add('flex');
         };
 
-window.closeCsWeeklyRosterModal = () => {
+        window.closeCsWeeklyRosterModal = () => {
+            window.flushCsWeeklyRosterSave?.();
             const modal = $('csWeeklyRosterModal');
             if (modal) {
                 modal.classList.add('hidden');
@@ -1004,13 +1054,17 @@ window.closeCsWeeklyRosterModal = () => {
         window.downloadCsRosterTemplateCsv = () => {
             const weekDays = window.getCsWeekDates(window.csRosterWeekOffset);
             const csList = (Array.isArray(csMembersStore) && csMembersStore.length) ? csMembersStore : teamMembers;
-            const header = ['姓名', ...weekDays.map(d => d.dateStr)].join(',');
+            const csvCell = (val) => {
+                const s = String(val ?? '');
+                return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+            };
+            const header = ['姓名', ...weekDays.map(d => d.dateStr)].map(csvCell).join(',');
             const rows = csList.map(m => [m, ...weekDays.map(d => {
                 const sid = window.csWeeklyRosterStore?.[d.dateStr]?.[m] || '';
                 if (sid === 'OFF') return 'OFF';
                 const p = window.getCsShiftPresets().find(x => x.id === sid);
                 return p ? p.code : '';
-            })].join(','));
+            })].map(csvCell).join(','));
             const csv = '\uFEFF' + [header, ...rows].join('\n');
             const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
             const url = URL.createObjectURL(blob);
@@ -1159,16 +1213,25 @@ window.closeCsWeeklyRosterModal = () => {
 
             if (autoAddMembers && res.newMembers.length > 0) {
                 let memberAdded = false;
+                let dutyUpdated = false;
                 res.newMembers.forEach(m => {
                     if (!csMembersStore.includes(m)) {
                         csMembersStore.push(m);
                         memberAdded = true;
+                    }
+                    if (Array.isArray(window.activeDutyMembersFilter?.cs) && !window.activeDutyMembersFilter.cs.includes(m)) {
+                        window.activeDutyMembersFilter.cs.push(m);
+                        dutyUpdated = true;
                     }
                 });
                 if (memberAdded) {
                     safeSetLocal('work_cache_team_members', csMembersStore);
                     syncConfig('team_members', { members: csMembersStore });
                     if (window.currentMapRole !== 'clean') teamMembers = [...csMembersStore];
+                }
+                if (dutyUpdated) {
+                    safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
+                    syncConfig('duty_filter', { filter: window.activeDutyMembersFilter });
                 }
             }
 
@@ -1608,7 +1671,7 @@ window.closeCsWeeklyRosterModal = () => {
                     
                     const exists = matrix[targetCol].some(item => item.name === canon);
                     if (!exists) {
-                        matrix[targetCol].push({ name: canon, rank: rIdx + 1, id: prof.id || '', gender: prof.gender || '女' });
+                        matrix[targetCol].push({ name: canon, rank: rIdx + 1, id: prof?.id || '', gender: prof?.gender || '女' });
                     }
                 });
 
@@ -1673,7 +1736,7 @@ window.closeCsWeeklyRosterModal = () => {
                 const personCardsHtml = members.map((it, pIdx) => {
                     const name = it.name;
                     const rankNum = it.rank || (pIdx + 1);
-                    const prof = window.getMemberProfile(name);
+                    const prof = window.getMemberProfile(name) || {};
                     const isMale = (prof.gender === '男');
                     const isOnDuty = checkedList.includes(name);
 
@@ -1683,9 +1746,10 @@ window.closeCsWeeklyRosterModal = () => {
                         ? 'bg-amber-100 text-amber-900 border-amber-300 text-[8px]' 
                         : (rankNum === 2 ? 'bg-emerald-100 text-emerald-900 border-emerald-300 text-[8px]' : 'bg-sky-100 text-sky-900 border-sky-300 text-[8px]');
                     const rankIcon = rankNum === 1 ? '🥇' : (rankNum === 2 ? '🥈' : '🥉');
+                    const safeMemberAttr = window.escAttr(name);
 
                     return `
-                    <div id="p-card-${col.id}-${name}-${rankNum}" draggable="true" data-member="${name}" data-col="${col.id}" data-rank="${rankNum}"
+                    <div id="p-card-${col.id}-${safeMemberAttr}-${rankNum}" draggable="true" data-member="${safeMemberAttr}" data-col="${col.id}" data-rank="${rankNum}"
                          class="priority-person-card rounded-xl px-2 py-[7px] border ${colStyle.bg} ${colStyle.border} shadow-2xs hover:shadow-xs flex items-center justify-between gap-1 cursor-grab active:cursor-grabbing mb-1.5 ${isOnDuty ? '' : 'opacity-50'}">
                         <div class="flex items-center space-x-1.5 min-w-0 flex-1">
                             <span data-idx-badge="1" class="w-4.5 h-4.5 rounded-full bg-slate-800 text-white font-mono text-[9px] font-black flex items-center justify-center shrink-0 leading-none shadow-2xs">${pIdx + 1}</span>
@@ -1693,11 +1757,11 @@ window.closeCsWeeklyRosterModal = () => {
                                 <div class="text-[11.5px] font-black text-slate-900 truncate leading-tight">${window.esc(name)}</div>
                                 <div class="flex items-center gap-0.5 mt-0.5">
                                     <span class="px-1 py-0.1 rounded border ${rankBadgeStyle} font-black leading-none">${rankIcon}${rankNum}</span>
-                                    <span class="text-[7.5px] font-mono text-slate-400 truncate leading-none">${prof.id || ''}</span>
+                                    <span class="text-[7.5px] font-mono text-slate-400 truncate leading-none">${window.esc(prof.id || '')}</span>
                                 </div>
                             </div>
                         </div>
-                        <span class="text-[8px] px-1 py-0.1 rounded font-black ${isMale ? 'bg-blue-100 text-blue-700' : 'bg-rose-100 text-rose-700'} shrink-0 leading-none">${prof.gender || '女'}</span>
+                        <span class="text-[8px] px-1 py-0.1 rounded font-black ${isMale ? 'bg-blue-100 text-blue-700' : 'bg-rose-100 text-rose-700'} shrink-0 leading-none">${window.esc(prof.gender || '女')}</span>
                     </div>`;
                 }).join('');
 
@@ -1763,13 +1827,28 @@ window.closeCsWeeklyRosterModal = () => {
                     }
                 }, { passive: false });
 
-                card.addEventListener('touchend', () => {
-                    if (draggedCard) draggedCard.classList.remove('dragging');
+                const finishTouchDrag = () => {
+                    if (!draggedCard) return;
+                    draggedCard.classList.remove('dragging');
                     draggedCard = null;
                     dropzones.forEach(dz => dz.classList.remove('drag-over'));
                     window.capturePriorityBoardDomState();
-                });
+                };
+                card.addEventListener('touchend', finishTouchDrag);
+                card.addEventListener('touchcancel', finishTouchDrag);
             });
+
+            if (window._priorityDragBlurHandler) {
+                window.removeEventListener('blur', window._priorityDragBlurHandler);
+            }
+            window._priorityDragBlurHandler = () => {
+                if (draggedCard) {
+                    draggedCard.classList.remove('dragging');
+                    draggedCard = null;
+                    dropzones.forEach(dz => dz.classList.remove('drag-over'));
+                }
+            };
+            window.addEventListener('blur', window._priorityDragBlurHandler);
 
             dropzones.forEach(zone => {
                 zone.addEventListener('dragover', (e) => {
@@ -1845,12 +1924,12 @@ window.openScheduleManager = () => {
         };
         
 
-window.removeTeamMember = (idx) => {
+        window.removeTeamMember = (idx, skipConfirm = false) => {
             const isClean = window.currentMapRole === 'clean';
             const removedName = teamMembers[idx];
             if (!removedName) return;
 
-            window.showConfirm('移除成員', `確定要將「${removedName}」從${isClean ? '清潔' : '客服'}成員名單中移除嗎？\n（該員過往的歷史排班紀錄將被完整保留）`, async () => {
+            const executeRemove = async () => {
                 const removedId = (memberProfilesStore[removedName]?.id || '').trim().toUpperCase();
                 teamMembers.splice(idx, 1);
 
@@ -1860,22 +1939,6 @@ window.removeTeamMember = (idx) => {
                     safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
                     syncConfig('duty_filter', { filter: window.activeDutyMembersFilter });
                 }
-
-                const otherStore = isClean ? csMembersStore : cleanMembersStore;
-                if (!otherStore.includes(removedName)) {
-                    delete memberProfilesStore[removedName];
-                    safeSetLocal('work_cache_member_profiles', memberProfilesStore);
-                    if (currentUser && db) {
-                        setDoc(cfgDoc('member_profiles'), { profiles: { [removedName]: deleteField() } }, { merge: true }).catch(() => {});
-                    }
-                }
-
-                if (activeGridMember === removedName) {
-                    activeGridMember = null;
-                }
-
-                const todayStr = getNowInputStrs().date;
-                window.syncActiveTodaySchedule();
 
                 if (isClean) {
                     cleanMembersStore = [...teamMembers];
@@ -1887,11 +1950,61 @@ window.removeTeamMember = (idx) => {
                     syncConfig('team_members', { members: csMembersStore });
                 }
 
+                const otherStore = isClean ? csMembersStore : cleanMembersStore;
+                if (!otherStore.includes(removedName)) {
+                    delete memberProfilesStore[removedName];
+                    if (window._cloudAvatarsMap) delete window._cloudAvatarsMap[removedName];
+                    idbDel(`avatar_${removedName}`).catch(() => {});
+                    safeSetLocal('work_cache_member_profiles', memberProfilesStore);
+                    const slimProfiles = window.shrinkDataForLocalStorage('work_cache_member_profiles', memberProfilesStore);
+                    syncConfig('member_profiles', { profiles: slimProfiles });
+                    const delTs = Date.now();
+                    try { localStorage.setItem('work_cache_avatars_ts', String(delTs)); } catch (e) {}
+                    if (currentUser && db && navigator.onLine && typeof deleteField === 'function') {
+                        setDoc(cfgDoc('member_avatars'), { avatars: { [removedName]: deleteField() }, updatedAt: delTs }, { merge: true })
+                            .then(() => syncConfig('member_avatars_meta', { updatedAt: delTs }, true))
+                            .catch(err => console.warn('移除雲端成員頭像失敗:', err));
+                    }
+                }
+
+                if (!csMembersStore.includes(removedName)) {
+                    if (typeof window.getWecomNotifyConfig === 'function' && typeof window.saveWecomNotifyConfig === 'function') {
+                        const wc = window.getWecomNotifyConfig();
+                        if (wc?.userIds && Object.prototype.hasOwnProperty.call(wc.userIds, removedName)) {
+                            const nextUserIds = { ...wc.userIds };
+                            delete nextUserIds[removedName];
+                            window.saveWecomNotifyConfig({ ...wc, userIds: nextUserIds });
+                        }
+                    }
+                    if (typeof window.getUserAccessConfig === 'function' && typeof window.saveUserAccessConfig === 'function') {
+                        const uCfg = window.getUserAccessConfig();
+                        if (uCfg?.users && Object.prototype.hasOwnProperty.call(uCfg.users, removedName)) {
+                            const nextPwdMap = {};
+                            Object.keys(uCfg.users).forEach(k => {
+                                if (k !== removedName && uCfg.users[k]?.password) nextPwdMap[k] = uCfg.users[k].password;
+                            });
+                            window.saveUserAccessConfig(nextPwdMap).catch(() => {});
+                        }
+                    }
+                }
+
+                if (activeGridMember === removedName) {
+                    activeGridMember = null;
+                }
+
+                window.syncActiveTodaySchedule();
+
                 document.querySelectorAll('.member-dynamic-marker').forEach(el => el.remove());
                 window.updateMapSimulation();
                 window.renderScheduleManager(true);
                 window.showToast(`已自名單移除 ${removedName}`);
-            });
+            };
+
+            if (skipConfirm) {
+                executeRemove();
+            } else {
+                window.showConfirm('移除成員', `確定要將「${removedName}」從${isClean ? '清潔' : '客服'}成員名單中移除嗎？\n（該員過往的歷史排班紀錄將被完整保留）`, executeRemove);
+            }
         };
 window.selectGridMember = (name) => {
             window.excelRestBrushActive = false;
@@ -2035,7 +2148,7 @@ window.renderCellLinesHtml = (rawText, locId, dateStr = '', start = '', end = ''
                 }
 
                 const canDragToken = !activeGridMember && !!canon;
-                html += `<div ${canDragToken ? `draggable="true" data-drag-type="member"` : 'draggable="false"'} data-smart-subline="1" data-empty="${canon ? '0' : '1'}" data-member="${window.escAttr(canon)}" data-from-loc="${locId}" data-name="${window.escAttr(canon)}" data-line-idx="${i}" onclick="window.handleSubLineClick(event, this, '${dateStr}', '${locId}', '${start}', '${end}', ${i})" class="sub-line-item w-full h-[22px] min-h-[22px] flex items-center justify-center ${borderCls} ${bgCls} ${textCls} ${nameSize} leading-none truncate px-0.5 select-none ${canDragToken ? 'cursor-grab' : 'cursor-pointer'} transition-colors active:scale-95 pointer-events-auto">${dispText}</div>`;
+                html += `<div ${canDragToken ? `draggable="true" data-drag-type="member"` : 'draggable="false"'} data-smart-subline="1" data-empty="${canon ? '0' : '1'}" data-member="${window.escAttr(canon)}" data-from-loc="${locId}" data-name="${window.escAttr(canon)}" data-line-idx="${i}" onclick="window.handleSubLineClick(event, this, '${dateStr}', '${locId}', '${start}', '${end}', ${i})" class="sub-line-item w-full h-[22px] min-h-[22px] flex items-center justify-center ${borderCls} ${bgCls} ${textCls} ${nameSize} leading-none truncate px-0.5 select-none ${canDragToken ? 'cursor-grab' : 'cursor-pointer'} transition-colors active:scale-95 pointer-events-auto">${window.esc(dispText)}</div>`;
             }
             return html;
         };
@@ -2278,7 +2391,7 @@ if (window.syncLocTrackRows) {
             });
         };
 
-window.toggleSplitHour = (dateStr, locId, hourStr) => {
+        window.toggleSplitHour = (dateStr, locId, hourStr) => {
             const rolePrefix = window.currentMapRole === 'clean' ? 'clean_' : 'cs_';
             const [startH] = hourStr.split(':'), endH = String(parseInt(startH, 10) + 1).padStart(2, '0');
             const stateKey = `${rolePrefix}${dateStr}_${locId}_${hourStr}`, willBeSplit = !splitHoursState[stateKey];
@@ -2292,12 +2405,17 @@ window.toggleSplitHour = (dateStr, locId, hourStr) => {
                 window._tempGridValues[hB] = '';
                 delete window._tempGridValues[fullKey];
             } else {
-                const primaryVal = window._tempGridValues[hA] || window._tempGridValues[hB] || '';
-                window._tempGridValues[fullKey] = primaryVal;
+                const listA = String(window._tempGridValues[hA] || '').split('\n').map(s => s.trim()).filter(Boolean);
+                const listB = String(window._tempGridValues[hB] || '').split('\n').map(s => s.trim()).filter(Boolean);
+                const mergedNames = Array.from(new Set([...listA, ...listB]));
+                window._tempGridValues[fullKey] = mergedNames.join('\n');
                 delete window._tempGridValues[hA];
                 delete window._tempGridValues[hB];
             }
-            splitHoursState[stateKey] = willBeSplit; safeSetLocal('work_cache_split_hours', splitHoursState); window.renderScheduleManager(true);
+            window._hasUnsavedGridEdits = true;
+            splitHoursState[stateKey] = willBeSplit;
+            safeSetLocal('work_cache_split_hours', splitHoursState);
+            window.renderScheduleManager(true);
         };
 
 
@@ -2552,47 +2670,47 @@ window.toggleSplitHour = (dateStr, locId, hourStr) => {
 
 
         window.clearSingleDaySchedule = (targetDateStr) => {
-            if (!confirm(`確定要清空【${targetDateStr}】當天的排班內容嗎？\n（其他日子不受影響）`)) return;
+            window.showConfirm('清空當日排班', `確定要清空【${targetDateStr}】當天的排班內容嗎？\n（其他日子不受影響）`, () => {
+                window.captureAll5DayDomValues();
+                window.ensureDateSeededInTempGrid(targetDateStr);
+                window.SmartSched?.pushUndoSnapshot?.(`清空 ${targetDateStr}`);
 
-            window.captureAll5DayDomValues();
-            window.ensureDateSeededInTempGrid(targetDateStr);
-            window.SmartSched?.pushUndoSnapshot?.(`清空 ${targetDateStr}`);
+                Object.keys(window._tempGridValues).forEach(k => {
+                    if (k.startsWith(`${targetDateStr}_`)) {
+                        window._tempGridValues[k] = '';
+                    }
+                });
 
-            Object.keys(window._tempGridValues).forEach(k => {
-                if (k.startsWith(`${targetDateStr}_`)) {
-                    window._tempGridValues[k] = '';
+                const isClean = window.currentMapRole === 'clean';
+                const rolePrefix = isClean ? 'clean_' : 'cs_';
+                Object.keys(splitHoursState).forEach(sk => {
+                    if (sk.startsWith(`${rolePrefix}${targetDateStr}_`)) {
+                        delete splitHoursState[sk];
+                    }
+                });
+                safeSetLocal('work_cache_split_hours', splitHoursState);
+
+                const multiStore = isClean ? cleanMultiDaySchedules : csMultiDaySchedules;
+                multiStore[targetDateStr] = [];
+
+                const todayStr = getNowInputStrs().date;
+                window.syncActiveTodaySchedule();
+
+                if (isClean) {
+                    safeSetLocal('work_cache_clean_multiday_schedules', cleanMultiDaySchedules);
+                    safeSetLocal('work_cache_clean_schedules', cleanSchedulesStore);
+                    syncConfig('clean_member_schedules', { schedules: cleanSchedulesStore, multiDay: cleanMultiDaySchedules, date: todayStr });
+                } else {
+                    safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
+                    safeSetLocal('work_cache_member_schedules', csSchedulesStore);
+                    syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });
                 }
+
+                window._hasUnsavedGridEdits = false;
+                window.renderScheduleManager(true);
+                window.updateMapSimulation();
+                window.showToast(`🧹 已清空並儲存【${targetDateStr}】排班！`);
             });
-
-            const isClean = window.currentMapRole === 'clean';
-            const rolePrefix = isClean ? 'clean_' : 'cs_';
-            Object.keys(splitHoursState).forEach(sk => {
-                if (sk.startsWith(`${rolePrefix}${targetDateStr}_`)) {
-                    delete splitHoursState[sk];
-                }
-            });
-            safeSetLocal('work_cache_split_hours', splitHoursState);
-
-            const multiStore = isClean ? cleanMultiDaySchedules : csMultiDaySchedules;
-            multiStore[targetDateStr] = [];
-
-            const todayStr = getNowInputStrs().date;
-            window.syncActiveTodaySchedule();
-
-            if (isClean) {
-                safeSetLocal('work_cache_clean_multiday_schedules', cleanMultiDaySchedules);
-                safeSetLocal('work_cache_clean_schedules', cleanSchedulesStore);
-                syncConfig('clean_member_schedules', { schedules: cleanSchedulesStore, multiDay: cleanMultiDaySchedules, date: todayStr });
-            } else {
-                safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
-                safeSetLocal('work_cache_member_schedules', csSchedulesStore);
-                syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });
-            }
-
-            window._hasUnsavedGridEdits = true;
-            window.renderScheduleManager(true); // 傳入 true 強制重繪 DOM
-            window.updateMapSimulation();
-            window.showToast(`🧹 已清空並儲存【${targetDateStr}】排班！`);
         };
 
 
@@ -2716,32 +2834,25 @@ window.saveGridSchedule = async () => {
     window.syncActiveTodaySchedule();
     safeSetLocal('work_cache_split_hours', splitHoursState);
 
+    let cloudSynced = false;
     if (isClean) {
         window.pruneDateMapInPlace(cleanMultiDaySchedules, CLOUD_HISTORY_KEEP_DAYS);
         safeSetLocal('work_cache_clean_multiday_schedules', cleanMultiDaySchedules);
         safeSetLocal('work_cache_clean_schedules', cleanSchedulesStore);
-        if (currentUser && db && navigator.onLine) {
-            try {
-                await setDoc(cfgDoc('clean_member_schedules'), { schedules: cleanSchedulesStore, multiDay: cleanMultiDaySchedules, date: todayStr });
-            } catch (err) {
-                console.error("雲端同步失敗:", err);
-            }
-        }
+        cloudSynced = await syncConfig('clean_member_schedules', { schedules: cleanSchedulesStore, multiDay: cleanMultiDaySchedules, date: todayStr });
     } else {
         window.pruneDateMapInPlace(csMultiDaySchedules, CLOUD_HISTORY_KEEP_DAYS);
         safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
         safeSetLocal('work_cache_member_schedules', csSchedulesStore);
         window.scheduleCloudflareReminderSync?.(false);
-        if (currentUser && db && navigator.onLine) {
-            try {
-                await setDoc(cfgDoc('member_schedules'), { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });
-            } catch (err) {
-                console.error("雲端同步失敗:", err);
-            }
-        }
+        cloudSynced = await syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });
     }
 
-    window.showToast(`✅ 5日${isClean ? '清潔' : '客服'}排班已儲存！（共 ${totalSavedSlots} 筆時段）`);
+    if (cloudSynced) {
+        window.showToast(`✅ 5日${isClean ? '清潔' : '客服'}排班已儲存並同步！（共 ${totalSavedSlots} 筆時段）`);
+    } else {
+        window.showToast(`⚠️ 5日${isClean ? '清潔' : '客服'}排班已暫存本機（共 ${totalSavedSlots} 筆），恢復連線後將自動同步`, true);
+    }
     window.SchedLearning?.learnAfterSave(isClean ? 'clean' : 'cs', fiveDays.map(d => d.dateStr));
     window.closeScheduleManager();
 };
@@ -2837,19 +2948,23 @@ if (validRows.length < 2) return window.showToast("匯入檔案內容格式不�
                             const nextHStr = pad(sH + 1);
 
                             if (diffMins === 30) {
-    const baseStartHour = `${hStr}:00`;
-    splitHoursState[`${rolePrefix}${targetDateStr}_${matchedLocId}_${baseStartHour}`] = true;
-    const halfKey = `${targetDateStr}_${matchedLocId}_${slotStart}_${slotEnd}`;
-    window._tempGridValues[halfKey] = cellVal;
-} else if (diffMins === 60) {
-                                if (splitHoursState[`${rolePrefix}${targetDateStr}_${matchedLocId}_${hStr}:00`]) {
-                                    window._tempGridValues[`${targetDateStr}_${matchedLocId}_${hStr}:00_${hStr}:30`] = cellVal;
-                                    window._tempGridValues[`${targetDateStr}_${matchedLocId}_${hStr}:30_${nextHStr}:00`] = cellVal;
+                                const baseStartHour = `${hStr}:00`;
+                                tempSplitStateBuffer[`${rolePrefix}${targetDateStr}_${matchedLocId}_${baseStartHour}`] = true;
+                                tempGridBuffer[`${targetDateStr}_${matchedLocId}_${slotStart}_${slotEnd}`] = cellVal;
+                                validParsedSlotsCount++;
+                            } else if (diffMins === 60) {
+                                const spKey = `${rolePrefix}${targetDateStr}_${matchedLocId}_${hStr}:00`;
+                                if (tempSplitStateBuffer[spKey] ?? splitHoursState[spKey]) {
+                                    tempGridBuffer[`${targetDateStr}_${matchedLocId}_${hStr}:00_${hStr}:30`] = cellVal;
+                                    tempGridBuffer[`${targetDateStr}_${matchedLocId}_${hStr}:30_${nextHStr}:00`] = cellVal;
                                 } else {
-                                    splitHoursState[`${rolePrefix}${targetDateStr}_${matchedLocId}_${hStr}:00`] = false;
-                                    const fullKey = `${targetDateStr}_${matchedLocId}_${slotStart}_${slotEnd}`;
-                                    window._tempGridValues[fullKey] = cellVal;
+                                    tempSplitStateBuffer[spKey] = false;
+                                    tempGridBuffer[`${targetDateStr}_${matchedLocId}_${slotStart}_${slotEnd}`] = cellVal;
                                 }
+                                validParsedSlotsCount++;
+                            } else if (diffMins > 0) {
+                                tempGridBuffer[`${targetDateStr}_${matchedLocId}_${slotStart}_${slotEnd}`] = cellVal;
+                                validParsedSlotsCount++;
                             }
 
                             resolvedArr.forEach(cleanName => {
@@ -2864,54 +2979,79 @@ if (validRows.length < 2) return window.showToast("匯入檔案內容格式不�
                         }
                     }
 
-                    const multiStore = isClean ? cleanMultiDaySchedules : csMultiDaySchedules;
-                    const mergedDay = [];
-                    Object.keys(mapData.points).forEach(locId => {
-                        const uNames = Array.from(new Set(importedRawDay.filter(s => s.locationId === locId).map(s => s.name)));
-                        uNames.forEach(name => {
-                            const slots = importedRawDay.filter(s => s.locationId === locId && s.name === name).sort((a, b) => a.start.localeCompare(b.start));
-                            let cur = null;
-                            slots.forEach(s => {
-                                if (!cur) cur = { ...s };
-                                else if (cur.end >= s.start) { if (s.end > cur.end) cur.end = s.end; }
-                                else { mergedDay.push(cur); cur = { ...s }; }
-                            });
-                            if (cur) mergedDay.push(cur);
-                        });
-                    });
-                    multiStore[targetDateStr] = mergedDay;
-
-                    const importedMemberSet = new Set(teamMembers.map(m => window.resolveMemberIdentity ? window.resolveMemberIdentity(m) : m));
-                    importedRawDay.forEach(r => {
-                        if (isClean && csMembersStore.includes(r.name)) return; // 清潔名單絕不混入客服人員
-                        importedMemberSet.add(r.name);
-                    });
-
-                    teamMembers = Array.from(importedMemberSet);
-                    const todayStr = getNowInputStrs().date;
-                    window.syncActiveTodaySchedule();
-
-                    if (isClean) {
-                        cleanMembersStore = [...teamMembers];
-                        safeSetLocal('work_cache_clean_members', cleanMembersStore);
-                        syncConfig('clean_team_members', { members: cleanMembersStore });
-                        safeSetLocal('work_cache_clean_multiday_schedules', cleanMultiDaySchedules);
-                        safeSetLocal('work_cache_clean_schedules', cleanSchedulesStore);
-                        syncConfig('clean_member_schedules', { schedules: cleanSchedulesStore, multiDay: cleanMultiDaySchedules, date: todayStr });
-                    } else {
-                        csMembersStore = [...teamMembers];
-                        safeSetLocal('work_cache_team_members', csMembersStore);
-                        syncConfig('team_members', { members: csMembersStore });
-                        safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
-                        safeSetLocal('work_cache_member_schedules', csSchedulesStore);
-                        syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });
+                    if (validParsedSlotsCount === 0 && importedRawDay.length === 0) {
+                        return window.showToast("匯入檔案內沒有可辨識的崗位與時段", true);
                     }
 
-                    safeSetLocal('work_cache_split_hours', splitHoursState); 
-                    window._hasUnsavedGridEdits = false;
-                    window.renderScheduleManager(true);
-                    window.updateMapSimulation();
-                    window.showToast(`✅ 已匯入並自動儲存【${targetDateStr}】排班！`);
+                    const applyImportedCsv = () => {
+                        window._tempGridValues = window._tempGridValues || {};
+                        Object.keys(window._tempGridValues).forEach(k => {
+                            if (k.startsWith(`${targetDateStr}_`)) delete window._tempGridValues[k];
+                        });
+                        Object.assign(splitHoursState, tempSplitStateBuffer);
+                        Object.assign(window._tempGridValues, tempGridBuffer);
+
+                        const multiStore = isClean ? cleanMultiDaySchedules : csMultiDaySchedules;
+                        const mergedDay = [];
+                        const allLocIds = Array.from(new Set([
+                            ...Object.keys(defaultMapPoints || {}),
+                            ...Object.keys(defaultCleanMapPoints || {}),
+                            ...Object.keys(mapData.points || {}),
+                            ...importedRawDay.map(s => s.locationId)
+                        ]));
+                        allLocIds.forEach(locId => {
+                            const uNames = Array.from(new Set(importedRawDay.filter(s => s.locationId === locId).map(s => s.name)));
+                            uNames.forEach(name => {
+                                const slots = importedRawDay.filter(s => s.locationId === locId && s.name === name).sort((a, b) => a.start.localeCompare(b.start));
+                                let cur = null;
+                                slots.forEach(s => {
+                                    if (!cur) cur = { ...s };
+                                    else if (cur.end >= s.start) { if (s.end > cur.end) cur.end = s.end; }
+                                    else { mergedDay.push(cur); cur = { ...s }; }
+                                });
+                                if (cur) mergedDay.push(cur);
+                            });
+                        });
+                        multiStore[targetDateStr] = mergedDay;
+
+                        const importedMemberSet = new Set(teamMembers.map(m => window.resolveMemberIdentity ? window.resolveMemberIdentity(m) : m));
+                        importedRawDay.forEach(r => {
+                            if (isClean && csMembersStore.includes(r.name)) return;
+                            importedMemberSet.add(r.name);
+                        });
+
+                        teamMembers = Array.from(importedMemberSet);
+                        const todayStr = getNowInputStrs().date;
+                        window.syncActiveTodaySchedule();
+
+                        if (isClean) {
+                            cleanMembersStore = [...teamMembers];
+                            safeSetLocal('work_cache_clean_members', cleanMembersStore);
+                            syncConfig('clean_team_members', { members: cleanMembersStore });
+                            safeSetLocal('work_cache_clean_multiday_schedules', cleanMultiDaySchedules);
+                            safeSetLocal('work_cache_clean_schedules', cleanSchedulesStore);
+                            syncConfig('clean_member_schedules', { schedules: cleanSchedulesStore, multiDay: cleanMultiDaySchedules, date: todayStr });
+                        } else {
+                            csMembersStore = [...teamMembers];
+                            safeSetLocal('work_cache_team_members', csMembersStore);
+                            syncConfig('team_members', { members: csMembersStore });
+                            safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
+                            safeSetLocal('work_cache_member_schedules', csSchedulesStore);
+                            syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });
+                        }
+
+                        safeSetLocal('work_cache_split_hours', splitHoursState);
+                        window._hasUnsavedGridEdits = false;
+                        window.renderScheduleManager(true);
+                        window.updateMapSimulation();
+                        window.showToast(`✅ 已匯入並自動儲存【${targetDateStr}】排班！`);
+                    };
+
+                    window.showConfirm(
+                        '匯入排班表',
+                        `確定要匯入「${file.name}」（共解析 ${importedRawDay.length} 筆時段）並覆蓋【${targetDateStr}】原有的排班嗎？`,
+                        applyImportedCsv
+                    );
                 } catch(err) { 
                     window.showToast("解析失敗", true); 
                 }
@@ -2996,12 +3136,16 @@ window.startDualPaneResize = (e) => {
                 window.removeEventListener('mouseup', onUp);
                 window.removeEventListener('touchmove', onMove);
                 window.removeEventListener('touchend', onUp);
+                window.removeEventListener('touchcancel', onUp);
+                window.removeEventListener('blur', onUp);
             };
 
             window.addEventListener('mousemove', onMove);
             window.addEventListener('mouseup', onUp);
             window.addEventListener('touchmove', onMove, { passive: true });
             window.addEventListener('touchend', onUp);
+            window.addEventListener('touchcancel', onUp);
+            window.addEventListener('blur', onUp);
         };
 
 window.ensureScheduleScrollbarStyle = () => {
@@ -3147,20 +3291,35 @@ window.ensureScheduleScrollbarStyle = () => {
                 .ios-seg-btn:has(+ .is-active)::after {
                     opacity: 0;
                 }
+                .sched-excel-compact-table {
+                    zoom: 0.78;
+                }
+                @supports not (zoom: 0.78) {
+                    .sched-excel-compact-table {
+                        font-size: 80%;
+                    }
+                }
             `;
         };
 
-window.cancelScheduleEdits = () => {
-            window.SmartSchedUI?.closePopover?.();
-            window._tempGridValues = {};
-            window._seededTempDates = {};
-            window._hasUnsavedGridEdits = false;
-            if (window.SmartSched) {
-                window.SmartSched.undoStack = [];
-                window.SmartSched.redoStack = [];
+        window.cancelScheduleEdits = () => {
+            const doCancel = () => {
+                window.SmartSchedUI?.closePopover?.();
+                window._tempGridValues = {};
+                window._seededTempDates = {};
+                window._hasUnsavedGridEdits = false;
+                if (window.SmartSched) {
+                    window.SmartSched.undoStack = [];
+                    window.SmartSched.redoStack = [];
+                }
+                window.renderScheduleManager(true);
+                if (window.showToast) window.showToast('已取消剛剛的改動並還原');
+            };
+            if (window._hasUnsavedGridEdits) {
+                window.showConfirm('放棄尚未儲存的修改', '確定要取消目前所有尚未儲存的排班改動並還原嗎？', doCancel);
+            } else {
+                doCancel();
             }
-            window.renderScheduleManager(true);
-            if (window.showToast) window.showToast('已取消剛剛的改動並還原');
         };
 
 window.closeDayCardActionMenu = () => {
@@ -3220,6 +3379,10 @@ window.closeDayCardActionMenu = () => {
 
             document.body.appendChild(menu);
             if (window.lucide) lucide.createIcons({ root: menu });
+            const mRect = menu.getBoundingClientRect();
+            const maxTop = Math.max(8, window.innerHeight - mRect.height - 8);
+            const desiredTop = Math.round(rect.bottom + 6);
+            menu.style.top = `${desiredTop > maxTop ? Math.max(8, Math.round((rect.top || desiredTop) - mRect.height - 6)) : desiredTop}px`;
         };
 
         window.buildClean0630StationSummaryText = (targetDateStr) => {
@@ -3274,22 +3437,45 @@ window.closeDayCardActionMenu = () => {
 
         window._schedExportHubState = { dateStr: '', tab: 'station', filename: '排班匯出.txt' };
 
-        window.copySchedExportHubText = () => {
+        window.copySchedExportHubText = async () => {
             const ta = document.getElementById('schedExportHubTextarea');
             if (!ta) return;
-            ta.select();
-            navigator.clipboard?.writeText(ta.value).catch(() => {});
-            window.showToast('✅ 已複製！可直接貼上至微信/WhatsApp');
+            const text = ta.value || '';
+            let ok = false;
+            if (navigator.clipboard?.writeText) {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    ok = true;
+                } catch (_) {}
+            }
+            if (!ok) {
+                try {
+                    ta.focus();
+                    ta.select();
+                    ok = document.execCommand('copy');
+                } catch (_) {
+                    ok = false;
+                }
+            }
+            if (ok) {
+                window.showToast('✅ 已複製！可直接貼上至微信/WhatsApp');
+            } else {
+                window.showToast('⚠️ 瀏覽器不支援自動複製，請手動全選複製', true);
+            }
         };
 
         window.downloadSchedExportHubText = () => {
             const ta = document.getElementById('schedExportHubTextarea');
             if (!ta) return;
             const blob = new Blob([ta.value], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
+            a.href = url;
             a.download = window._schedExportHubState.filename || '排班匯出.txt';
+            document.body.appendChild(a);
             a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
             window.showToast('💾 已下載 .txt 檔案');
         };
 
@@ -3449,6 +3635,10 @@ window.closeDayCardActionMenu = () => {
 
             document.body.appendChild(menu);
             if (window.lucide) lucide.createIcons({ root: menu });
+            const mRect = menu.getBoundingClientRect();
+            const maxTop = Math.max(8, window.innerHeight - mRect.height - 8);
+            const desiredTop = Math.round(rect.bottom + 5);
+            menu.style.top = `${desiredTop > maxTop ? Math.max(8, Math.round((rect.top || desiredTop) - mRect.height - 5)) : desiredTop}px`;
         };
 
 document.addEventListener('click', (e) => {
@@ -3685,10 +3875,12 @@ window.handleExcelRightCellClick = (dStr, locId, startStr, endStr, forcedMode = 
                         }
                     } else {
                         window._tempGridValues[restKey] = restList.filter(n => n !== targetPerson).join('\n');
-                        const hKey = `${dStr}_${homeLoc}_${s}_${e}`;
-                        const hList = window.getSlotAssignedNamesLive(dStr, homeLoc, s, e);
-                        if (!hList.includes(targetPerson)) {
-                            window._tempGridValues[hKey] = [...hList, targetPerson].join('\n');
+                        if (homeLoc && homeLoc !== 'pt_7') {
+                            const hKey = `${dStr}_${homeLoc}_${s}_${e}`;
+                            const hList = window.getSlotAssignedNamesLive(dStr, homeLoc, s, e);
+                            if (!hList.includes(targetPerson)) {
+                                window._tempGridValues[hKey] = [...hList, targetPerson].join('\n');
+                            }
                         }
                     }
                 });
@@ -4127,12 +4319,13 @@ if (cell) {
                             }
                         }
 
-const trackCanon = cell?.canon || trSlots._ownerCanon || '';
+                        const trackCanon = cell?.canon || trSlots._ownerCanon || '';
                         const trackHomeLoc = trSlots._homeLoc || cfg.id;
+                        const cellTitle = `${cfg.short} ${slot.start}-${slot.end}${cell ? '：' + cell.disp : ' (點擊或拖曳排入)'}`;
                         personCellsHtml += `<td data-excel-cell="1" data-date="${dStr}" data-loc="${cfg.id}" data-start="${slot.start}" data-end="${slot.end}" data-cell-canon="${cell ? window.escAttr(cell.canon || '') : ''}" data-track-canon="${window.escAttr(trackCanon)}" data-home-loc="${trackHomeLoc}" data-actual-loc="${cell ? (cell.actualLoc || cfg.id) : cfg.id}"
                             onclick="window.handleExcelRightCellClick('${dStr}', '${cfg.id}', '${slot.start}', '${slot.end}', null, this)"
                             class="${topBorder} ${rightBorder} border-b border-b-slate-400 ${bgCls} h-[32px] px-0.5 text-center align-middle cursor-pointer select-none transition-colors overflow-hidden"
-                            title="${cfg.short} ${slot.start}-${slot.end}${cell ? '：' + cell.disp : ' (點擊或拖曳排入)'}">${contentHtml}</td>`;
+                            title="${window.escAttr(cellTitle)}">${contentHtml}</td>`;
                     });
 
                     blockHtml += `<tr>
@@ -4166,7 +4359,7 @@ const trackCanon = cell?.canon || trSlots._ownerCanon || '';
             }).join('');
 
             return `
-                <table class="w-full text-center border-collapse bg-white" style="zoom: 0.78;">
+                <table class="sched-excel-compact-table w-full text-center border-collapse bg-white">
                     <thead>
                         <tr>
                             <th class="sticky left-0 z-30 bg-white border-2 border-black p-1 text-center align-middle font-black text-[9.5px] text-slate-900 w-[86px] min-w-[86px] max-w-[86px]">
@@ -4583,7 +4776,7 @@ const existingScrollArea = document.getElementById('scheduleGridScrollArea');
                             if ((locId === 'pt_2' || locId === 'pt_6') && !validCountSlots.includes(ts)) {
                                 const cKey = `${dStr}_${locId}_${tStart}_${tEnd}`;
                                 const existingVal = domVals[cKey] || '';
-                                rows += `<td class="p-0 border border-slate-300 bg-slate-300/60 ${isCurrentHour ? `now-glowing-slot ${isLastLoc ? 'slot-table-bottom' : ''}` : ''} pointer-events-none align-middle w-[52px] min-w-[52px] ${maskWhole}" data-date="${dStr}" data-loc="${locId}" data-start="${tStart}" data-end="${tEnd}"><div class="grid-input-display hidden">${existingVal}</div><div class="w-full h-full" style="min-height:${minH}px"></div></td>`;
+                                rows += `<td class="p-0 border border-slate-300 bg-slate-300/60 ${isCurrentHour ? `now-glowing-slot ${isLastLoc ? 'slot-table-bottom' : ''}` : ''} pointer-events-none align-middle w-[52px] min-w-[52px] ${maskWhole}" data-date="${dStr}" data-loc="${locId}" data-start="${tStart}" data-end="${tEnd}"><div class="grid-input-display hidden">${window.esc(existingVal)}</div><div class="w-full h-full" style="min-height:${minH}px"></div></td>`;
                             } else {
                                 const [startH] = tStart.split(':'), [endH] = tEnd.split(':');
                                 const hA_s = `${startH}:00`, hA_e = `${startH}:30`, hB_s = `${startH}:30`, hB_e = `${endH}:00`;

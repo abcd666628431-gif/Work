@@ -19,6 +19,7 @@ window.crSaveData = () => {
             safeSetLocal('coldRoomTypes', crItemTypes);
             safeSetLocal('coldRoomStalls', crStallList);
             syncConfig('coldRoom', { records: crRecords, types: crItemTypes, stalls: crStallList }, true);
+            window.scheduleDashboardUpdate?.();
         };
 
         window.crRenderTenantSelect = (selectedVal = '') => {
@@ -72,8 +73,8 @@ window.crSwitchTab = (tab) => {
             }
 
             c.innerHTML = crItemTypes.map((t, i) => `
-                <div class="relative inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${crCurrentSelectedType === t ? 'bg-blue-100 border-blue-400 text-blue-700 shadow-sm' : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}" onclick="window.crSelectType('${t}')">
-                    ${t}
+                <div class="relative inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${crCurrentSelectedType === t ? 'bg-blue-100 border-blue-400 text-blue-700 shadow-sm' : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}" onclick="window.crSelectType('${window.jsAttr(t)}')">
+                    ${window.esc(t)}
                     <button onclick="event.stopPropagation(); window.crDeleteType(${i})" class="ml-1 -mr-0.5 text-slate-400 hover:text-red-500 p-0.5 rounded-full hover:bg-red-50 transition-colors">
                         <i data-lucide="x" class="w-2.5 h-2.5 pointer-events-none"></i>
                     </button>
@@ -164,7 +165,7 @@ window.crOpenAddModal = (presetTenant = 'R-067') => {
             const staff = $('crInputStaff');
             if (staff) {
                 const csList = window.getCsStaffList(false);
-                staff.innerHTML = '<option value="">請選擇經手客服人員...</option>' + csList.map(m => `<option value="${m}">${m}</option>`).join('');
+                staff.innerHTML = '<option value="">請選擇經手客服人員...</option>' + csList.map(m => `<option value="${window.escAttr(m)}">${window.esc(m)}</option>`).join('');
                 staff.value = '';
                 staff.classList.remove('hidden');
             }
@@ -238,10 +239,10 @@ window.crOpenEditModal = (id) => {
                         </div>
                     </div>
                     <div class="mt-4 pt-3 border-t border-slate-100 flex justify-between items-center">
-                        <button type="button" onclick="window.crDeleteRecord('${r.id}', event); document.getElementById('crEditModal')?.remove();" class="text-red-500 bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-lg text-xs font-bold">刪除</button>
+                        <button type="button" onclick="window.crDeleteRecord('${window.jsAttr(r.id)}', event, () => document.getElementById('crEditModal')?.remove());" class="text-red-500 bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-lg text-xs font-bold">刪除</button>
                         <div class="flex space-x-2">
                             <button type="button" onclick="document.getElementById('crEditModal')?.remove()" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-lg text-xs font-bold">取消</button>
-                            <button type="button" onclick="window.crSaveEditRecord('${r.id}')" class="${saveBtnCls}">儲存</button>
+                            <button type="button" onclick="window.crSaveEditRecord('${window.jsAttr(r.id)}')" class="${saveBtnCls}">儲存</button>
                         </div>
                     </div>
                 </div>
@@ -254,7 +255,7 @@ window.crOpenEditModal = (id) => {
             const staffSel = $('crInputWithdrawStaff');
             if (!staffSel) return;
             const csList = window.getCsStaffList(false);
-            staffSel.innerHTML = '<option value="">請選擇經手客服人員...</option>' + csList.map(m => `<option value="${m}">${m}</option>`).join('');
+            staffSel.innerHTML = '<option value="">請選擇經手客服人員...</option>' + csList.map(m => `<option value="${window.escAttr(m)}">${window.esc(m)}</option>`).join('');
             staffSel.value = '';
             staffSel.classList.remove('hidden');
         };
@@ -287,13 +288,14 @@ window.crOpenEditModal = (id) => {
         };
 
         window.crToggleExpandAll = () => {
-            const fixed = ['R-013', 'R-067', 'R-006', 'R-014', 'R-073'];
+            const fixed = window.getCrStallList().map(s => s.id);
             const keys = new Set(fixed.flatMap(id => [id, 'HIST_' + id]));
             keys.add('OTHER');
+            keys.add('HIST_OTHER');
             (crRecords || []).forEach(r => {
                 const t = String(r.tenant || '').toUpperCase();
-                const hit = fixed.find(id => t.includes(id));
-                if (hit) { keys.add(hit); keys.add('HIST_' + hit); } else { keys.add('OTHER'); }
+                const hit = fixed.find(id => t.includes(id.toUpperCase()));
+                if (hit) { keys.add(hit); keys.add('HIST_' + hit); }
             });
             if (window.crExpandedStalls.size > 0) {
                 window.crExpandedStalls.clear();
@@ -383,9 +385,15 @@ const iceBatches = crRecords
             window.showToast(`✅ 已取出 ${qty} 箱 (經手: ${withdrawStaff})`);
         };
 
-window.crDeleteRecord = (id, e) => {
+window.crDeleteRecord = (id, e, onConfirmed = null) => {
             if (e) e.stopPropagation();
-            window.showConfirm('刪除紀錄', '確定要刪除這筆雪房紀錄嗎？', () => { crRecords = crRecords.filter(r => r.id !== id); window.crSaveData(); window.crRenderList(); window.showToast('已刪除'); });
+            window.showConfirm('刪除紀錄', '確定要刪除這筆雪房紀錄嗎？', () => {
+                crRecords = crRecords.filter(r => r.id !== id);
+                window.crSaveData();
+                onConfirmed?.();
+                window.crRenderList();
+                window.showToast('已刪除');
+            });
         };
 
         window.crSaveEditRecord = (id) => {
@@ -397,6 +405,7 @@ window.crDeleteRecord = (id, e) => {
             if (!tenant || isNaN(remain) || remain < 0) return window.showToast('填寫有誤', true);
             r.tenant = tenant; if (dStr && tStr) r.depositTime = window.hkDateTimeToMs(dStr, tStr);
             r.staff = staff || '未指定'; r.type = type; r.remainingQuantity = remain;
+            if (remain > (Number(r.depositQuantity) || 0)) r.depositQuantity = remain;
             r.status = remain === 0 ? 'history' : 'active';
             window.crSaveData(); $('crEditModal')?.remove(); window.crRenderList(); window.showToast('已更新');
             window.checkColdRoomOverdueAlerts();
@@ -405,9 +414,12 @@ window.crDeleteRecord = (id, e) => {
         window.crExportToCSV = () => {
             if (crRecords.length === 0) return window.showToast('沒有資料', true);
             const rows = [['紀錄ID', '狀態', '檔主', '經手客服', '類型', '初始數量', '剩餘數量', '存入時間'], ...crRecords.map(r => [r.id, r.status === 'active' ? '存放中' : '歷史', r.tenant, r.staff || '未指定', r.type || '未指定', r.depositQuantity, r.remainingQuantity, new Date(r.depositTime).toLocaleString('zh-TW', { hour12: false })])];
-            const blob = new Blob(["\uFEFF" + rows.map(r => r.map(f => `"${f}"`).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' });
-            const link = document.createElement("a"); link.href = URL.createObjectURL(blob);
+            const csvText = "\uFEFF" + rows.map(r => r.map(f => `"${String(f ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+            const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+            const blobUrl = URL.createObjectURL(blob);
+            const link = document.createElement("a"); link.href = blobUrl;
             link.download = `雪房存貨紀錄_${window.formatDateStrHK()}.csv`; link.click();
+            setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (_) {} }, 5000);
             
             window.writeGalleryLog('導出雪房表', '雪房存貨紀錄', `共導出 ${crRecords.length} 筆資料`);
             
@@ -486,13 +498,14 @@ window.crDeleteRecord = (id, e) => {
                     const totalQty = list.reduce((sum, item) => sum + (item.depositQuantity || 0), 0);
                     const isOpen = window.crExpandedStalls.has(`HIST_${stall.id}`);
 
+                    const safeStallIdJs = window.jsAttr(stall.id);
                     html += `
                     <div class="bg-white rounded-2xl border ${totalBatches > 0 ? 'border-slate-300' : 'border-slate-200/70 opacity-75'} transition-all shadow-2xs overflow-hidden mb-2">
-                        <div onclick="${totalBatches > 0 ? `window.crToggleStallExpand('HIST_${stall.id}')` : ''}" 
+                        <div onclick="${totalBatches > 0 ? `window.crToggleStallExpand('HIST_${safeStallIdJs}')` : ''}" 
                              class="px-3 py-2.5 bg-slate-50/80 flex items-center justify-between ${totalBatches > 0 ? 'cursor-pointer hover:bg-slate-100/80 active:bg-slate-100' : ''} select-none">
                             <div class="flex items-center space-x-2 min-w-0">
-                                <span class="${totalBatches > 0 ? 'bg-slate-800' : 'bg-slate-400'} text-white font-mono font-black text-xs px-2 py-0.5 rounded-lg">${stall.id}</span>
-                                <span class="text-xs font-black ${totalBatches > 0 ? 'text-slate-800' : 'text-slate-400'} truncate">${stall.name}</span>
+                                <span class="${totalBatches > 0 ? 'bg-slate-800' : 'bg-slate-400'} text-white font-mono font-black text-xs px-2 py-0.5 rounded-lg">${window.esc(stall.id)}</span>
+                                <span class="text-xs font-black ${totalBatches > 0 ? 'text-slate-800' : 'text-slate-400'} truncate">${window.esc(stall.name)}</span>
                                 ${totalBatches > 0 
                                     ? `<span class="bg-slate-200 text-slate-700 text-[10.5px] font-bold px-2 py-0.5 rounded-full">已清 ${totalBatches} 批 · 累計 ${totalQty} 箱</span>`
                                     : `<span class="text-[11px] font-bold text-slate-400">無紀錄</span>`
@@ -512,13 +525,13 @@ window.crDeleteRecord = (id, e) => {
                                 <div class="p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs">
                                     <div class="min-w-0 flex-1 pr-2">
                                         <div class="flex items-center flex-wrap gap-1 mb-1">
-                                            <span class="px-1.5 py-0.2 bg-white text-slate-700 border border-slate-300 rounded text-[10px] font-black">${r.type || '未指定'}</span>
+                                            <span class="px-1.5 py-0.2 bg-white text-slate-700 border border-slate-300 rounded text-[10px] font-black">${window.esc(r.type || '未指定')}</span>
                                             <span class="font-bold text-slate-700">清空 <span class="text-emerald-600 font-black">${r.depositQuantity}</span> 箱</span>
-                                            <span class="text-[10px] text-slate-400">· 耗時 ${durationHours}h · 存:${r.staff || '無'} / 取:${wStaff}</span>
+                                            <span class="text-[10px] text-slate-400">· 耗時 ${durationHours}h · 存:${window.esc(r.staff || '無')} / 取:${window.esc(wStaff)}</span>
                                         </div>
                                         <div class="text-[10.5px] font-mono text-slate-400">存入 ${window.crFormatTime(r.depositTime)} → 清空 ${window.crFormatTime(lastW)}</div>
                                     </div>
-                                    <button onclick="window.crDeleteRecord('${r.id}', event)" class="text-slate-300 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 active:scale-90 transition-all shrink-0" title="刪除">
+                                    <button onclick="window.crDeleteRecord('${window.jsAttr(r.id)}', event)" class="text-slate-300 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 active:scale-90 transition-all shrink-0" title="刪除">
                                         <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                                     </button>
                                 </div>`;
@@ -526,6 +539,45 @@ window.crDeleteRecord = (id, e) => {
                         </div>` : ''}
                     </div>`;
                 });
+
+                if (otherRecords.length > 0) {
+                    const isOtherHistOpen = window.crExpandedStalls.has('HIST_OTHER');
+                    const otherTotalQty = otherRecords.reduce((sum, item) => sum + (item.depositQuantity || 0), 0);
+                    html += `
+                    <div class="bg-white rounded-2xl border border-slate-300 transition-all shadow-2xs overflow-hidden mb-2">
+                        <div onclick="window.crToggleStallExpand('HIST_OTHER')" class="px-3 py-2.5 bg-slate-50/80 flex items-center justify-between cursor-pointer hover:bg-slate-100/80 active:bg-slate-100 select-none">
+                            <div class="flex items-center space-x-2 min-w-0">
+                                <span class="bg-slate-700 text-white font-black text-xs px-2 py-0.5 rounded-lg">其他臨時攤位</span>
+                                <span class="bg-slate-200 text-slate-700 text-[10.5px] font-bold px-2 py-0.5 rounded-full">已清 ${otherRecords.length} 批 · 累計 ${otherTotalQty} 箱</span>
+                            </div>
+                            <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 transition-transform duration-200 ${isOtherHistOpen ? 'rotate-180 text-blue-600' : ''}"></i>
+                        </div>
+                        ${isOtherHistOpen ? `
+                        <div class="p-2 space-y-1.5 border-t border-slate-200 bg-white">
+                            ${otherRecords.map(r => {
+                                const lastWObj = r.withdrawHistory?.length > 0 ? r.withdrawHistory[r.withdrawHistory.length - 1] : null;
+                                const lastW = lastWObj ? lastWObj.time : r.depositTime;
+                                const wStaff = lastWObj?.staff || r.lastWithdrawStaff || '未指定';
+                                const durationHours = ((lastW - r.depositTime) / 3600000).toFixed(1);
+                                return `
+                                <div class="p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs">
+                                    <div class="min-w-0 flex-1 pr-2">
+                                        <div class="flex items-center flex-wrap gap-1 mb-1">
+                                            <span class="font-black text-slate-800">${window.esc(r.tenant || '未知')}</span>
+                                            <span class="px-1.5 py-0.2 bg-white text-slate-700 border border-slate-300 rounded text-[10px] font-black">${window.esc(r.type || '未指定')}</span>
+                                            <span class="font-bold text-slate-700">清空 <span class="text-emerald-600 font-black">${r.depositQuantity}</span> 箱</span>
+                                            <span class="text-[10px] text-slate-400">· 耗時 ${durationHours}h · 存:${window.esc(r.staff || '無')} / 取:${window.esc(wStaff)}</span>
+                                        </div>
+                                        <div class="text-[10.5px] font-mono text-slate-400">存入 ${window.crFormatTime(r.depositTime)} → 清空 ${window.crFormatTime(lastW)}</div>
+                                    </div>
+                                    <button onclick="window.crDeleteRecord('${window.jsAttr(r.id)}', event)" class="text-slate-300 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 active:scale-90 transition-all shrink-0" title="刪除">
+                                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                                    </button>
+                                </div>`;
+                            }).join('')}
+                        </div>` : ''}
+                    </div>`;
+                }
 
                 if (container.dataset.renderSig !== html) {
                     container.dataset.renderSig = html;
@@ -583,7 +635,7 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                                     return `
                                     <div class="p-2 rounded-xl border bg-blue-50/30 border-blue-200 flex flex-col gap-1.5 transition-all">
                                         <div class="flex items-center justify-between text-[11px] border-b border-blue-200/50 pb-1">
-                                            <span class="text-slate-500 font-mono font-bold">🕒 ${window.crFormatTime(r.depositTime)} <span class="text-slate-400 font-sans font-normal ml-1">(${r.staff || '無'})</span></span>
+                                            <span class="text-slate-500 font-mono font-bold">🕒 ${window.crFormatTime(r.depositTime)} <span class="text-slate-400 font-sans font-normal ml-1">(${window.esc(r.staff || '無')})</span></span>
                                             <span class="text-blue-600 font-bold text-[10.5px] flex items-center"><i data-lucide="infinity" class="w-3 h-3 mr-0.5"></i>不限時</span>
                                         </div>
                                         <div class="flex items-center justify-between pt-0.5">
@@ -635,7 +687,7 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                                         <div class="p-1.5 px-2 bg-white/90 border border-blue-200 rounded-lg flex items-center justify-between text-[11px]">
                                             <div class="flex items-center space-x-2">
                                                 <span class="font-mono font-bold text-slate-600">🕒 ${window.crFormatTime(r.depositTime)}</span>
-                                                <span class="text-[10px] text-slate-500">剩 <strong class="text-blue-700">${r.remainingQuantity}</strong>/${r.depositQuantity}箱 (${r.staff || '無'})</span>
+                                                <span class="text-[10px] text-slate-500">剩 <strong class="text-blue-700">${r.remainingQuantity}</strong>/${r.depositQuantity}箱 (${window.esc(r.staff || '無')})</span>
                                             </div>
                                             <div class="flex items-center space-x-1">
                                                 <button type="button" onclick="window.crOpenEditModal('${r.id}')" class="px-1.5 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded text-[10px] font-bold">修改</button>
@@ -667,12 +719,12 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                             return `
                             <div class="p-2 rounded-xl border flex flex-col gap-1.5 transition-all ${tLeft <= 0 ? 'bg-red-50/60 border-red-300' : 'bg-slate-50/70 border-slate-200'}">
                                 <div class="flex items-center justify-between text-[11px] border-b border-slate-200/60 pb-1">
-                                    <span class="text-slate-500 font-mono font-bold">🕒 ${window.crFormatTime(r.depositTime)} <span class="text-slate-400 font-sans font-normal ml-1">(${r.staff || '無'})</span></span>
+                                    <span class="text-slate-500 font-mono font-bold">🕒 ${window.crFormatTime(r.depositTime)} <span class="text-slate-400 font-sans font-normal ml-1">(${window.esc(r.staff || '無')})</span></span>
                                     ${timeBadge}
                                 </div>
                                 <div class="flex items-center justify-between pt-0.5">
                                     <div class="flex items-center space-x-2">
-                                        <span class="px-2 py-0.5 bg-white text-slate-800 border border-slate-300 rounded-md text-[11px] font-black shadow-2xs">${r.type || '未指定'}</span>
+                                        <span class="px-2 py-0.5 bg-white text-slate-800 border border-slate-300 rounded-md text-[11px] font-black shadow-2xs">${window.esc(r.type || '未指定')}</span>
                                         <span class="text-xs font-bold text-slate-700">剩餘 <span class="font-black text-sm text-blue-700">${r.remainingQuantity}</span> <span class="text-[10.5px] text-slate-400">/ ${r.depositQuantity}箱</span></span>
                                     </div>
                                     <div class="flex items-center space-x-1">
@@ -690,8 +742,8 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                          class="px-3 py-2.5 flex items-center justify-between select-none ${batchCount > 0 ? 'cursor-pointer bg-slate-50/90 hover:bg-slate-100/70 active:bg-slate-100' : 'bg-slate-50/40'}">
                         
                         <div class="flex items-center space-x-1.5 min-w-0 flex-1 mr-2">
-                            <span class="${batchCount > 0 ? 'bg-slate-800' : 'bg-slate-400'} text-white font-mono font-black text-xs px-2 py-0.5 rounded-lg shrink-0">${stall.id}</span>
-                            <span class="text-xs font-black ${batchCount > 0 ? 'text-slate-800' : 'text-slate-400'} shrink-0">${stall.name}</span>
+                            <span class="${batchCount > 0 ? 'bg-slate-800' : 'bg-slate-400'} text-white font-mono font-black text-xs px-2 py-0.5 rounded-lg shrink-0">${window.esc(stall.id)}</span>
+                            <span class="text-xs font-black ${batchCount > 0 ? 'text-slate-800' : 'text-slate-400'} shrink-0">${window.esc(stall.name)}</span>
 
                             ${batchCount > 0 ? `
                                 <span class="bg-blue-100/90 text-blue-800 border border-blue-200 text-[11px] font-black px-2 py-0.5 rounded-full shrink-0">
@@ -739,7 +791,7 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                         ${otherRecords.map(r => `
                             <div class="p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
                                 <div class="text-xs">
-                                    <span class="font-black text-slate-800">${r.tenant}</span> · <span class="font-bold text-blue-700">剩 ${r.remainingQuantity} 箱</span> (${r.type})
+                                    <span class="font-black text-slate-800">${window.esc(r.tenant)}</span> · <span class="font-bold text-blue-700">剩 ${r.remainingQuantity} 箱</span> (${window.esc(r.type || '未指定')})
                                     <div class="text-[10.5px] text-slate-400 font-mono">${window.crFormatTime(r.depositTime)}</div>
                                 </div>
                                 <div class="flex items-center space-x-1">

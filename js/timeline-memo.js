@@ -439,7 +439,7 @@ html += '</div>'; container.innerHTML = html;
             m.completed = willComplete;
             if (willComplete) {
                 m.completedAt = Date.now();
-                m.completedBy = (typeof sysUserName !== 'undefined' && sysUserName) ? sysUserName : '';
+                delete m.completedBy;
             } else {
                 delete m.completedAt;
                 delete m.completedBy;
@@ -542,7 +542,6 @@ html += '</div>'; container.innerHTML = html;
             const historyCardsHtml = historyMemos.map(m => {
                 const safeIdJs = window.jsAttr(String(m.id));
                 const doneTimeStr = formatMemoDoneTime(m.completedAt);
-                const doneByStr = m.completedBy ? ` · ${window.esc(m.completedBy)}` : '';
                 return `
                 <div class="bg-slate-50/90 rounded-xl p-3.5 border border-slate-200/90 shadow-2xs relative overflow-hidden">
                     <div class="absolute left-0 top-0 bottom-0 w-1.5 bg-emerald-500/80"></div>
@@ -555,7 +554,7 @@ html += '</div>'; container.innerHTML = html;
                             ${m.content ? `<p class="text-xs text-slate-500 leading-relaxed mb-2 break-words whitespace-pre-wrap">${window.esc(m.content)}</p>` : ''}
                             <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-slate-400">
                                 <span class="inline-flex items-center bg-white text-slate-500 px-2 py-0.5 rounded border border-slate-200"><i data-lucide="calendar" class="w-3 h-3 mr-1"></i>原訂 ${window.esc(m.date || '')} ${window.esc(m.time || '')}</span>
-                                ${doneTimeStr ? `<span class="font-mono text-emerald-600/90">完成於 ${window.esc(doneTimeStr)}${doneByStr}</span>` : ''}
+                                ${doneTimeStr ? `<span class="font-mono text-emerald-600/90">完成於 ${window.esc(doneTimeStr)}</span>` : ''}
                             </div>
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">

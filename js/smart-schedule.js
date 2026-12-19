@@ -113,8 +113,9 @@
                 const prevRole = window.schedLearningModel.roles[roleKey] || { learnedDates: {}, members: {} };
                 const prevMembers = prevRole.members || {};
 
+                const realTodayStr = (typeof window.getTodayDateStr === 'function' ? window.getTodayDateStr() : getNowInputStrs().date);
                 const todayMs = Date.UTC(
-                    ...getNowInputStrs().date.split('-').map((v, idx) => idx === 1 ? Number(v) - 1 : Number(v))
+                    ...realTodayStr.split('-').map((v, idx) => idx === 1 ? Number(v) - 1 : Number(v))
                 );
 
                 const nextMembers = {};
@@ -147,8 +148,9 @@
 
                     const parts = dStr.split('-').map(Number);
                     const dMs = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+                    if (dMs > todayMs) return;
                     const ageDays = Math.max(0, (todayMs - dMs) / 86400000);
-                    const decay = dMs > todayMs ? 0.85 : Math.pow(0.5, ageDays / halfLife);
+                    const decay = Math.pow(0.5, ageDays / halfLife);
                     if (decay < 0.04) return;
 
                     const seenOnDate = new Set();
@@ -546,7 +548,7 @@
                         ${isClean
                             ? window.buildCleanAvatarBadgeHtml(item.prof, { sizeCls: 'w-7 h-7', haloInset: '-inset-[2px]', wrapExtra: 'mt-0.5' })
                             : (item.prof.avatar
-                                ? `<img src="${item.prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5">`
+                                ? `<img src="${window.escAttr(item.prof.avatar)}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5">`
                                 : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[11px] font-black ${col.text} shrink-0 mt-0.5">${window.esc(item.canon.slice(0, 1))}</div>`)}
                         <div class="min-w-0 flex-1 space-y-1">
                             <div class="flex items-center gap-1.5">
@@ -640,8 +642,10 @@
                 this._savePrefSyncBackup(state.roleKey, backupItems);
 
                 selected.forEach(d => {
-                    window.saveMemberProfile(d.canon, { prefs: [...d.newPrefs] });
+                    window.saveMemberProfile(d.canon, { prefs: [...d.newPrefs] }, true);
                 });
+                const slimProfiles = window.shrinkDataForLocalStorage('work_cache_member_profiles', memberProfilesStore);
+                syncConfig('member_profiles', { profiles: slimProfiles });
 
                 document.getElementById('prefSyncPreviewModal')?.remove();
                 this._pendingPrefSync = null;
@@ -657,8 +661,10 @@
                     return;
                 }
                 backup.items.forEach(item => {
-                    window.saveMemberProfile(item.canon, { prefs: [...item.oldPrefs] });
+                    window.saveMemberProfile(item.canon, { prefs: [...item.oldPrefs] }, true);
                 });
+                const slimProfiles = window.shrinkDataForLocalStorage('work_cache_member_profiles', memberProfilesStore);
+                syncConfig('member_profiles', { profiles: slimProfiles });
                 const count = backup.items.length;
                 this._savePrefSyncBackup(roleKey, null);
                 if (document.getElementById('learningInsightsModal')) this.renderModal();
@@ -689,14 +695,7 @@
                 this.renderModal();
             },
 
-            renderModal() {
-                const modal = document.getElementById('learningInsightsModal');
-                if (!modal) return;
-                const isClean = window.currentMapRole === 'clean';
-                const roleKey = isClean ? 'clean' : 'cs';
-                const summary = this.getRoleSummary(roleKey);
-                const settings = window.schedLearningModel.settings;
-                const weightPct = Math.round((settings.weight ?? 0.65) * 100);
+            _buildLearningInsightsCardsHtml(roleKey, isClean) {
                 const baseMembers = (isClean ? cleanMembersStore : csMembersStore) || teamMembers || [];
                 const q = (this._modalSearch || '').trim().toLowerCase();
 
@@ -715,7 +714,7 @@
                     return true;
                 }).sort((a, b) => b.stats.rawDays - a.stats.rawDays || b.stats.confidence - a.stats.confidence);
 
-                const cardsHtml = rows.length ? rows.map(r => {
+                return rows.length ? rows.map(r => {
                     const col = window.getMemberColorClass(r.canon);
                     const safeName = window.jsAttr(r.canon);
                     const top3 = r.stats.topStations.slice(0, 3);
@@ -752,7 +751,7 @@
                                 ${isClean
                                     ? window.buildCleanAvatarBadgeHtml(r.prof, { sizeCls: 'w-8 h-8', haloInset: '-inset-[2px]' })
                                     : (r.prof.avatar
-                                        ? `<img src="${r.prof.avatar}" class="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0">`
+                                        ? `<img src="${window.escAttr(r.prof.avatar)}" class="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0">`
                                         : `<div class="w-8 h-8 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-xs font-black ${col.text} shrink-0">${window.esc(r.canon.slice(0, 1))}</div>`)}
                                 <div class="min-w-0">
                                     <div class="flex items-center gap-1.5">
@@ -774,13 +773,36 @@
                         <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">${periodPills}</div>
                     </div>`;
                 }).join('') : '<div class="col-span-full py-12 text-center text-xs font-bold text-slate-400">找不到符合條件的成員</div>';
+            },
+
+            updateModalCardsOnly() {
+                const cardListEl = document.getElementById('learningInsightsCardList');
+                if (!cardListEl) return this.renderModal();
+                const isClean = window.currentMapRole === 'clean';
+                const roleKey = isClean ? 'clean' : 'cs';
+                cardListEl.innerHTML = this._buildLearningInsightsCardsHtml(roleKey, isClean);
+                const clearBtn = document.querySelector('#learningInsightsModal [data-clear-learning-search="1"]');
+                const searchInput = document.getElementById('learningInsightsSearchInput');
+                const hasQuery = !!this._modalSearch;
+                if (clearBtn) clearBtn.classList.toggle('hidden', !hasQuery);
+                if (searchInput) {
+                    searchInput.classList.toggle('pr-14', hasQuery);
+                    searchInput.classList.toggle('pr-3', !hasQuery);
+                }
+            },
+
+            renderModal() {
+                const modal = document.getElementById('learningInsightsModal');
+                if (!modal) return;
+                const isClean = window.currentMapRole === 'clean';
+                const roleKey = isClean ? 'clean' : 'cs';
+                const summary = this.getRoleSummary(roleKey);
+                const settings = window.schedLearningModel.settings;
+                const weightPct = Math.round((settings.weight ?? 0.65) * 100);
+                const cardsHtml = this._buildLearningInsightsCardsHtml(roleKey, isClean);
 
                 const isFirstOpen = !modal.firstElementChild;
                 const prevScrollTop = document.getElementById('learningInsightsCardList')?.scrollTop || 0;
-                const prevSearchEl = document.getElementById('learningInsightsSearchInput');
-                const wasSearchFocused = !!(prevSearchEl && document.activeElement === prevSearchEl);
-                const prevSelStart = wasSearchFocused ? prevSearchEl.selectionStart : null;
-                const prevSelEnd = wasSearchFocused ? prevSearchEl.selectionEnd : null;
 
                 modal.innerHTML = `
                 <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[920px] h-[94dvh] sm:h-[88dvh] max-h-[95dvh] sm:max-h-[92dvh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
@@ -842,10 +864,10 @@
                     <div class="px-4 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
                         <div class="relative flex-1 min-w-[180px] max-w-[300px]">
                             <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"></i>
-                            <input id="learningInsightsSearchInput" type="text" value="${window.esc(this._modalSearch || '')}" placeholder="搜尋成員姓名或編號..."
-                                oninput="window.SchedLearning._modalSearch=this.value; window.SchedLearning.renderModal();"
+                            <input id="learningInsightsSearchInput" type="text" value="${window.escAttr(this._modalSearch || '')}" placeholder="搜尋成員姓名或編號..."
+                                oninput="window.SchedLearning._modalSearch=this.value; window.SchedLearning.updateModalCardsOnly();"
                                 class="w-full pl-8 ${this._modalSearch ? 'pr-14' : 'pr-3'} py-1 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold focus:outline-none focus:border-indigo-500">
-                            ${this._modalSearch ? `<button type="button" data-clear-learning-search="1" onclick="window.SchedLearning._modalSearch=''; window.SchedLearning.renderModal();" class="absolute right-1.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-black">全部</button>` : ''}
+                            <button type="button" data-clear-learning-search="1" onclick="window.SchedLearning._modalSearch=''; const inp=document.getElementById('learningInsightsSearchInput'); if(inp){ inp.value=''; inp.focus(); } window.SchedLearning.updateModalCardsOnly();" class="${this._modalSearch ? '' : 'hidden'} absolute right-1.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-black">全部</button>
                         </div>
                         <div class="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200">
                             ${[['all', '全部成員'], ['learned', '已有數據'], ['diff', '與志願不同']].map(([k, lbl]) => `
@@ -861,15 +883,6 @@
                 </div>`;
                 const cardListEl = document.getElementById('learningInsightsCardList');
                 if (cardListEl && prevScrollTop) cardListEl.scrollTop = prevScrollTop;
-                if (wasSearchFocused) {
-                    const nextSearchEl = document.getElementById('learningInsightsSearchInput');
-                    if (nextSearchEl) {
-                        nextSearchEl.focus();
-                        if (prevSelStart !== null && prevSelEnd !== null) {
-                            try { nextSearchEl.setSelectionRange(prevSelStart, prevSelEnd); } catch {}
-                        }
-                    }
-                }
                 if (window.lucide) lucide.createIcons({ root: modal });
             }
         };
@@ -877,6 +890,13 @@
         window.SmartSched = {
             undoStack: [],
             redoStack: [],
+
+            isProtectedFixedCsMember(canon) {
+                if (!canon) return false;
+                const prof = window.getMemberProfile ? window.getMemberProfile(canon) : null;
+                if (prof && typeof prof.isFixedPreserve === 'boolean') return prof.isFixedPreserve;
+                return canon === '周靜儀';
+            },
 
             getRoleSlots(isClean) {
                 if (isClean) {
@@ -1103,26 +1123,33 @@
             },
 
 
-            applyRangeAction(dStr, canon, startIdx, endIdx, targetLocId) {
+            applyRangeAction(dStr, canon, startIdx, endIdx, targetLocId, opts = {}) {
+                const { batch = false } = opts || {};
                 const isClean = window.currentMapRole === 'clean';
                 const slots = this.getRoleSlots(isClean);
                 const sIdx = Math.max(0, Math.min(startIdx, endIdx));
                 const eIdx = Math.min(slots.length - 1, Math.max(startIdx, endIdx));
 
                 if (targetLocId && targetLocId !== 'CLEAR' && !smartIsGenderAllowed(canon, targetLocId, isClean)) {
-                    return window.showToast(`⚠️ ${canon} 性別不符合「${getSmartStationLabel(targetLocId, isClean)}」規定`, true);
+                    if (!batch) window.showToast(`⚠️ ${canon} 性別不符合「${getSmartStationLabel(targetLocId, isClean)}」規定`, true);
+                    return false;
                 }
 
-                const lbl = targetLocId === 'CLEAR' ? `清除 ${canon}` : `${canon} → ${getSmartStationLabel(targetLocId, isClean)}`;
-                this.pushUndoSnapshot(lbl);
+                if (!batch) {
+                    const lbl = targetLocId === 'CLEAR' ? `清除 ${canon}` : `${canon} → ${getSmartStationLabel(targetLocId, isClean)}`;
+                    this.pushUndoSnapshot(lbl);
+                }
 
                 for (let i = sIdx; i <= eIdx; i++) {
                     const sl = slots[i];
                     this.writeMemberSubSlot(dStr, canon, sl.start, sl.end, targetLocId === 'CLEAR' ? null : targetLocId, isClean, true);
                 }
                 window._hasUnsavedGridEdits = true;
-                window.SmartSchedUI?.closePopover();
-                window.SmartSchedUI?.refreshActiveView();
+                if (!batch) {
+                    window.SmartSchedUI?.closePopover();
+                    window.SmartSchedUI?.refreshActiveView();
+                }
+                return true;
             },
 
             swapMembersRange(dStr, memberA, memberB, startIdx, endIdx) {
@@ -1253,7 +1280,7 @@
                     .filter(r => r.min > 0);
             },
 
-            getMemberTargetRestMins(canon, dStr, shiftIvs, isClean) {
+            getMemberTargetRestMins(canon, dStr, shiftIvs, isClean, rawName = '') {
                 const prof = window.getMemberProfile ? window.getMemberProfile(canon) : {};
                 const ivs = shiftIvs || [];
                 const totalShiftMins = ivs.reduce((s, [a, b]) => s + Math.max(0, b - a), 0);
@@ -1261,7 +1288,15 @@
 
                 if (!isClean) {
                     const dayRoster = (window.csWeeklyRosterStore && window.csWeeklyRosterStore[dStr]) || {};
-                    const shiftId = dayRoster[canon];
+                    let shiftId = dayRoster[canon] || (rawName ? dayRoster[rawName] : undefined);
+                    if (!shiftId && window.resolveMemberIdentity) {
+                        for (const k of Object.keys(dayRoster)) {
+                            if (window.resolveMemberIdentity(k) === canon) {
+                                shiftId = dayRoster[k];
+                                break;
+                            }
+                        }
+                    }
                     const presets = window.getCsShiftPresets ? window.getCsShiftPresets() : [];
                     const matched = presets.find(p => p.id === shiftId);
                     if (matched && matched.rest) {
@@ -1290,12 +1325,24 @@
             },
 
             splitRestBlocks(totalMins) {
-                if (totalMins >= 240) return [120, 120];
-                if (totalMins >= 180) return [120, 60];
-                if (totalMins >= 120) return [60, 60];
-                if (totalMins >= 60) return [60];
-                if (totalMins >= 30) return [30];
-                return [];
+                const rem = Math.floor(Math.max(0, Number(totalMins) || 0) / 30) * 30;
+                if (rem < 30) return [];
+                if (rem === 30) return [30];
+                if (rem === 60) return [60];
+                if (rem === 90) return [60, 30];
+                if (rem === 120) return [60, 60];
+                if (rem === 150) return [90, 60];
+                if (rem === 180) return [120, 60];
+                if (rem === 210) return [120, 90];
+                if (rem === 240) return [120, 120];
+                const out = [];
+                let left = rem;
+                while (left > 120) {
+                    out.push(120);
+                    left -= 120;
+                }
+                if (left >= 30) out.push(left);
+                return out;
             },
 
             parseIdealRestPairs(idealRestTime) {
@@ -1383,8 +1430,7 @@
                 blocks.forEach((segMins, bIdx) => {
                     if (remaining < 30) return;
                     const actualSeg = Math.min(segMins, remaining);
-                    const needSlots = Math.max(1, Math.round(actualSeg / 30));
-                    let bestStart = -1, bestCost = Infinity;
+                    let bestStart = -1, bestEnd = -1, bestCost = Infinity;
                     const idealFallback = blocks.length > 1
                         ? (bIdx === 0 ? 600 : 960)
                         : (sw.intervals[0][0] <= 540 ? 660 : 960);
@@ -1392,24 +1438,31 @@
                         ? favRestMins
                         : idealFallback;
 
-                    for (let i = 0; i <= slots.length - needSlots; i++) {
+                    for (let i = 0; i < slots.length; i++) {
                         const sM = smartToMins(slots[i].start);
-                        const eM = smartToMins(slots[i + needSlots - 1].end);
+                        let accMins = 0;
+                        let endIdx = i;
+                        let ok = true;
+                        while (endIdx < slots.length) {
+                            if (!canUseIdx(endIdx)) { ok = false; break; }
+                            if (endIdx > i && slots[endIdx - 1].end !== slots[endIdx].start) { ok = false; break; }
+                            const slDur = smartToMins(slots[endIdx].end) - smartToMins(slots[endIdx].start);
+                            accMins += slDur;
+                            if (accMins >= actualSeg) break;
+                            endIdx++;
+                        }
+                        if (!ok || endIdx >= slots.length || accMins !== actualSeg) continue;
+                        const eM = smartToMins(slots[endIdx].end);
                         if (eM - sM !== actualSeg) continue;
                         if (isForbidden(sM, eM)) continue;
-                        let ok = true;
-                        for (let k = i; k < i + needSlots; k++) {
-                            if (!canUseIdx(k)) { ok = false; break; }
-                        }
-                        if (!ok) continue;
                         if (pickedRanges.some(([, , cs]) => Math.abs(sM - cs) < 150)) continue;
 
                         let cost = 0;
                         if (sM % 60 !== 0 && actualSeg >= 60) cost += 26;
-                        const isEdge = (i === 0 || !inShift[i - 1]) || (i + needSlots >= slots.length || !inShift[i + needSlots]);
+                        const isEdge = (i === 0 || !inShift[i - 1]) || (endIdx + 1 >= slots.length || !inShift[endIdx + 1]);
                         if (isEdge) cost += 42;
 
-                        for (let k = i; k < i + needSlots; k++) {
+                        for (let k = i; k <= endIdx; k++) {
                             cost += restLoad[k] * 95;
                             if (isClean) {
                                 const rem = genderAvail[k] - genderRest[k] - 1;
@@ -1422,17 +1475,18 @@
                         if (cost < bestCost) {
                             bestCost = cost;
                             bestStart = i;
+                            bestEnd = endIdx;
                         }
                     }
 
-                    if (bestStart !== -1) {
+                    if (bestStart !== -1 && bestEnd >= bestStart) {
                         const sM = smartToMins(slots[bestStart].start);
-                        for (let k = bestStart; k < bestStart + needSlots; k++) {
+                        for (let k = bestStart; k <= bestEnd; k++) {
                             pickedSet.add(k);
                             restLoad[k]++;
                             genderRest[k]++;
                         }
-                        pickedRanges.push([slots[bestStart].start, slots[bestStart + needSlots - 1].end, sM]);
+                        pickedRanges.push([slots[bestStart].start, slots[bestEnd].end, sM]);
                         remaining -= actualSeg;
                     }
                 });
@@ -1516,11 +1570,15 @@
                 window.showToast(`✅ 已指派 ${canon} → ${getSmartStationLabel(locId, isClean)} (${spanLabel})${restSuffix}`);
             },
 
-            autoFillMemberRest(dStr, canon) {
+            autoFillMemberRest(dStr, canon, opts = {}) {
+                const { batch = false } = opts || {};
                 const isClean = window.currentMapRole === 'clean';
                 const matrix = this.buildDayStateMatrix(dStr, isClean);
                 const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
-                if (sw.isOff) return window.showToast(`⚠️ ${canon} 今日為例休`, true);
+                if (sw.isOff) {
+                    if (!batch) window.showToast(`⚠️ ${canon} 今日為例休`, true);
+                    return false;
+                }
                 const targetRest = this.getMemberTargetRestMins(canon, dStr, sw.intervals, isClean);
                 const row = matrix.memberSlots.get(canon) || [];
                 let curRest = 0;
@@ -1528,19 +1586,28 @@
                     if ((row[i] || []).includes('pt_7')) curRest += (smartToMins(sl.end) - smartToMins(sl.start));
                 });
                 const lackMins = targetRest - curRest;
-                if (lackMins < 30) return window.showToast(`✅ ${canon} 休息時間已足夠 (${curRest / 60}h)`);
+                if (lackMins < 30) {
+                    if (!batch) window.showToast(`✅ ${canon} 休息時間已足夠 (${curRest / 60}h)`);
+                    return false;
+                }
 
                 const picked = this.pickBestRestSlotIdxs(dStr, canon, lackMins, isClean, matrix, null);
-                if (!picked.idxs.length) return window.showToast(`⚠️ 找不到 ${canon} 可安排的合法休息時段`, true);
+                if (!picked.idxs.length) {
+                    if (!batch) window.showToast(`⚠️ 找不到 ${canon} 可安排的合法休息時段`, true);
+                    return false;
+                }
 
-                this.pushUndoSnapshot(`補排休息 ${canon}`);
+                if (!batch) this.pushUndoSnapshot(`補排休息 ${canon}`);
                 picked.idxs.forEach(i => {
                     const sl = matrix.slots[i];
                     this.writeMemberSubSlot(dStr, canon, sl.start, sl.end, 'pt_7', isClean, true);
                 });
                 window._hasUnsavedGridEdits = true;
-                window.SmartSchedUI?.refreshActiveView();
-                window.showToast(`☕ 已為 ${canon} 補排休息：${picked.ranges.map(([s, e]) => `${s}–${e}`).join('、')}`);
+                if (!batch) {
+                    window.SmartSchedUI?.refreshActiveView();
+                    window.showToast(`☕ 已為 ${canon} 補排休息：${picked.ranges.map(([s, e]) => `${s}–${e}`).join('、')}`);
+                }
+                return true;
             },
 
 
@@ -1855,7 +1922,7 @@
                         const pKey = getSmartPeriodKey(smartToMins(slots[gap.sIdx].start));
                         let best = null;
                         matrix.members.forEach(canon => {
-                            if (!isClean && canon === '周靜儀') return;
+                            if (!isClean && this.isProtectedFixedCsMember(canon)) return;
                             if (!smartIsGenderAllowed(canon, gap.locId, isClean)) return;
                             const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
                             if (sw.isOff) return;
@@ -1961,7 +2028,7 @@
                         ${isClean
                             ? window.buildCleanAvatarBadgeHtml(prof, { sizeCls: 'w-7 h-7', haloInset: '-inset-[2px]' })
                             : (prof.avatar
-                                ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0">`
+                                ? `<img src="${window.escAttr(prof.avatar)}" class="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0">`
                                 : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[11px] font-black ${col.text} shrink-0">${window.esc(item.canon.slice(0, 1))}</div>`)}
                         <div class="min-w-0 flex-1">
                             <div class="flex items-center gap-1.5 flex-wrap">
@@ -3183,18 +3250,18 @@
                 const roleKey = isClean ? 'clean' : 'cs';
                 window.SchedLearning.rebuildFromMultiDay(roleKey, { persist: false, silent: true });
 
-                let dutyMembers = this.getDutyMembers(isClean).filter(m => isClean || m !== '周靜儀');
-                // 客服組固有規則：若當日 7 日更表有填班次，合併納入（排除 OFF 與周靜儀）
+                let dutyMembers = this.getDutyMembers(isClean).filter(m => isClean || !this.isProtectedFixedCsMember(m));
+                // 客服組固有規則：若當日 7 日更表有填班次，合併納入（排除 OFF 與保留固定排班人員）
                 if (!isClean && window.csWeeklyRosterStore?.[targetDateStr]) {
                     const rosterNames = Object.entries(window.csWeeklyRosterStore[targetDateStr])
                         .filter(([rawNm, v]) => {
                             const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(rawNm) : String(rawNm || '').trim();
                             const val = String(v || '').trim().toUpperCase();
-                            return canon && canon !== '周靜儀' && val && val !== 'OFF';
+                            return canon && !this.isProtectedFixedCsMember(canon) && val && val !== 'OFF';
                         })
                         .map(([rawNm]) => window.resolveMemberIdentity ? window.resolveMemberIdentity(rawNm) : String(rawNm || '').trim());
                     if (rosterNames.length) {
-                        dutyMembers = Array.from(new Set([...rosterNames, ...dutyMembers])).filter(m => m !== '周靜儀');
+                        dutyMembers = Array.from(new Set([...rosterNames, ...dutyMembers])).filter(m => !this.isProtectedFixedCsMember(m));
                     }
                 }
                 if (!dutyMembers.length) {
@@ -4063,7 +4130,7 @@
                     }
                     const col = window.getMemberColorClass ? window.getMemberColorClass(canon) : { bg: 'bg-slate-100', text: 'text-slate-700' };
                     if (prof.avatar) {
-                        return `<img src="${prof.avatar}" title="${window.escAttr(disp)}" class="${sizeCls} rounded-full object-cover border-[1.5px] border-white shadow-xs shrink-0 bg-white ${extraCls}">`;
+                        return `<img src="${window.escAttr(prof.avatar)}" title="${window.escAttr(disp)}" class="${sizeCls} rounded-full object-cover border-[1.5px] border-white shadow-xs shrink-0 bg-white ${extraCls}">`;
                     }
                     return `<span title="${window.escAttr(disp)}" class="${sizeCls} rounded-full ${col.bg} border-[1.5px] border-white shadow-xs flex items-center justify-center text-[10px] font-black ${col.text} shrink-0 ${extraCls}">${window.esc(disp.slice(0, 1))}</span>`;
                 };
@@ -4278,7 +4345,7 @@
                             ${isClean
                                 ? window.buildCleanAvatarBadgeHtml(prof, { sizeCls: 'w-8 h-8', haloInset: '-inset-[2px]' })
                                 : (prof.avatar
-                                    ? `<img src="${prof.avatar}" class="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0">`
+                                    ? `<img src="${window.escAttr(prof.avatar)}" class="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0">`
                                     : `<div class="w-8 h-8 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-xs font-black ${col.text} shrink-0">${window.esc(canon.slice(0, 1))}</div>`)}
                             <div class="min-w-0 flex-1 space-y-0.5">
                                 <div class="flex items-center gap-1.5 flex-wrap">
@@ -4472,15 +4539,17 @@
                 window.ensureDateSeededInTempGrid(targetDateStr);
                 const allLocs = getSmartStationOrder(isClean);
 
-                // 客服組固有規則：保留「周靜儀」原先已手動排定的格子不被覆蓋
-                const preservedChowSlots = [];
+                // 客服組固有規則：保留固定手動排班人員原先已排定的格子不被覆蓋
+                const preservedFixedSlots = [];
                 if (!isClean) {
                     allLocs.forEach(locId => {
                         slots.forEach(sl => {
                             const existing = this.getSubSlotNames(targetDateStr, locId, sl.start, sl.end, false);
-                            if (existing.includes('周靜儀')) {
-                                preservedChowSlots.push({ locId, start: sl.start, end: sl.end });
-                            }
+                            existing.forEach(nm => {
+                                if (this.isProtectedFixedCsMember(nm)) {
+                                    preservedFixedSlots.push({ canon: nm, locId, start: sl.start, end: sl.end });
+                                }
+                            });
                         });
                     });
                 }
@@ -4514,9 +4583,9 @@
                     });
                 });
 
-                if (preservedChowSlots.length) {
-                    preservedChowSlots.forEach(item => {
-                        this.writeMemberSubSlot(targetDateStr, '周靜儀', item.start, item.end, item.locId, false, false);
+                if (preservedFixedSlots.length) {
+                    preservedFixedSlots.forEach(item => {
+                        this.writeMemberSubSlot(targetDateStr, item.canon, item.start, item.end, item.locId, false, false);
                     });
                 }
 
@@ -4765,41 +4834,42 @@
                 };
             },
 
-            autoFixIssue(dStr, issueIdx) {
+            autoFixIssue(dStr, issueIdx, opts = {}) {
+                const { batch = false } = opts || {};
                 const isClean = window.currentMapRole === 'clean';
                 const roleKey = isClean ? 'clean' : 'cs';
                 const health = this.analyzeDayHealth(dStr, isClean);
                 const iss = health.issues[issueIdx];
-                if (!iss) return;
+                if (!iss) return false;
                 const slots = this.getRoleSlots(isClean);
 
                 if (iss.type === 'gap') {
                     if (!iss.candidates || !iss.candidates.length) {
-                        return window.showToast('⚠️ 此時段目前沒有空閒且符合資格的候選人', true);
+                        if (!batch) window.showToast('⚠️ 此時段目前沒有空閒且符合資格的候選人', true);
+                        return false;
                     }
                     const best = iss.candidates[0];
-                    this.applyRangeAction(dStr, best.canon, iss.sIdx, iss.eIdx, iss.locId);
-                    window.showToast(`✅ 已自動補位：${best.canon} → ${getSmartStationLabel(iss.locId, isClean)} (${iss.detail})`);
-                    return;
+                    const ok = this.applyRangeAction(dStr, best.canon, iss.sIdx, iss.eIdx, iss.locId, { batch });
+                    if (ok && !batch) window.showToast(`✅ 已自動補位：${best.canon} → ${getSmartStationLabel(iss.locId, isClean)} (${iss.detail})`);
+                    return ok;
                 }
 
                 if (iss.type === 'overlap') {
                     const keepLoc = iss.locs.includes('pt_7') ? 'pt_7' : iss.locs[0];
-                    this.applyRangeAction(dStr, iss.canon, iss.sIdx, iss.eIdx, keepLoc);
-                    window.showToast(`✅ 已解除疊位：保留 ${iss.canon} 於 ${getSmartStationLabel(keepLoc, isClean)}`);
-                    return;
+                    const ok = this.applyRangeAction(dStr, iss.canon, iss.sIdx, iss.eIdx, keepLoc, { batch });
+                    if (ok && !batch) window.showToast(`✅ 已解除疊位：保留 ${iss.canon} 於 ${getSmartStationLabel(keepLoc, isClean)}`);
+                    return ok;
                 }
 
                 if (iss.type === 'gender') {
                     const fallback = isClean ? 'pt_6' : 'pt_1';
-                    this.applyRangeAction(dStr, iss.canon, iss.sIdx, iss.eIdx, fallback);
-                    window.showToast(`✅ 已改派 ${iss.canon} 至 ${getSmartStationLabel(fallback, isClean)}`);
-                    return;
+                    const ok = this.applyRangeAction(dStr, iss.canon, iss.sIdx, iss.eIdx, fallback, { batch });
+                    if (ok && !batch) window.showToast(`✅ 已改派 ${iss.canon} 至 ${getSmartStationLabel(fallback, isClean)}`);
+                    return ok;
                 }
 
                 if (iss.type === 'missing_rest') {
-                    this.autoFillMemberRest(dStr, iss.canon);
-                    return;
+                    return this.autoFillMemberRest(dStr, iss.canon, { batch });
                 }
 
                 if (iss.type === 'unassigned') {
@@ -4808,29 +4878,73 @@
                     const bestLoc = workLocs
                         .map(l => ({ l, sc: window.SchedLearning.getAffinityScore(roleKey, iss.canon, l, pKey).total }))
                         .sort((a, b) => b.sc - a.sc)[0]?.l || (isClean ? 'pt_6' : 'pt_1');
-                    this.pushUndoSnapshot(`補齊 ${iss.canon} 空白時段`);
+                    if (!batch) this.pushUndoSnapshot(`補齊 ${iss.canon} 空白時段`);
                     iss.idxs.forEach(idx => {
                         const sl = slots[idx];
                         this.writeMemberSubSlot(dStr, iss.canon, sl.start, sl.end, bestLoc, isClean, true);
                     });
                     window._hasUnsavedGridEdits = true;
-                    window.SmartSchedUI?.refreshActiveView();
-                    window.showToast(`✅ 已依習慣補齊 ${iss.canon} → ${getSmartStationLabel(bestLoc, isClean)}`);
+                    if (!batch) {
+                        window.SmartSchedUI?.refreshActiveView();
+                        window.showToast(`✅ 已依習慣補齊 ${iss.canon} → ${getSmartStationLabel(bestLoc, isClean)}`);
+                    }
+                    return true;
                 }
+                return false;
             },
 
             autoFixAll(dStr) {
                 const isClean = window.currentMapRole === 'clean';
+                const buildSig = (h) => `${h.issues.length}|` + h.issues.map(i => `${i.type}:${i.canon || ''}:${i.locId || ''}:${i.sIdx ?? ''}:${i.eIdx ?? ''}`).join(';');
+                const findFixableIdx = (h, skippedKeys) => h.issues.findIndex(iss => {
+                    const k = `${iss.type}:${iss.canon || ''}:${iss.locId || ''}:${iss.sIdx ?? ''}:${iss.eIdx ?? ''}`;
+                    if (skippedKeys.has(k)) return false;
+                    return iss.type !== 'gap' || (iss.candidates && iss.candidates.length > 0);
+                });
+
+                const initHealth = this.analyzeDayHealth(dStr, isClean);
+                const skippedKeys = new Set();
+                if (findFixableIdx(initHealth, skippedKeys) === -1) {
+                    window.showToast('✅ 目前沒有可自動修復的項目');
+                    return;
+                }
+
+                this.pushUndoSnapshot(`一鍵自動修復 (${dStr})`);
+                const seenSigs = new Set();
                 let fixed = 0;
+
                 for (let step = 0; step < 25; step++) {
                     const health = this.analyzeDayHealth(dStr, isClean);
-                    const fixableIdx = health.issues.findIndex(iss => iss.type !== 'gap' || (iss.candidates && iss.candidates.length > 0));
+                    const sigBefore = buildSig(health);
+                    const fixableIdx = findFixableIdx(health, skippedKeys);
                     if (fixableIdx === -1) break;
-                    this.autoFixIssue(dStr, fixableIdx);
+                    const targetIss = health.issues[fixableIdx];
+                    const issKey = `${targetIss.type}:${targetIss.canon || ''}:${targetIss.locId || ''}:${targetIss.sIdx ?? ''}:${targetIss.eIdx ?? ''}`;
+
+                    const applied = this.autoFixIssue(dStr, fixableIdx, { batch: true });
+                    if (!applied) {
+                        skippedKeys.add(issKey);
+                        continue;
+                    }
+                    const afterHealth = this.analyzeDayHealth(dStr, isClean);
+                    const sigAfter = buildSig(afterHealth);
+                    if (sigAfter === sigBefore || seenSigs.has(sigAfter)) {
+                        skippedKeys.add(issKey);
+                        if (sigAfter === sigBefore) continue;
+                        break;
+                    }
+                    seenSigs.add(sigBefore);
                     fixed++;
                 }
-                if (fixed > 0) window.showToast(`✨ 已自動完成 ${fixed} 項排班修復！`);
-                else window.showToast('✅ 目前沒有可自動修復的項目');
+
+                if (fixed > 0) {
+                    window._hasUnsavedGridEdits = true;
+                    window.SmartSchedUI?.closePopover();
+                    window.SmartSchedUI?.refreshActiveView();
+                    window.showToast(`✨ 已自動完成 ${fixed} 項排班修復！`);
+                } else {
+                    window.showToast('✅ 目前沒有可自動修復的項目');
+                }
             }
         };
 
@@ -5345,7 +5459,7 @@
                                             attrs: `draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料"`
                                         })
                                         : (prof.avatar
-                                            ? `<img src="${prof.avatar}" draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-[20px] h-[20px] rounded-full object-cover shrink-0 border border-white/70 cursor-pointer">`
+                                            ? `<img src="${window.escAttr(prof.avatar)}" draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-[20px] h-[20px] rounded-full object-cover shrink-0 border border-white/70 cursor-pointer">`
                                             : `<span draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-[20px] h-[20px] rounded-full bg-white/75 text-slate-800 border border-white/80 flex items-center justify-center text-[9.5px] font-black shrink-0 cursor-pointer">${window.esc(canon.slice(0, 1))}</span>`)}
                                     <span class="truncate">${window.esc(dispName)}</span>
                                     ${hasUniqueId && !topLearned ? `<span class="text-[8px] font-mono opacity-75 shrink-0">${window.esc(prof.id.trim())}</span>` : ''}
@@ -5432,7 +5546,7 @@
                                 : `<div draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" class="sched-avatar-trigger shrink-0 cursor-pointer" title="點擊進入個人資料">
                                     <div class="relative w-6 h-6 rounded-full overflow-hidden border-[1.5px] ${sel ? 'border-indigo-600' : ringCls}">
                                         ${prof.avatar
-                                            ? `<img src="${prof.avatar}" class="w-full h-full object-cover">`
+                                            ? `<img src="${window.escAttr(prof.avatar)}" class="w-full h-full object-cover">`
                                             : `<div class="w-full h-full ${col.bg} flex items-center justify-center text-[9.5px] font-black ${col.text}">${window.esc(canon.slice(0, 1))}</div>`}
                                         <div class="sched-avatar-hover-mask">
                                             <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
@@ -5645,7 +5759,7 @@
                                         attrs: `draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeName}', '成員資料')" title="點擊進入個人資料"`
                                     })
                                     : (prof.avatar
-                                        ? `<img src="${prof.avatar}" draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeName}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-5 h-5 rounded-full object-cover border border-slate-300 shrink-0 cursor-pointer">`
+                                        ? `<img src="${window.escAttr(prof.avatar)}" draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeName}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-5 h-5 rounded-full object-cover border border-slate-300 shrink-0 cursor-pointer">`
                                         : `<div draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeName}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-5 h-5 rounded-full ${col.bg} ${col.border} border flex items-center justify-center text-[9.5px] font-black ${col.text} shrink-0 cursor-pointer">${window.esc(canon.slice(0, 1))}</div>`)}
                                 <div class="min-w-0 flex-1 flex items-center gap-1 flex-wrap">
                                     <span class="font-black text-[11px] text-slate-900 truncate">${window.esc(dispName)}</span>
@@ -5729,11 +5843,22 @@
 
 
 
+            _restPickerDurMins: 60,
+
+            setRestPickerDuration(durMins, dStr, canon) {
+                this._restPickerDurMins = durMins === 30 ? 30 : 60;
+                const oldPop = document.getElementById('smartQuickPopover');
+                const rect = oldPop ? oldPop.getBoundingClientRect() : null;
+                const fakeEv = rect ? { clientX: rect.left + rect.width / 2, clientY: rect.top } : null;
+                this.openRestPickerPopover(fakeEv, dStr, canon);
+            },
+
             openRestPickerPopover(e, dStr, canon) {
                 if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
                 this.closePopover();
                 this._popoverState = { openedAt: Date.now() };
                 const isClean = window.currentMapRole === 'clean';
+                const durMins = this._restPickerDurMins === 30 ? 30 : 60;
                 const matrix = window.SmartSched.buildDayStateMatrix(dStr, isClean);
                 const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
                 const targetRest = window.SmartSched.getMemberTargetRestMins(canon, dStr, sw.intervals, isClean);
@@ -5743,22 +5868,30 @@
                 slots.forEach((sl, i) => { if ((row[i] || []).includes('pt_7')) curRestMins += (smartToMins(sl.end) - smartToMins(sl.start)); });
 
                 const safeName = window.jsAttr(canon);
-                const legalHours = ['08:00', '09:00', '10:00', '11:00', '12:00', '15:00', '16:00', '17:00', '18:00'];
-                const hourBtnsHtml = legalHours.map(hStr => {
+                const baseHours = isClean
+                    ? ['08:00', '09:00', '10:00', '11:00', '12:00', '15:00', '16:00', '17:00', '18:00']
+                    : ['07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '15:00', '16:00', '17:00', '18:00'];
+                const legalTimes = durMins === 30
+                    ? baseHours.flatMap(h => [h, `${h.slice(0, 2)}:30`])
+                    : baseHours;
+                const hourBtnsHtml = legalTimes.map(hStr => {
                     const hM = smartToMins(hStr);
-                    const inShift = !sw.isOff && sw.intervals.some(([a, b]) => hM >= a && (hM + 60) <= b);
+                    const inShift = !sw.isOff && sw.intervals.some(([a, b]) => hM >= a && (hM + durMins) <= b);
                     let cntHere = 0;
-                    let isSelfRest = false;
+                    let matchedSlots = 0;
+                    let selfRestSlots = 0;
                     slots.forEach((sl, i) => {
                         const sm = smartToMins(sl.start);
-                        if (sm >= hM && sm < hM + 60) {
+                        if (sm >= hM && sm < hM + durMins) {
+                            matchedSlots++;
                             const names = matrix.stationCounts['pt_7']?.[i] || [];
                             cntHere = Math.max(cntHere, names.length);
-                            if (names.includes(canon)) isSelfRest = true;
+                            if (names.includes(canon)) selfRestSlots++;
                         }
                     });
+                    const isSelfRest = matchedSlots > 0 && selfRestSlots === matchedSlots;
                     return `
-                    <button type="button" ${inShift ? `onclick="window.SmartSched.moveMemberRestToHour('${dStr}', '${safeName}', '${hStr}', 60)"` : 'disabled'}
+                    <button type="button" ${inShift ? `onclick="window.SmartSched.moveMemberRestToHour('${dStr}', '${safeName}', '${hStr}', ${durMins})"` : 'disabled'}
                         class="px-2 py-1.5 rounded-xl border text-left flex flex-col items-center justify-center transition-all ${!inShift ? 'opacity-30 cursor-not-allowed bg-slate-100 border-slate-200 text-slate-400' : (isSelfRest ? 'bg-emerald-500 text-white border-emerald-600 shadow-sm font-black' : 'bg-slate-50 hover:bg-emerald-50 border-slate-200 hover:border-emerald-300 text-slate-800 active:scale-95')}">
                         <span class="font-mono text-xs font-black">${hStr}</span>
                         <span class="text-[9.5px] font-bold ${isSelfRest ? 'text-emerald-100' : 'text-slate-500'}">${isSelfRest ? '已排休(點取消)' : `已有${cntHere}人`}</span>
@@ -5767,7 +5900,7 @@
 
                 const pop = document.createElement('div');
                 pop.id = 'smartQuickPopover';
-                pop.className = 'fixed z-[10070] w-[310px] max-w-[94vw] bg-white rounded-2xl p-3 border border-emerald-200 smart-popover-shadow animate-pop-in select-none';
+                pop.className = 'fixed z-[10070] w-[320px] max-w-[94vw] bg-white rounded-2xl p-3 border border-emerald-200 smart-popover-shadow animate-pop-in select-none';
                 pop.onclick = (ev) => ev.stopPropagation();
                 pop.innerHTML = `
                     <div class="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
@@ -5779,11 +5912,17 @@
                             <i data-lucide="x" class="w-4 h-4"></i>
                         </button>
                     </div>
-                    <button type="button" onclick="window.SmartSched.autoFillMemberRest('${dStr}', '${safeName}'); window.SmartSchedUI.closePopover();"
-                        class="w-full mb-2 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black active:scale-[0.98] transition-all">
-                        ✨ AI 自動錯峰排足休息
-                    </button>
-                    <div class="grid grid-cols-3 gap-1.5">${hourBtnsHtml}</div>`;
+                    <div class="flex items-center gap-1.5 mb-2">
+                        <button type="button" onclick="window.SmartSched.autoFillMemberRest('${dStr}', '${safeName}'); window.SmartSchedUI.closePopover();"
+                            class="flex-1 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black active:scale-[0.98] transition-all">
+                            ✨ AI 自動錯峰排足休息
+                        </button>
+                        <div class="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200 shrink-0 text-[10.5px] font-black">
+                            <button type="button" onclick="window.SmartSchedUI.setRestPickerDuration(60, '${dStr}', '${safeName}')" class="px-2 py-1 rounded-lg transition-all ${durMins === 60 ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}">60分</button>
+                            <button type="button" onclick="window.SmartSchedUI.setRestPickerDuration(30, '${dStr}', '${safeName}')" class="px-2 py-1 rounded-lg transition-all ${durMins === 30 ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}">30分</button>
+                        </div>
+                    </div>
+                    <div class="grid ${durMins === 30 ? 'grid-cols-4 max-h-[240px] overflow-y-auto pr-0.5' : 'grid-cols-3'} gap-1.5">${hourBtnsHtml}</div>`;
                 document.body.appendChild(pop);
                 if (window.lucide) lucide.createIcons({ root: pop });
 
@@ -5971,53 +6110,6 @@
                             }
                         }
                     }, { passive: false });
-                }
-
-                if (!window.handleTimeInputWheel) {
-                    window.handleTimeInputWheel = (e, inputEl, memberName, kind) => {
-                        if (!inputEl) return;
-                        e.preventDefault();
-                        const dir = e.deltaY < 0 ? 1 : -1; // 往上滾加時間、往下滾減時間
-                        const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
-                        const toM = (s) => { const [h, m] = s.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
-                        const fromM = (m) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
-                        const val = String(inputEl.value || '').trim().replace(/[～~—–－]/g, '-').replace(/：/g, ':');
-
-                        if (kind === 'shift') {
-                            const m = val.match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
-                            let sM = m ? toM(m[1]) : 390; // 06:30
-                            let eM = m ? toM(m[2]) : 930; // 15:30
-                            const rect = inputEl.getBoundingClientRect();
-                            const adjustEnd = (e.clientX - rect.left) >= rect.width * 0.5;
-                            if (adjustEnd) {
-                                eM = Math.max(sM + 60, Math.min(1380, eM + dir * 30));
-                            } else {
-                                sM = Math.max(360, Math.min(eM - 60, sM + dir * 30));
-                            }
-                            inputEl.value = `${fromM(sM)}-${fromM(eM)}`;
-                            window._tempFixedShiftSlots = null;
-                            window.calcAndSaveFixedShift?.(memberName, false);
-                            clearTimeout(inputEl._wheelSaveTimer);
-                            inputEl._wheelSaveTimer = setTimeout(() => window.calcAndSaveFixedShift?.(memberName, true), 260);
-                        } else if (kind === 'rest') {
-                            const m = val.match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
-                            if (m) {
-                                let sM = toM(m[1]), eM = toM(m[2]);
-                                const dur = Math.max(30, eM - sM);
-                                sM = Math.max(390, Math.min(1320 - dur, sM + dir * 30));
-                                eM = sM + dur;
-                                inputEl.value = `${fromM(sM)}-${fromM(eM)}`;
-                            } else {
-                                const hm = val.match(/(\d+(?:\.\d+)?)/);
-                                const curH = hm ? parseFloat(hm[1]) : 1;
-                                const nextH = Math.max(0, Math.min(4, Math.round((curH + dir * 0.5) * 2) / 2));
-                                inputEl.value = `${nextH}h`;
-                            }
-                            window.calcAndSaveFixedRest?.(memberName, false);
-                            clearTimeout(inputEl._wheelSaveTimer);
-                            inputEl._wheelSaveTimer = setTimeout(() => window.calcAndSaveFixedRest?.(memberName, true), 260);
-                        }
-                    };
                 }
 
                 const clearVisualDragStates = () => {
@@ -6365,6 +6457,15 @@
                     }
                 }, { passive: false });
 
+                const cancelTouchDrag = () => {
+                    if (!touchDrag) return;
+                    const st = touchDrag;
+                    touchDrag = null;
+                    if (st.ghost) st.ghost.remove();
+                    clearVisualDragStates();
+                    setDrawerOpenDuringDrag(false);
+                };
+
                 container.addEventListener('touchend', (e) => {
                     if (!touchDrag) return;
                     const st = touchDrag;
@@ -6380,6 +6481,12 @@
                         }
                     }
                 });
+                container.addEventListener('touchcancel', cancelTouchDrag);
+                if (window._smartTouchDragBlurHandler) {
+                    window.removeEventListener('blur', window._smartTouchDragBlurHandler);
+                }
+                window._smartTouchDragBlurHandler = cancelTouchDrag;
+                window.addEventListener('blur', window._smartTouchDragBlurHandler);
             },
 
             openQuickPopover(e, dStr, memberName, startIdx, endIdx) {
@@ -6481,7 +6588,7 @@
                     }).join('');
 
                     const swapPeers = matrix.members.filter(other => {
-                        if (other === memberName || (!isClean && other === '周靜儀')) return false;
+                        if (other === memberName || (!isClean && window.SmartSched.isProtectedFixedCsMember(other))) return false;
                         const osw = window.getMemberShiftWindowOnDate(other, dStr, isClean);
                         if (osw.isOff) return false;
                         const sM = smartToMins(aStart), eM = smartToMins(aEnd);
@@ -6593,7 +6700,7 @@
 
                 const cands = [];
                 matrix.members.forEach(canon => {
-                    if (!isClean && canon === '周靜儀') return;
+                    if (!isClean && window.SmartSched.isProtectedFixedCsMember(canon)) return;
                     if (!smartIsGenderAllowed(canon, locId, isClean)) return;
                     const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
                     if (sw.isOff || !sw.intervals?.length) return;

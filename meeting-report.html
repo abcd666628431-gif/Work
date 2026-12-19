@@ -41,6 +41,27 @@
 
     .toggle-btn { display: none !important; }
     .toggle-btn.show-btn { display: inline-flex !important; }
+
+    /* 離線降級樣式（零權重 :where，不覆蓋 Tailwind 線上樣式） */
+    :where(body) { margin: 0; font-family: "Noto Sans TC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f1f5f9; padding: 16px 12px; }
+    :where(.hidden) { display: none; }
+    :where(.max-w-4xl) { max-width: 56rem; margin-left: auto; margin-right: auto; }
+    :where(.report-card) { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 16px; margin-bottom: 10px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05); }
+    :where(.flex) { display: flex; }
+    :where(.inline-flex) { display: inline-flex; }
+    :where(.grid) { display: grid; }
+    :where(.grid-cols-7) { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+    :where(.items-center) { align-items: center; }
+    :where(.justify-between) { justify-content: space-between; }
+    :where(.justify-center) { justify-content: center; }
+    :where(.flex-wrap) { flex-wrap: wrap; }
+    :where(.gap-1) { gap: 4px; }
+    :where(.gap-2) { gap: 8px; }
+    :where(.fixed) { position: fixed; }
+    :where(.inset-0) { top: 0; right: 0; bottom: 0; left: 0; }
+    :where(.absolute) { position: absolute; }
+    :where(.relative) { position: relative; }
+    :where(button) { cursor: pointer; border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px 10px; background: #f8fafc; font-size: 12px; }
   </style>
 </head>
 <body class="min-h-screen py-4 px-3 sm:px-6 md:px-8 bg-[#f1f5f9] text-black">
@@ -514,13 +535,57 @@
   </div>
 
   <script>
+    function getParentTargetOrigin() {
+      return (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+    }
+
     function getTodayRealParts() {
-      const d = new Date();
+      const now = new Date();
+      try {
+        const fmt = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Hong_Kong',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit'
+        });
+        const parts = fmt.formatToParts(now);
+        const y = Number(parts.find(p => p.type === 'year')?.value);
+        const m = parts.find(p => p.type === 'month')?.value;
+        const day = parts.find(p => p.type === 'day')?.value;
+        if (y && m && day) return { y, m, day };
+      } catch (e) {}
+      const hk = new Date(now.getTime() + (8 * 60 + now.getTimezoneOffset()) * 60000);
       return {
-        y: d.getFullYear(),
-        m: String(d.getMonth() + 1).padStart(2, '0'),
-        day: String(d.getDate()).padStart(2, '0')
+        y: hk.getFullYear(),
+        m: String(hk.getMonth() + 1).padStart(2, '0'),
+        day: String(hk.getDate()).padStart(2, '0')
       };
+    }
+
+    function showMeetingConfirm(title, message, onConfirm) {
+      var old = document.getElementById('meetingConfirmModal');
+      if (old) old.remove();
+      var overlay = document.createElement('div');
+      overlay.id = 'meetingConfirmModal';
+      overlay.className = 'fixed inset-0 bg-black/50 z-[9999] flex items-center justify-center p-4';
+      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
+      overlay.innerHTML =
+        '<div class="bg-white rounded-2xl p-4 w-full max-w-xs shadow-2xl border border-slate-200 space-y-3" style="background:#fff;border-radius:16px;padding:16px;width:100%;max-width:320px;">' +
+          '<div class="font-bold text-sm text-slate-900">' + escInquiryHtml(title || '確認操作') + '</div>' +
+          '<div class="text-xs text-slate-600 leading-relaxed whitespace-pre-line">' + escInquiryHtml(message || '') + '</div>' +
+          '<div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">' +
+            '<button type="button" id="meetingConfirmCancelBtn" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">取消</button>' +
+            '<button type="button" id="meetingConfirmOkBtn" class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-xs font-bold" style="color:#ffffff !important;">確定</button>' +
+          '</div>' +
+        '</div>';
+      var closeModal = function() { overlay.remove(); };
+      overlay.addEventListener('click', function(e) { if (e.target === overlay) closeModal(); });
+      document.body.appendChild(overlay);
+      document.getElementById('meetingConfirmCancelBtn').addEventListener('click', closeModal);
+      document.getElementById('meetingConfirmOkBtn').addEventListener('click', function() {
+        closeModal();
+        if (typeof onConfirm === 'function') onConfirm();
+      });
     }
     const curTodayParts = getTodayRealParts();
     const metaYear = document.getElementById('meta_year');
@@ -755,16 +820,16 @@ box.innerHTML = html;
     }
     setupToggleButtons();
 
-function getCurrentDateKey() {
-      const now = new Date();
+    function getCurrentDateKey() {
+      const tp = getTodayRealParts();
       let y = parseInt((metaYear.innerText || '').replace(/[^0-9]/g, ''), 10);
       let m = parseInt((metaMonth.innerText || '').replace(/[^0-9]/g, ''), 10);
       let d = parseInt((metaDay.innerText || '').replace(/[^0-9]/g, ''), 10);
 
-      if (isNaN(y) || y < 2020 || y > 2099) y = now.getFullYear();
-      if (isNaN(m) || m < 1 || m > 12) m = now.getMonth() + 1;
+      if (isNaN(y) || y < 2020 || y > 2099) y = tp.y;
+      if (isNaN(m) || m < 1 || m > 12) m = parseInt(tp.m, 10);
       const maxDays = new Date(y, m, 0).getDate();
-      if (isNaN(d) || d < 1 || d > maxDays) d = Math.min(now.getDate(), maxDays);
+      if (isNaN(d) || d < 1 || d > maxDays) d = Math.min(parseInt(tp.day, 10), maxDays);
 
       return String(y).padStart(4, '0') + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
     }
@@ -847,13 +912,13 @@ try {
         clearTimeout(autoSaveTimer);
         autoSaveTimer = null;
       }
-if (pendingCloudPayload) {
+      if (pendingCloudPayload) {
         try {
           window.parent.postMessage({
             type: 'SAVE_MEETING_REPORT',
             dateKey: pendingCloudPayload.dateKey,
             report: pendingCloudPayload.report
-          }, '*');
+          }, getParentTargetOrigin());
           pendingCloudPayload = null;
         } catch(e) {
           console.error('傳送雲端儲存訊息失敗:', e);
@@ -861,6 +926,12 @@ if (pendingCloudPayload) {
         }
       }
     }
+
+    window.addEventListener('pagehide', flushPendingCloudSave);
+    window.addEventListener('beforeunload', flushPendingCloudSave);
+    document.addEventListener('visibilitychange', function() {
+      if (document.visibilityState === 'hidden') flushPendingCloudSave();
+    });
 
     function saveCurrentDayReport() {
       lastUserEditTime = Date.now();
@@ -928,7 +999,11 @@ if (pendingCloudPayload) {
       }
     });
 
-window.addEventListener('message', function(event) {
+    window.addEventListener('message', function(event) {
+      if (window.parent && window.parent !== window && event.source !== window.parent) return;
+      const curOrigin = window.location.origin;
+      if (curOrigin && curOrigin !== 'null' && event.origin && event.origin !== curOrigin) return;
+
       if (event.data?.type === 'FLUSH_MEETING_REPORT') {
         flushPendingCloudSave();
         return;
@@ -949,6 +1024,7 @@ window.addEventListener('message', function(event) {
       const reports = event.data.reports || {};
       const currentEditingKey = getCurrentDateKey();
       const isUserTyping = (Date.now() - lastUserEditTime < 1500);
+      let currentRemoteOlderThanLocal = false;
 
       try {
         let index = [];
@@ -965,6 +1041,14 @@ window.addEventListener('message', function(event) {
           }
           const remote = reports[k];
           if (remote && remote.data) {
+            let existingLocal = null;
+            try { existingLocal = JSON.parse(localStorage.getItem('market_report_' + k) || 'null'); } catch(e) {}
+            const rTime = remote.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
+            const lTime = existingLocal?.updatedAt ? new Date(existingLocal.updatedAt).getTime() : 0;
+            if (existingLocal && rTime < lTime) {
+              if (k === currentEditingKey) currentRemoteOlderThanLocal = true;
+              return;
+            }
             localStorage.setItem('market_report_' + k, JSON.stringify(remote));
           }
         });
@@ -975,7 +1059,7 @@ window.addEventListener('message', function(event) {
         return;
       }
 
-const currentKey = getCurrentDateKey();
+      const currentKey = getCurrentDateKey();
       const currentReport = reports[currentKey];
       if (!currentReport || !currentReport.data) {
         if (!localStorage.getItem('market_report_' + currentKey)) {
@@ -985,11 +1069,10 @@ const currentKey = getCurrentDateKey();
         return;
       }
 
-      let localCur = null;
-      try { localCur = JSON.parse(localStorage.getItem('market_report_' + currentKey) || 'null'); } catch(e) {}
-      const rTime = currentReport.updatedAt ? new Date(currentReport.updatedAt).getTime() : 0;
-      const lTime = localCur?.updatedAt ? new Date(localCur.updatedAt).getTime() : 0;
-      if (localCur && rTime < lTime) return;
+      if (currentRemoteOlderThanLocal) {
+        updateHistoryCountBadge();
+        return;
+      }
 
       ensureMultiInputsFromData(currentReport.data);
 
@@ -1038,7 +1121,7 @@ const currentKey = getCurrentDateKey();
     });
 
     try {
-      window.parent.postMessage({ type: 'REQUEST_MEETING_REPORTS' }, '*');
+      window.parent.postMessage({ type: 'REQUEST_MEETING_REPORTS' }, getParentTargetOrigin());
     } catch(e) {}
 
     function loadReportByDate(targetDateKey) {
@@ -1165,17 +1248,17 @@ updateBracketStates();
     const calNextMonth = document.getElementById('cal-next-month');
     const calBtnCurToday = document.getElementById('cal-btn-cur-today');
 
-const today = new Date();
-    let calViewYear = today.getFullYear();
-    let calViewMonth = today.getMonth();
+    const hkInitToday = getTodayRealParts();
+    let calViewYear = hkInitToday.y;
+    let calViewMonth = parseInt(hkInitToday.m, 10) - 1;
 
     function renderCalendarGrid() {
-      const nowToday = new Date();
+      const nowTodayParts = getTodayRealParts();
       calMonthTitle.innerText = calViewYear + '年 ' + (calViewMonth + 1) + '月';
       calDaysGrid.innerHTML = '';
       const archiveIndex = getArchiveIndex();
       const currentSelectedKey = getCurrentDateKey();
-      const todayStr = nowToday.getFullYear() + '-' + String(nowToday.getMonth() + 1).padStart(2, '0') + '-' + String(nowToday.getDate()).padStart(2, '0');
+      const todayStr = nowTodayParts.y + '-' + nowTodayParts.m + '-' + nowTodayParts.day;
       const firstDayIndex = new Date(calViewYear, calViewMonth, 1).getDay();
       const totalDaysInMonth = new Date(calViewYear, calViewMonth + 1, 0).getDate();
 
@@ -1226,7 +1309,8 @@ const today = new Date();
     });
 
     [metaYear, metaMonth, metaDay].forEach(function(el) {
-      el.addEventListener('click', function() {
+      el.addEventListener('click', function(e) {
+        e.stopPropagation();
         if (calPopover.classList.contains('hidden')) btnToggleCal.click();
       });
     });
@@ -1247,16 +1331,16 @@ const today = new Date();
 
     calBtnCurToday.addEventListener('click', function(e) {
       e.stopPropagation();
-      const now = new Date();
-      calViewYear = now.getFullYear();
-      calViewMonth = now.getMonth();
-      const todayKey = calViewYear + '-' + String(calViewMonth + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+      const tp = getTodayRealParts();
+      calViewYear = tp.y;
+      calViewMonth = parseInt(tp.m, 10) - 1;
+      const todayKey = tp.y + '-' + tp.m + '-' + tp.day;
       loadReportByDate(todayKey);
       calPopover.classList.add('hidden');
     });
 
     document.addEventListener('click', function(e) {
-      if (!calPopover.contains(e.target) && e.target !== btnToggleCal) {
+      if (!calPopover.contains(e.target) && !btnToggleCal.contains(e.target) && e.target !== metaYear && e.target !== metaMonth && e.target !== metaDay) {
         calPopover.classList.add('hidden');
       }
     });
@@ -1291,17 +1375,18 @@ let summary = '無內容';
 item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 transition-all ' + (
           isCurrent ? 'bg-blue-50/80 border-blue-300' : 'bg-white border-slate-200 hover:border-blue-300'
         );
-        const safeSummary = String(summary || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const safeDateKey = escInquiryHtml(dateKey);
+        const safeSummary = escInquiryHtml(summary || '');
         item.innerHTML = '<div class="flex-1 min-w-0">' +
           '<div class="flex items-center gap-2">' +
-            '<span class="font-bold text-black">' + dateKey + '</span>' +
+            '<span class="font-bold text-black">' + safeDateKey + '</span>' +
             (isCurrent ? '<span class="text-[11px] px-1.5 py-0.5 rounded bg-blue-600 text-white font-medium">當前編輯</span>' : '') +
           '</div>' +
           '<div class="text-xs text-slate-500 truncate mt-0.5">' + safeSummary + '</div>' +
         '</div>' +
         '<div class="flex items-center gap-1.5 shrink-0">' +
-          '<button class="btn-load-record px-2.5 py-1 text-xs bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors" data-date="' + dateKey + '">查看/編輯</button>' +
-          '<button class="btn-del-record p-1 text-slate-400 hover:text-rose-600 transition-colors" title="刪除此日記錄" data-date="' + dateKey + '">' +
+          '<button class="btn-load-record px-2.5 py-1 text-xs bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors" data-date="' + safeDateKey + '">查看/編輯</button>' +
+          '<button class="btn-del-record p-1 text-slate-400 hover:text-rose-600 transition-colors" title="刪除此日記錄" data-date="' + safeDateKey + '">' +
             '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>' +
           '</button>' +
         '</div>';
@@ -1315,31 +1400,36 @@ item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 
         });
       });
 
-historyList.querySelectorAll('.btn-del-record').forEach(function(btn) {
+      historyList.querySelectorAll('.btn-del-record').forEach(function(btn) {
         btn.addEventListener('click', function() {
           const d = btn.getAttribute('data-date');
-          if (!d || !confirm('確定要刪除 ' + d + ' 的匯報記錄嗎？')) return;
+          if (!d) return;
+          showMeetingConfirm('刪除匯報記錄', '確定要刪除 ' + d + ' 的匯報記錄嗎？', function() {
+            if (pendingCloudPayload && pendingCloudPayload.dateKey === d) {
+              pendingCloudPayload = null;
+            }
+            if (autoSaveTimer) {
+              clearTimeout(autoSaveTimer);
+              autoSaveTimer = null;
+            }
 
-          if (pendingCloudPayload && pendingCloudPayload.dateKey === d) {
-            pendingCloudPayload = null;
-          }
-          if (autoSaveTimer) {
-            clearTimeout(autoSaveTimer);
-            autoSaveTimer = null;
-          }
-
-          localStorage.removeItem('market_report_' + d);
-          let idx = getArchiveIndex().filter(function(item) { return item !== d; });
-          localStorage.setItem('market_reports_index', JSON.stringify(idx));
-          try {
-            window.parent.postMessage({ type: 'DELETE_MEETING_REPORT', dateKey: d }, '*');
-          } catch(e) {
-            console.error('通知刪除雲端匯報失敗:', e);
-            showToast('⚠️ 本機已刪除，雲端通知失敗');
-          }
-          renderHistoryModal();
-          updateHistoryCountBadge();
-          showToast('已刪除 ' + d + ' 的匯報記錄');
+            localStorage.removeItem('market_report_' + d);
+            let idx = getArchiveIndex().filter(function(item) { return item !== d; });
+            localStorage.setItem('market_reports_index', JSON.stringify(idx));
+            if (d === getCurrentDateKey()) {
+              resetFieldsWithoutDate();
+              updateBracketStates();
+            }
+            try {
+              window.parent.postMessage({ type: 'DELETE_MEETING_REPORT', dateKey: d }, getParentTargetOrigin());
+            } catch(e) {
+              console.error('通知刪除雲端匯報失敗:', e);
+              showToast('⚠️ 本機已刪除，雲端通知失敗');
+            }
+            renderHistoryModal();
+            updateHistoryCountBadge();
+            showToast('已刪除 ' + d + ' 的匯報記錄');
+          });
         });
       });
     }
@@ -1357,37 +1447,36 @@ historyList.querySelectorAll('.btn-del-record').forEach(function(btn) {
       if (e.target === historyModal) historyModal.classList.add('hidden');
     });
 
-document.getElementById('btn-backup-export').addEventListener('click', () => {
-      const index = getArchiveIndex();
-      const allReports = {};
-      index.forEach(k => {
-        const raw = localStorage.getItem('market_report_' + k);
-        if (!raw) return;
-        try {
-          allReports[k] = JSON.parse(raw);
-        } catch (e) {
-          console.error('備份略過損毀紀錄:', k, e);
-        }
-      });
-      const blob = new Blob([JSON.stringify(allReports, null, 2)], { type: 'application/json;charset=utf-8' });
-      const blobUrl = URL.createObjectURL(blob);
-      const downloadAnchor = document.createElement('a');
-      downloadAnchor.href = blobUrl;
-      downloadAnchor.download = '街市匯報備份_' + getCurrentDateKey() + '.json';
-      document.body.appendChild(downloadAnchor);
-      downloadAnchor.click();
-      downloadAnchor.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
-      showToast('已匯出完整歷史備份檔案');
+    document.getElementById('btn-backup-export').addEventListener('click', () => {
+      try {
+        const index = getArchiveIndex();
+        const allReports = {};
+        index.forEach(k => {
+          const raw = localStorage.getItem('market_report_' + k);
+          if (!raw) return;
+          try {
+            allReports[k] = JSON.parse(raw);
+          } catch (e) {
+            console.error('備份略過損毀紀錄:', k, e);
+          }
+        });
+        const blob = new Blob([JSON.stringify(allReports, null, 2)], { type: 'application/json;charset=utf-8' });
+        const blobUrl = URL.createObjectURL(blob);
+        const downloadAnchor = document.createElement('a');
+        downloadAnchor.href = blobUrl;
+        downloadAnchor.download = '街市匯報備份_' + getCurrentDateKey() + '.json';
+        document.body.appendChild(downloadAnchor);
+        downloadAnchor.click();
+        downloadAnchor.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+        showToast('已匯出完整歷史備份檔案');
+      } catch (err) {
+        console.error('匯出歷史備份失敗:', err);
+        showToast('⚠️ 匯出備份失敗，請稍後重試');
+      }
     });
 
     editableElements.forEach(el => {
-      el.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          el.blur();
-        }
-      });
       el.addEventListener('blur', () => {
         if (el.id === 'meta_year' || el.id === 'meta_month' || el.id === 'meta_day') {
           const validKey = getCurrentDateKey();
@@ -1412,12 +1501,13 @@ document.getElementById('btn-backup-export').addEventListener('click', () => {
       });
     });
 
-document.getElementById('btn-clear').addEventListener('click', () => {
-      if (!confirm('確定要重設清空「' + getCurrentDateKey() + '」目前的填寫內容嗎？')) return;
-      resetFieldsWithoutDate();
-      saveCurrentDayReport();
-      updateBracketStates();
-      showToast('已重設當前日子的填寫內容');
+    document.getElementById('btn-clear').addEventListener('click', () => {
+      showMeetingConfirm('重設清空', '確定要重設清空「' + getCurrentDateKey() + '」目前的填寫內容嗎？', () => {
+        resetFieldsWithoutDate();
+        saveCurrentDayReport();
+        updateBracketStates();
+        showToast('已重設當前日子的填寫內容');
+      });
     });
 
 var INQUIRY_OPTS_KEY = 'report_cs_inquiry_options_v1';
@@ -1456,7 +1546,7 @@ var INQUIRY_OPTS_KEY = 'report_cs_inquiry_options_v1';
           window.parent.postMessage({
             type: 'SAVE_INQUIRY_OPTIONS',
             options: cleaned
-          }, '*');
+          }, getParentTargetOrigin());
         } catch (e) {
           console.error('同步諮詢協助選項至雲端失敗:', e);
         }
@@ -1596,9 +1686,17 @@ window.recalcInquiryTotal = function() {
     window.deleteInquiryOption = function(idx) {
       var list = window.getInquiryOptions();
       if (idx < 0 || idx >= list.length) return;
-      list.splice(idx, 1);
-      window.saveInquiryOptions(list);
-      window.renderInquiryOptionsList();
+      var targetLabel = list[idx];
+      showMeetingConfirm('刪除選單項目', '確定要刪除「' + targetLabel + '」這個諮詢協助選項嗎？', function() {
+        var latest = window.getInquiryOptions();
+        var curIdx = latest.indexOf(targetLabel);
+        if (curIdx === -1) curIdx = idx;
+        if (curIdx < 0 || curIdx >= latest.length) return;
+        latest.splice(curIdx, 1);
+        window.saveInquiryOptions(latest);
+        window.renderInquiryOptionsList();
+        showToast('已刪除選項：' + targetLabel);
+      });
     };
 
     window.renderInquiryOptionsList = function() {

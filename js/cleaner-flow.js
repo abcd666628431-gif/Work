@@ -2,18 +2,21 @@ window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], lo
         if (!window.cleanerFlowData || !Array.isArray(window.cleanerFlowData.tasks)) {
             window.cleanerFlowData = { tasks: [], logs: {}, moves: {} };
         }
-if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'object') {
+        if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'object') {
             window.cleanerFlowData.moves = {};
         }
+        const _cfInitTodayStr = getTodayDateStr();
+        const [_cfInitY, _cfInitM] = _cfInitTodayStr.split('-').map(Number);
         window._cfState = {
             viewMode: 'day', // 'day' | 'week' | 'month'
             dayOffset: 0,
             weekOffset: 0,
-            monthYear: new Date().getFullYear(),
-            monthIdx: new Date().getMonth(),
-            selectedDate: getTodayDateStr(),
+            monthYear: _cfInitY || new Date().getFullYear(),
+            monthIdx: (_cfInitM ? _cfInitM - 1 : new Date().getMonth()),
+            selectedDate: _cfInitTodayStr,
             searchQuery: ''
         };
+        window._cfRenderStatusCache = null;
 
         window.setCleanerFlowSearch = (val) => {
             window._cfState.searchQuery = String(val || '');
@@ -59,6 +62,15 @@ if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'ob
         };
 
         window.getCleanerTaskStatus = (task, todayStr = getTodayDateStr()) => {
+            const cache = window._cfRenderStatusCache;
+            const cacheKey = cache && task?.id ? `${task.id}|${todayStr}` : '';
+            if (cache && cacheKey && cache.has(cacheKey)) {
+                return cache.get(cacheKey);
+            }
+            const storeAndReturn = (res) => {
+                if (cache && cacheKey) cache.set(cacheKey, res);
+                return res;
+            };
             const taskLogs = (window.cleanerFlowData.logs || {})[task.id] || {};
             const taskMoves = (window.cleanerFlowData.moves || {})[task.id] || {};
             const doneDates = Object.keys(taskLogs).filter(d => taskLogs[d]?.done).sort();
@@ -72,19 +84,19 @@ if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'ob
                     const effDate = taskMoves[startStr] || startStr;
                     const isDone = !!taskLogs[effDate]?.done;
                     const diff = window._cfDiffDays(effDate, todayStr);
-                    return {
+                    return storeAndReturn({
                         doneToday: isDone,
                         overdueDays: (!isDone && diff > 0) ? diff : 0,
                         overdueDate: (!isDone && diff > 0) ? effDate : null,
                         nextDueDate: effDate,
                         remainDays: diff < 0 ? Math.abs(diff) : 0
-                    };
+                    });
                 }
 
                 const minBound = [startStr, ...Object.values(taskMoves)].filter(Boolean).sort()[0];
                 let overdueDays = 0;
                 let overdueDate = null;
-                for (let i = 1; i <= 35; i++) {
+                for (let i = 1; i <= 90; i++) {
                     const checkD = window._cfAddDays(todayStr, -i);
                     if (checkD < minBound) break;
                     if (window.isCleanerTaskOnDate(task, checkD)) {
@@ -95,32 +107,32 @@ if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'ob
                         break;
                     }
                 }
-                return { doneToday, overdueDays, overdueDate, nextDueDate: todayStr, remainDays: 0 };
+                return storeAndReturn({ doneToday, overdueDays, overdueDate, nextDueDate: todayStr, remainDays: 0 });
             }
 
             if (task.type === 'interval') {
                 const n = Math.max(1, parseInt(task.intervalDays, 10) || 7);
                 if (isOnce && doneDates.length > 0) {
-                    return { doneToday, overdueDays: 0, overdueDate: null, nextDueDate: lastDone, baseDueDate: lastDone, remainDays: 0 };
+                    return storeAndReturn({ doneToday, overdueDays: 0, overdueDate: null, nextDueDate: lastDone, baseDueDate: lastDone, remainDays: 0 });
                 }
                 const logicalDoneDates = doneDates.map(d => window._cfFindOrigDate(task.id, d)).sort();
                 const lastLogicalDone = logicalDoneDates.length ? logicalDoneDates[logicalDoneDates.length - 1] : null;
                 const baseAnchor = (!isOnce && lastLogicalDone) ? window._cfAddDays(lastLogicalDone, n) : (task.startDate || todayStr);
                 const effAnchor = taskMoves[baseAnchor] || baseAnchor;
                 const diff = window._cfDiffDays(effAnchor, todayStr);
-                return {
+                return storeAndReturn({
                     doneToday,
                     overdueDays: diff > 0 ? diff : 0,
                     overdueDate: diff > 0 ? effAnchor : null,
                     nextDueDate: effAnchor,
                     baseDueDate: baseAnchor,
                     remainDays: diff < 0 ? Math.abs(diff) : 0
-                };
+                });
             }
 
             const createdDate = task.createdDate || todayStr;
             const minBound = [createdDate, ...Object.values(taskMoves)].filter(Boolean).sort()[0];
-            const maxLookback = task.type === 'monthly' ? 35 : (isOnce ? 30 : 14);
+            const maxLookback = task.type === 'monthly' ? 90 : (isOnce ? 60 : 30);
             let overdueDays = 0;
             let overdueDate = null;
             for (let i = 1; i <= maxLookback; i++) {
@@ -134,13 +146,13 @@ if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'ob
                     break;
                 }
             }
-            return {
+            return storeAndReturn({
                 doneToday,
                 overdueDays,
                 overdueDate,
                 nextDueDate: todayStr,
                 remainDays: 0
-            };
+            });
         };
 
         window._cfIsBaseTaskOnDate = (task, dateStr) => {
@@ -333,6 +345,7 @@ if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'ob
                     window.removeEventListener('pointerup', onUp);
                     window.removeEventListener('pointercancel', onUp);
                     window.removeEventListener('touchmove', blockTouchScroll);
+                    window.removeEventListener('blur', cancelAll);
                     document.body.style.userSelect = '';
                 };
 
@@ -401,6 +414,7 @@ if (!window.cleanerFlowData.moves || typeof window.cleanerFlowData.moves !== 'ob
                 window.addEventListener('pointerup', onUp);
                 window.addEventListener('pointercancel', onUp);
                 window.addEventListener('touchmove', blockTouchScroll, { passive: false });
+                window.addEventListener('blur', cancelAll);
             });
         };
 
@@ -503,9 +517,11 @@ window.openCleanerFlowModal = () => {
             window.renderCleanerFlowModal();
         };
 
-window.renderCleanerFlowModal = () => {
+        window.renderCleanerFlowModal = () => {
             const modal = document.getElementById('cleanerFlowModal');
             if (!modal) return;
+            window._cfRenderStatusCache = new Map();
+            try {
             const st = window._cfState;
             const todayStr = getTodayDateStr();
             const allTasks = window.cleanerFlowData.tasks || [];
@@ -890,7 +906,7 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
 
             card.querySelectorAll('[data-cf-mode]').forEach(btn => {
                 const isAct = btn.dataset.cfMode === st.viewMode;
-                btn.className = `px-2.5 py-0.5 rounded-md text-[11px] font-black transition-colors ${isAct ? 'bg-teal-600 text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`;
+                btn.className = `flex-1 sm:flex-initial px-3 sm:px-2.5 py-1 sm:py-0.5 rounded-md text-[11px] font-black transition-colors ${isAct ? 'bg-teal-600 text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`;
             });
 
             const clrBtn = card.querySelector('#cfSearchClearBtn');
@@ -920,17 +936,20 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
                     }
                 }
             }
+            } finally {
+                window._cfRenderStatusCache = null;
+            }
         };
 
-window.openCleanerTaskEditor = (taskId = null) => {
+        window.openCleanerTaskEditor = (taskId = null) => {
             document.getElementById('cleanerTaskEditModal')?.remove();
             const existing = taskId ? (window.cleanerFlowData.tasks || []).find(t => t.id === taskId) : null;
             const todayStr = getTodayDateStr();
-const curType = existing?.type || '';
+            const curType = existing?.type || '';
             const curRepeat = existing ? (existing.repeatMode || (existing.type === 'date' ? 'once' : 'repeat')) : '';
             const curWds = existing?.weekdays || [];
-const curMonthDays = existing?.monthDays || [];
-            const curColor = existing?.color || '';
+            const curMonthDays = existing?.monthDays || [];
+            const curColor = /^#[0-9a-fA-F]{6}$/.test(existing?.color || '') ? existing.color.toLowerCase() : '';
             const colorSwatchButtons = window.CLEANER_TASK_COLOR_PRESETS.map(hex => `
                 <button type="button" data-cf-swatch="${hex}" onclick="window.selectCleanerTaskColor('${hex}')"
                     style="background-color:${hex};"
@@ -1017,17 +1036,17 @@ const curMonthDays = existing?.monthDays || [];
                         </div>
                         <div id="cfFieldDate" class="${curType === 'date' ? '' : 'hidden'}">
                             <label class="font-bold text-slate-500 block mb-1">指定執行日期</label>
-                            <input id="cfEditDate" type="date" value="${existing?.date || ''}" onchange="window.updateCleanerRepeatHint()" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
+                            <input id="cfEditDate" type="date" value="${window.escAttr(existing?.date || '')}" onchange="window.updateCleanerRepeatHint()" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
                         </div>
                         <div id="cfFieldInterval" class="${curType === 'interval' ? '' : 'hidden'} space-y-2">
                             <div class="flex gap-2">
                                 <div class="flex-1">
                                     <label class="font-bold text-slate-500 block mb-1">每隔幾天一次</label>
-                                    <input id="cfEditInterval" type="number" min="1" max="365" placeholder="例：7" value="${existing?.intervalDays || ''}" oninput="window.updateCleanerRepeatHint()" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
+                                    <input id="cfEditInterval" type="number" min="1" max="365" placeholder="例：7" value="${window.escAttr(existing?.intervalDays ?? '')}" oninput="window.updateCleanerRepeatHint()" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
                                 </div>
                                 <div class="flex-1">
                                     <label class="font-bold text-slate-500 block mb-1">起始／下次日期</label>
-                                    <input id="cfEditStartDate" type="date" value="${existing?.startDate || ''}" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
+                                    <input id="cfEditStartDate" type="date" value="${window.escAttr(existing?.startDate || '')}" class="w-full border border-slate-300 rounded-lg p-2 font-mono font-bold text-center">
                                 </div>
                             </div>
                         </div>
@@ -1100,7 +1119,8 @@ window.selectCleanerTaskColor = (hex) => {
             const title = ($('cfEditTitle')?.value || '').trim();
             if (!title) return window.showToast('請輸入清潔項目名稱', true);
             const note = ($('cfEditNote')?.value || '').trim();
-            const color = ($('cfEditColor')?.value || '').trim();
+            const rawColor = ($('cfEditColor')?.value || '').trim();
+            const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : '';
             const type = $('cfEditType')?.value || '';
             if (!type) return window.showToast('請選擇排程模式', true);
             const repeatMode = document.querySelector('input[name="cfRepeatMode"]:checked')?.value || '';
@@ -1109,15 +1129,16 @@ window.selectCleanerTaskColor = (hex) => {
             const weekdays = Array.from(document.querySelectorAll('.cf-wd-chk:checked')).map(el => Number(el.value));
             const monthDays = Array.from(document.querySelectorAll('.cf-md-chk:checked')).map(el => Number(el.value)).sort((a, b) => a - b);
             const date = ($('cfEditDate')?.value || '').trim();
-            const intervalDays = parseInt($('cfEditInterval')?.value, 10);
+            const parsedInterval = parseInt($('cfEditInterval')?.value, 10);
             const startDate = ($('cfEditStartDate')?.value || '').trim();
 
             if (type === 'weekday' && !weekdays.length) return window.showToast('請至少勾選一天星期', true);
             if (type === 'monthly' && !monthDays.length) return window.showToast('請至少選擇一個日期（1～31號）', true);
             if (type === 'date' && !date) return window.showToast('請選擇指定執行日期', true);
-            if (type === 'interval' && (!intervalDays || intervalDays < 1 || !startDate)) {
+            if (type === 'interval' && (!parsedInterval || parsedInterval < 1 || !startDate)) {
                 return window.showToast('請填寫間隔天數與起始日期', true);
             }
+            const intervalDays = type === 'interval' ? parsedInterval : null;
 
             const tasks = window.cleanerFlowData.tasks || [];
             if (taskId) {
@@ -1125,11 +1146,6 @@ window.selectCleanerTaskColor = (hex) => {
                 if (idx >= 0) tasks[idx] = { ...tasks[idx], title, note, color, type, repeatMode, weekdays, monthDays, date, intervalDays, startDate };
             } else {
                 tasks.push({ id: 'cf_' + Date.now(), title, note, color, type, repeatMode, weekdays, monthDays, date, intervalDays, startDate, createdDate: getTodayDateStr() });
-            }
-            if (color) {
-                tasks.forEach(t => {
-                    if (String(t.title || '').trim() === title) t.color = color;
-                });
             }
             window.cleanerFlowData.tasks = tasks;
             window.saveCleanerFlowData();

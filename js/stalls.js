@@ -301,7 +301,11 @@
                 const prefix = stallKey.split('-')[0] || 'X';
                 const docKey = `stall_owner_photos_${prefix}`;
                 if (currentUser && db && navigator.onLine) {
-                    setDoc(cfgDoc(docKey), { photos: { [stallKey]: deleteField() }, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+                    setDoc(cfgDoc(docKey), { photos: { [stallKey]: deleteField() }, updatedAt: Date.now() }, { merge: true }).catch(() => {
+                        syncConfig(docKey, { photos: { [stallKey]: '' }, updatedAt: Date.now() }, true);
+                    });
+                } else {
+                    syncConfig(docKey, { photos: { [stallKey]: '' }, updatedAt: Date.now() }, true);
                 }
                 window.searchStall?.();
                 if (!$('patrolPage')?.classList.contains('hidden')) window.renderPatrol?.();
@@ -331,13 +335,6 @@
                     html: `<span class="bg-slate-100 text-slate-500 border border-slate-200 text-[10.5px] font-bold px-2 py-0.5 rounded-full inline-flex items-center whitespace-nowrap"><i data-lucide="moon" class="w-3 h-3 mr-1 text-slate-400 shrink-0"></i>未營業 · ${openTime}開</span>`
                 };
             }
-            if (!_inShift) {
-                return {
-                    closingTime,
-                    sig: 'break',
-                    html: `<span class="bg-slate-100 text-slate-500 border border-slate-200 text-[10.5px] font-bold px-2 py-0.5 rounded-full inline-flex items-center whitespace-nowrap"><i data-lucide="coffee" class="w-3 h-3 mr-1 text-slate-400 shrink-0"></i>午休中</span>`
-                };
-            }
             if (curMins >= (closeMins - 30)) {
                 const diffMin = closeMins - curMins;
                 const cleanText = diffMin > 0 ? `清潔 · 剩${diffMin}分` : `已收工`;
@@ -345,6 +342,13 @@
                     closingTime,
                     sig: `clean:${cleanText}`,
                     html: `<span class="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-black px-2 py-0.5 rounded-full inline-flex items-center whitespace-nowrap"><i data-lucide="check-circle-2" class="w-3 h-3 mr-1 text-emerald-500 shrink-0"></i>${cleanText}</span>`
+                };
+            }
+            if (!_inShift) {
+                return {
+                    closingTime,
+                    sig: 'break',
+                    html: `<span class="bg-slate-100 text-slate-500 border border-slate-200 text-[10.5px] font-bold px-2 py-0.5 rounded-full inline-flex items-center whitespace-nowrap"><i data-lucide="coffee" class="w-3 h-3 mr-1 text-slate-400 shrink-0"></i>午休中</span>`
                 };
             }
             const diffMin = closeMins - curMins;
@@ -596,6 +600,10 @@ window.updateStallOwner = (index, val) => {
                 ? String(parseInt(_strippedCode, 10)).padStart(3, '0')
                 : code;
             const canonicalId = window.getStallOwnerKey(floor, normCode).toUpperCase();
+            const isDup = (window.stallList || []).some(s => (s.id || window.getStallOwnerKey(s.floor, s.code)).toUpperCase() === canonicalId);
+            if (isDup) {
+                return window.showToast(`⚠️ 攤位 ${canonicalId} 已存在，請勿重複新增`, true);
+            }
             window.stallList.unshift({
                 id: canonicalId,
                 floor,
