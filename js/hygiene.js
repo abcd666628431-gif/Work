@@ -225,7 +225,7 @@ window.hygieneCalOpen = false;
             return Object.keys(dayObj).some(k => {
                 if (k === '_meta') return Boolean(dayObj._meta?.staff);
                 const r = dayObj[k];
-                return r && (r.checked || r.redo || r.opt1 || r.opt2 || r.opt3 || (r.remark && r.remark.trim()));
+                return r && (r.checked || r.checkVal || r.redo || r.opt1 || r.opt2 || r.opt3 || (r.remark && r.remark.trim()));
             });
         };
 
@@ -274,6 +274,7 @@ window.hygieneCalOpen = false;
 window.clearCurrentHygieneDay = (e) => {
             if (e) e.stopPropagation();
             const dateKey = currentHygieneDate || getTodayDateStr();
+            if (!confirm(`確定要清除【${dateKey}】全部衛生巡查紀錄嗎？\n此操作會同步到雲端，且無法復原。`)) return;
             const { stalls } = window.getHygieneDayStalls(dateKey);
             const nowTs = Date.now();
             const clearedDay = { _meta: { staff: '', ts: nowTs } };
@@ -350,7 +351,7 @@ window.clearCurrentHygieneDay = (e) => {
                         <span class="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span>有存檔記錄
                     </span>
                     <div class="flex items-center gap-3">
-                        <button type="button" onclick="window.clearCurrentHygieneDay(event)" class="text-rose-600 hover:text-rose-700 active:scale-95">清除今天</button>
+                        <button type="button" onclick="window.clearCurrentHygieneDay(event)" class="text-rose-600 hover:text-rose-700 active:scale-95">清除此日</button>
                         <button type="button" onclick="window.jumpHygieneToday(event)" class="text-blue-600 hover:text-blue-700 active:scale-95">跳回今天</button>
                     </div>
                 </div>
@@ -368,7 +369,7 @@ window.exportSingleDayHygieneExcel = async (targetDate) => {
             const rows = [
                 ['巡查日期', `${dateKey} (${weekLabel})`, '負責客服', dayStaff || ''],
                 [],
-                ['檔號', '承租人', '選單1(清潔/更換)', '選單2(牆身/枱面/地面)', '選單3(青苔/污跡)', '備註', '是否完成通知', '巡查(V/X)', '負責客服']
+                ['檔號', '承租人', '選單1(清潔/更換)', '選單2(牆身/枱面/地面)', '選單3(青苔/污跡/箱子)', '備註', '是否完成通知', '巡查(V/X)', '負責客服']
             ];
 
             stalls.forEach(sId => {
@@ -421,9 +422,23 @@ window.exportMonthlyHygieneExcel = async (yearNum, monthNum) => {
                     if (docSnap.exists()) {
                         const remoteRecords = docSnap.data()?.records || {};
                         Object.keys(remoteRecords).forEach(dKey => {
-                            if (dKey.startsWith(monthPrefix)) {
-                                hygieneRecordsStore[dKey] = { ...(remoteRecords[dKey] || {}), ...(hygieneRecordsStore[dKey] || {}) };
-                            }
+                            if (!dKey.startsWith(monthPrefix)) return;
+                            const rDay = remoteRecords[dKey] || {};
+                            const lDay = hygieneRecordsStore[dKey] || {};
+                            const mergedDay = { ...rDay, ...lDay };
+                            const allKeys = new Set([...Object.keys(rDay), ...Object.keys(lDay)]);
+                            allKeys.forEach(k => {
+                                const rItem = rDay[k];
+                                const lItem = lDay[k];
+                                if (rItem && lItem && typeof rItem === 'object' && typeof lItem === 'object') {
+                                    const rTs = Number(rItem.ts) || 0;
+                                    const lTs = Number(lItem.ts) || 0;
+                                    mergedDay[k] = rTs > lTs ? { ...rItem } : { ...lItem };
+                                } else if (rItem !== undefined && lItem === undefined) {
+                                    mergedDay[k] = rItem;
+                                }
+                            });
+                            hygieneRecordsStore[dKey] = mergedDay;
                         });
                     }
                 } catch (e) {
@@ -659,7 +674,7 @@ window.renderHygienePage = () => {
 
                 return `
                 <div id="hyg-card-${sId}" class="w-full px-1.5 py-1 rounded-xl border ${rowBgCls} shadow-2xs flex items-center gap-1 whitespace-nowrap overflow-hidden transition-all">
-                    <span class="w-[36px] sm:w-[40px] h-[26px] flex items-center justify-center bg-slate-900 text-white font-mono font-black text-[10px] sm:text-[10.5px] rounded-md shrink-0 leading-none" title="${window.esc(ownerName)}">${sId}</span>
+                    <span class="w-[36px] sm:w-[40px] h-[26px] flex items-center justify-center bg-slate-900 text-white font-mono font-black text-[10px] sm:text-[10.5px] rounded-md shrink-0 leading-none" title="${window.escAttr ? window.escAttr(ownerName) : window.esc(ownerName)}">${sId}</span>
                     <select onchange="window.updateHygieneField('${sId}', 'opt1', this.value)" style="text-align-last: center;"
                         class="w-[30px] sm:w-[34px] h-[26px] appearance-none text-center bg-slate-50 border ${r.opt1 ? 'border-blue-400 text-blue-700 bg-blue-50/40' : 'border-slate-300 text-slate-500'} rounded-md p-0 text-[10px] sm:text-[10.5px] font-black shrink-0 cursor-pointer leading-none focus:border-blue-500 focus:outline-none">
                         <option value="">--</option>
@@ -675,7 +690,7 @@ window.renderHygienePage = () => {
                         <option value="">--</option>
                         ${HYGIENE_OPT3_LIST.map(o => `<option value="${o}" ${r.opt3 === o ? 'selected' : ''}>${o}</option>`).join('')}
                     </select>
-                    <input type="text" value="${window.esc(r.remark || '')}" placeholder="備註"
+                    <input type="text" value="${window.escAttr ? window.escAttr(r.remark || '') : window.esc(r.remark || '')}" placeholder="備註"
                         oninput="window.updateHygieneField('${sId}', 'remark', this.value)"
                         class="flex-1 min-w-[32px] w-0 h-[26px] bg-slate-50 border border-slate-300 rounded-md px-1 sm:px-1.5 py-0 text-[11px] font-bold text-slate-800 leading-none transition-all focus:bg-white focus:border-blue-500 focus:outline-none">
                     <div class="flex items-center gap-0.5 shrink-0 h-[26px]">

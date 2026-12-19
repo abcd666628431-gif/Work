@@ -192,7 +192,7 @@ window.renderDashboard = () => {
                     return isTemp && (i.time || '12:00') >= '12:00';
                 }).length;
 
-                const sortedMemos = [...(typeof futureMemos !== 'undefined' && Array.isArray(futureMemos) ? futureMemos : [])].sort((a, b) => {
+                const sortedMemos = (typeof futureMemos !== 'undefined' && Array.isArray(futureMemos) ? futureMemos : []).filter(m => m && !m.completed).sort((a, b) => {
                     const tA = window.hkDateTimeToMs ? window.hkDateTimeToMs(a.date, a.time || '00:00') : 0;
                     const tB = window.hkDateTimeToMs ? window.hkDateTimeToMs(b.date, b.time || '00:00') : 0;
                     return tA - tB;
@@ -343,16 +343,22 @@ window.renderDashboard = () => {
                         const min = Math.floor((diff % 3600000) / 60000);
                         cdBadge = `<span data-dash-memo-dt="${m.date}T${m.time || '00:00'}" class="bg-[#fef0cc] text-[#9c6b14] border border-[#e3c173] px-1.5 py-0.5 text-[9px] font-mono font-black rounded-full shrink-0">⏳ ${d > 0 ? d + '天 ' : ''}${h}h ${min}m</span>`;
                     }
+                    const safeMemoId = window.jsAttr ? window.jsAttr(m.id) : m.id;
                     return `
-                    <div onclick="window.openMemoEditorForEdit('${window.jsAttr ? window.jsAttr(m.id) : m.id}')" class="${itemBoxCls} p-2 cursor-pointer hover:border-[#8bc0e0] flex items-start justify-between gap-2">
+                    <div onclick="window.openMemoEditorForEdit('${safeMemoId}')" class="${itemBoxCls} p-2 cursor-pointer hover:border-[#8bc0e0] flex items-start justify-between gap-2">
                         <div class="min-w-0 flex-1">
                             <div class="text-xs font-black text-slate-800 truncate">${window.esc ? window.esc(m.title) : m.title}</div>
                             ${m.content ? `<div class="text-[10px] text-slate-500 line-clamp-1 mt-0.5 break-words">${window.esc ? window.esc(m.content) : m.content}</div>` : ''}
                             <div class="text-[9.5px] font-mono font-bold text-[#2f8296] mt-1 flex items-center">
-                                <i data-lucide="calendar" class="w-3 h-3 mr-1 text-[#5aa5b8]"></i>${m.date} ${m.time || ''}
+                                <i data-lucide="calendar" class="w-3 h-3 mr-1 text-[#5aa5b8]"></i>${window.esc ? window.esc(m.date || '') : (m.date || '')} ${window.esc ? window.esc(m.time || '') : (m.time || '')}
                             </div>
                         </div>
-                        ${cdBadge}
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            ${cdBadge}
+                            <button type="button" onclick="window.toggleCompleteMemo?.('${safeMemoId}', event)" title="標記完成並移入歷史記錄" class="w-6 h-6 rounded-full bg-[#e6f7ef] hover:bg-[#49ad81] text-[#27825a] hover:text-white border-[1.5px] border-[#8fd3b4] hover:border-[#3c966e] shadow-[0_1.5px_0_rgba(143,211,180,0.65)] flex items-center justify-center active:scale-90 transition-all cursor-pointer shrink-0">
+                                <svg class="w-3.5 h-3.5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                            </button>
+                        </div>
                     </div>`;
                 }).join('');
 

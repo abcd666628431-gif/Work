@@ -1,4 +1,9 @@
-window.renderMap = () => { const c = $('mapPointsContainer'); if (c) c.innerHTML = ''; window.updateMapSimulation(); };
+window.renderMap = () => {
+            window._lastMapSimRenderKey = '';
+            const c = $('mapPointsContainer');
+            if (c) c.innerHTML = '';
+            window.updateMapSimulation();
+        };
 
 window.buildGenderDefaultAvatarSvg = (isMale) => {
             if (isMale) {
@@ -70,10 +75,10 @@ window.buildGenderDefaultAvatarSvg = (isMale) => {
 window.updateMapSimulation = () => {
             if ($('mapPage')?.classList.contains('hidden')) return;
             const container = $('mapPointsContainer'); if (!container) return;
-            const now = window.getNow(), nowTime = now.getTime(), curMins = now.getHours() * 60 + now.getMinutes();
+            const now = window.getNow(), curMins = now.getHours() * 60 + now.getMinutes();
             let activeMembers = {}, incomingMembers = {};
 
-            const _resolvedSchedules = memberSchedules.map(s => {
+            const _resolvedSchedules = (Array.isArray(memberSchedules) ? memberSchedules : []).map(s => {
                 if (!s || !s.name) return s;
                 let nm = s.name;
                 const matchedNewName = (teamMembers || []).find(m => {
@@ -85,9 +90,21 @@ window.updateMapSimulation = () => {
                 return nm === s.name ? s : { ...s, name: nm };
             });
 
-const isCleanRole = window.currentMapRole === 'clean';
+            const isCleanRole = window.currentMapRole === 'clean';
             $('mapMyDutyBtn')?.classList.toggle('hidden', isCleanRole);
-            memberSchedules = _resolvedSchedules.filter(s => s && s.name && teamMembers.includes(s.name));
+            const activeSchedules = _resolvedSchedules.filter(s => s && s.name && teamMembers.includes(s.name));
+
+            const _schedSig = activeSchedules.map(s => `${s.name}|${s.locationId}|${s.start}|${s.end}`).join(';');
+            const _profSig = Array.from(new Set(activeSchedules.map(s => s.name))).map(nm => {
+                const p = window.getMemberProfile ? window.getMemberProfile(nm) : null;
+                const av = p?.avatar ? `${p.avatar.length}:${p.avatar.slice(-10)}` : '';
+                return `${nm}:${p?.id || ''}:${p?.gender || ''}:${av}`;
+            }).join('|');
+            const _simRenderKey = `${curMins}#${isCleanRole ? 'clean' : 'cs'}#${window.dutyCountdownMode || 'shift'}#${_schedSig}#${_profSig}`;
+            if (window._lastMapSimRenderKey === _simRenderKey && (container.childElementCount > 0 || activeSchedules.length === 0)) {
+                return;
+            }
+            window._lastMapSimRenderKey = _simRenderKey;
 
             const toDayMins = (tStr) => {
                 const [h, m] = String(tStr || '00:00').split(':').map(Number);
@@ -96,7 +113,7 @@ const isCleanRole = window.currentMapRole === 'clean';
 
             const mergedSchedules = [];
             const _grpMap = new Map();
-            memberSchedules.forEach(s => {
+            activeSchedules.forEach(s => {
                 const sM = toDayMins(s.start);
                 let eM = toDayMins(s.end);
                 if (eM <= sM) eM += 1440;
@@ -303,6 +320,7 @@ const isCleanRole = window.currentMapRole === 'clean';
                     if (tabRest) { tabRest.className = 'relative z-10 flex-1 text-center text-[9.5px] font-black text-amber-700 transition-colors duration-200 leading-none'; }
                     if (titleEl) {
                         titleEl.innerHTML = `<i data-lucide="coffee" class="w-3.5 h-3.5 mr-1 text-amber-600"></i>今日人員休息動態`;
+                        window.safeCreateIcons({ root: titleEl });
                     }
                 } else {
                     if (thumb) thumb.style.transform = 'translateX(0px)';
@@ -310,20 +328,26 @@ const isCleanRole = window.currentMapRole === 'clean';
                     if (tabRest) { tabRest.className = 'relative z-10 flex-1 text-center text-[9.5px] font-bold text-slate-500 transition-colors duration-200 leading-none'; }
                     if (titleEl) {
                         titleEl.innerHTML = `<i data-lucide="users-2" class="w-3.5 h-3.5 mr-1 text-blue-600"></i>今日人員上下班動態`;
+                        window.safeCreateIcons({ root: titleEl });
                     }
                 }
 
+                window._lastMapSimRenderKey = '';
                 window.updateMapSimulation();
             };
 
             const staffStatusListEl = $('todayDutyStaffList');
             if (staffStatusListEl) {
-                const uniqueScheduled = Array.from(new Set(memberSchedules.filter(s => s.name && !s.name.includes('休')).map(s => s.name)));
+                const uniqueScheduled = Array.from(new Set(activeSchedules.filter(s => s.name && !s.name.includes('休')).map(s => s.name)));
                 if (uniqueScheduled.length === 0) {
-                    staffStatusListEl.innerHTML = '<div class="text-[10px] text-slate-400 text-center py-3 font-bold">今日尚無排班資料</div>';
+                    const emptyHtml = '<div class="text-[10px] text-slate-400 text-center py-3 font-bold">今日尚無排班資料</div>';
+                    if (staffStatusListEl.dataset.renderSig !== emptyHtml) {
+                        staffStatusListEl.dataset.renderSig = emptyHtml;
+                        staffStatusListEl.innerHTML = emptyHtml;
+                    }
                 } else {
                     const memberDutyList = uniqueScheduled.map(name => {
-                        const shifts = memberSchedules.filter(s => s.name === name);
+                        const shifts = mergedSchedules.filter(s => s.name === name);
                         const col = window.getMemberColorClass(name);
                         let rank = 3, subSort = 9999, statusBadge = '';
 
@@ -338,10 +362,8 @@ if (window.dutyCountdownMode === 'rest') {
                                 let upcomingRest = null;
 
                                 restShifts.forEach(rs => {
-                                    const [sH, sM] = rs.start.split(':').map(Number);
-                                    const [eH, eM] = rs.end.split(':').map(Number);
-                                    const rStartMins = sH * 60 + sM;
-                                    const rEndMins = eH * 60 + eM;
+                                    const rStartMins = rs.sM;
+                                    const rEndMins = rs.eM;
 
                                     if (curMins >= rStartMins && curMins < rEndMins) {
                                         currentRest = { rs, remain: rEndMins - curMins };
@@ -367,10 +389,8 @@ if (window.dutyCountdownMode === 'rest') {
                                 }
                             }
                         } else {
-                            const earliest = shifts.reduce((min, s) => s.start < min ? s.start : min, "23:59");
-                            const latest = shifts.reduce((max, s) => s.end > max ? s.end : max, "00:00");
-                            const [esH, esM] = earliest.split(':').map(Number), [leH, leM] = latest.split(':').map(Number);
-                            const eMins = esH * 60 + esM, lMins = leH * 60 + leM;
+                            const eMins = shifts.length ? Math.min(...shifts.map(s => s.sM)) : 1439;
+                            const lMins = shifts.length ? Math.max(...shifts.map(s => s.eM)) : 0;
 
                             if (eMins <= curMins && curMins < lMins) {
                                 rank = 1; const diff = lMins - curMins; subSort = diff;
@@ -398,8 +418,8 @@ memberDutyList.sort((a, b) => a.rank - b.rank || a.subSort - b.subSort || a.name
                         <div onclick="window.openMemberProfilePopup('${safeNameAttr}', '今日排班人員')" class="bg-white border border-slate-200/80 rounded-lg p-1.5 px-2.5 flex items-center justify-between shadow-xs hover:border-blue-300 cursor-pointer active:scale-[0.99] transition-all">
                             <div class="flex items-center min-w-0 pr-2 gap-1.5">
                                 ${isCleanRole ? window.buildMapAvatarHtml(item.name, 'sm') : (prof.avatar ? `<img src="${prof.avatar}" class="w-4 h-4 rounded-full object-cover shrink-0 border border-slate-200">` : `<div class="w-2 h-2 rounded-full ${item.col.activeBg} shrink-0"></div>`)}
-                                <span class="font-black text-[11px] text-slate-800 tracking-wide truncate">${item.name}</span>
-                                ${hasId ? `<span class="text-[9px] font-mono font-bold text-slate-500 bg-slate-100 px-1 py-0.2 rounded shrink-0">${prof.id.trim()}</span>` : ''}
+                                <span class="font-black text-[11px] text-slate-800 tracking-wide truncate">${window.esc(item.name)}</span>
+                                ${hasId ? `<span class="text-[9px] font-mono font-bold text-slate-500 bg-slate-100 px-1 py-0.2 rounded shrink-0">${window.esc(prof.id.trim())}</span>` : ''}
                             </div>
                             <div class="shrink-0">${item.statusBadge}</div>
                         </div>`;

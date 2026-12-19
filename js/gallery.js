@@ -297,16 +297,22 @@ window._withTimeout = (promise, ms = 10000, label = 'timeout') => {
             const totalW = imgs[0].naturalWidth;
             const totalH = imgs.reduce((sum, im) => sum + im.naturalHeight, 0);
             const canvas = document.createElement('canvas');
-            canvas.width = totalW; canvas.height = totalH;
-            const ctx = canvas.getContext('2d');
-            ctx.imageSmoothingQuality = 'high';
+            try {
+                canvas.width = totalW; canvas.height = totalH;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) return '';
+                ctx.imageSmoothingQuality = 'high';
 
-            let curY = 0;
-            imgs.forEach(im => {
-                ctx.drawImage(im, 0, curY);
-                curY += im.naturalHeight;
-            });
-            return canvas.toDataURL('image/jpeg', 0.82);
+                let curY = 0;
+                imgs.forEach(im => {
+                    ctx.drawImage(im, 0, curY);
+                    curY += im.naturalHeight;
+                });
+                return canvas.toDataURL('image/jpeg', 0.82);
+            } finally {
+                canvas.width = 0;
+                canvas.height = 0;
+            }
         };
 
         const GALLERY_RING_CIRC = 100.53; // 2 * π * 16
@@ -457,7 +463,15 @@ const getFullImageUrlAsync = async (item, onProgress = null) => {
                     await window.waitForAuthReady(8000);
                 }
 
-                if (currentUser && db) {
+                const isQuotaOrPermErr = (e) => {
+                    const code = String(e?.code || '');
+                    const msg = String(e?.message || e || '');
+                    return code === 'resource-exhausted'
+                        || code === 'permission-denied'
+                        || /resource[-_]?exhausted|quota|429|permission[-_]?denied/i.test(msg);
+                };
+
+                if (currentUser && db && (!window._galleryQuotaBlockedUntil || Date.now() >= window._galleryQuotaBlockedUntil)) {
                     const totalChunks = Math.max(1, Number(item.chunkCount) || 4);
                     for (let attempt = 0; attempt < 2; attempt++) {
                         try {
@@ -501,6 +515,12 @@ const getFullImageUrlAsync = async (item, onProgress = null) => {
                             }
                         } catch (e) {
                             console.warn(`讀取雲端切片第 ${attempt + 1} 次失敗 (${id}):`, e?.message || e);
+                            if (isQuotaOrPermErr(e)) {
+                                if (/resource[-_]?exhausted|quota|429/i.test(String(e?.code || '') + ' ' + String(e?.message || e || ''))) {
+                                    window._galleryQuotaBlockedUntil = Date.now() + 60000;
+                                }
+                                break;
+                            }
                             if (attempt === 0 && navigator.onLine) {
                                 await new Promise(r => setTimeout(r, 600));
                             }
@@ -590,18 +610,23 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
                             h = Math.max(1, Math.round(h * scale));
 
                             const cvs = document.createElement('canvas');
-                            cvs.width = w;
-                            cvs.height = h;
-                            const ctx = cvs.getContext('2d');
-                            if (!ctx) return finish(fullSrc);
-                            ctx.imageSmoothingEnabled = true;
-                            ctx.imageSmoothingQuality = 'high';
-                            ctx.drawImage(img, 0, 0, w, h);
+                            try {
+                                cvs.width = w;
+                                cvs.height = h;
+                                const ctx = cvs.getContext('2d');
+                                if (!ctx) return finish(fullSrc);
+                                ctx.imageSmoothingEnabled = true;
+                                ctx.imageSmoothingQuality = 'high';
+                                ctx.drawImage(img, 0, 0, w, h);
 
-                            const lowResUrl = cvs.toDataURL('image/jpeg', 0.75);
-                            thumbImageCache.set(verKey, lowResUrl);
-                            window._safeIdbSet(verKey, lowResUrl);
-                            finish(lowResUrl);
+                                const lowResUrl = cvs.toDataURL('image/jpeg', 0.75);
+                                thumbImageCache.set(verKey, lowResUrl);
+                                window._safeIdbSet(verKey, lowResUrl);
+                                finish(lowResUrl);
+                            } finally {
+                                cvs.width = 0;
+                                cvs.height = 0;
+                            }
                         } catch (e) {
                             finish(fullSrc);
                         }
@@ -669,6 +694,8 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
             window._currentViewerImageId = null;
             window._viewerLoadingHdForId = null;
             $('imageViewer')?.classList.replace('flex', 'hidden');
+            const imgEl = $('imageViewerImg');
+            if (imgEl) imgEl.removeAttribute('src');
         };
 
         window.handleImageDragStart = (e, title, src) => {
@@ -1397,20 +1424,18 @@ window.clearTrashPermanently = () => {
 
                 if (currentUser && db) {
                     try {
-                        for (let i = 0; i < trashed.length; i += 400) {
+                        for (let i = 0; i < trashed.length; i += 80) {
                             const batch = writeBatch(db);
-                            trashed.slice(i, i + 400).forEach(item => {
-                                const ref = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(item.id));
-                                batch.delete(ref);
+                            trashed.slice(i, i + 80).forEach(item => {
+                                const idStr = String(item.id);
+                                batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr));
+                                const maxChunks = Math.max(4, Number(item.chunkCount) || 4);
+                                for (let p = 0; p < maxChunks; p++) {
+                                    batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr, 'chunks', `part_${p}`));
+                                }
                             });
                             await batch.commit();
                         }
-
-                        trashed.forEach(item => {
-                            getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(item.id), 'chunks'))
-                                .then(snap => snap.forEach(d => deleteDoc(d.ref)))
-                                .catch(() => {});
-                        });
                     } catch (err) {
                         window.reportCloudError("永久清空雲端同步失敗", err);
                     }
@@ -1541,13 +1566,24 @@ let cardsHtml = '';
             container.innerHTML = groupedHtml.join('');
             window.safeCreateIcons({ root: container });
 
-            expandedItemsToHydrate.forEach(item => {
-                getLowResThumbUrlAsync(item).then(src => {
-                    if (!src) return;
-                    const imgEl = document.getElementById(`trash-thumb-${item.id}`);
-                    if (imgEl) imgEl.src = src;
-                }).catch(err => console.error('還原清單縮圖載入失敗:', item.id, err));
-            });
+            if (expandedItemsToHydrate.length > 0) {
+                let trashCursor = 0;
+                const runTrashThumbWorker = async () => {
+                    while (trashCursor < expandedItemsToHydrate.length) {
+                        const item = expandedItemsToHydrate[trashCursor++];
+                        try {
+                            const src = await getLowResThumbUrlAsync(item);
+                            if (!src) continue;
+                            const imgEl = document.getElementById(`trash-thumb-${item.id}`);
+                            if (imgEl) imgEl.src = src;
+                        } catch (err) {
+                            console.error('還原清單縮圖載入失敗:', item.id, err);
+                        }
+                    }
+                };
+                const workers = Math.min(4, expandedItemsToHydrate.length);
+                for (let w = 0; w < workers; w++) runTrashThumbWorker();
+            }
         };
 
         window.openEditGalleryModal = (id, e) => {
@@ -1592,27 +1628,27 @@ let cardsHtml = '';
 
                         <div>
                             <label class="text-[11px] font-bold text-slate-500 block mb-1">標題 / 檔號</label>
-                            <input type="text" id="editModalTitleInput" value="${window.esc(item.title || '')}" placeholder="例如: 1-002 或 R-061" 
+                            <input type="text" id="editModalTitleInput" autocomplete="off" inputmode="none" data-numpad="stall" data-numpad-title="修改標題 / 檔號" value="${window.escAttr ? window.escAttr(item.title || '') : window.esc(item.title || '')}" placeholder="例如: 1-002 或 R-061" 
                                 oninput="window.runModalAutoDetect(false)"
                                 class="w-full bg-slate-50 border border-slate-300 rounded-xl p-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-500 text-center shadow-inner">
                         </div>
 
                         <div>
                             <label class="text-[11px] font-bold text-slate-500 block mb-1">時間</label>
-                            <input type="time" id="editModalTimeInput" value="${curTime}" 
+                            <input type="time" id="editModalTimeInput" inputmode="none" data-numpad="time" data-numpad-title="修改拍攝時間" value="${curTime}" 
                                 onchange="window.runModalAutoDetect(false)"
                                 class="w-full bg-slate-50 border border-slate-300 rounded-xl p-2 text-xs font-mono font-bold text-slate-800 focus:outline-none focus:border-blue-500 text-center shadow-inner">
                         </div>
                     </div>
 
                     <div class="mt-4 pt-3 border-t border-slate-100 flex justify-between items-center">
-                        <button type="button" onclick="window.deleteGalleryItem('${id}', event)" 
+                        <button type="button" onclick="window.closeGlobalNumPad?.(false); window.deleteGalleryItem('${id}', event)" 
                             class="text-red-500 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center active:scale-95 shadow-2xs">
                             <i data-lucide="trash-2" class="w-3.5 h-3.5 mr-1"></i>移至垃圾桶
                         </button>
                         <div class="space-x-1.5">
-                            <button type="button" onclick="document.getElementById('galleryItemEditModal')?.remove()" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">取消</button>
-                            <button type="button" onclick="window.saveGalleryItemEdit('${id}')" class="px-3.5 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl text-xs font-bold shadow-xs active:scale-95">儲存</button>
+                            <button type="button" onclick="window.closeGlobalNumPad?.(false); document.getElementById('galleryItemEditModal')?.remove()" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">取消</button>
+                            <button type="button" onclick="window.closeGlobalNumPad?.(true); window.saveGalleryItemEdit('${id}')" class="px-3.5 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl text-xs font-bold shadow-xs active:scale-95">儲存</button>
                         </div>
                     </div>
                 </div>
@@ -1756,7 +1792,7 @@ window.updateModalEarlyCloseBtnUI = () => {
                 if (hintBox) {
                     hintBox.classList.remove('hidden');
                     hintBox.className = 'mb-2.5 p-1.5 px-2.5 rounded-xl text-[11px] font-bold border border-amber-200 bg-amber-50 text-amber-800 flex items-center justify-between';
-                    hintBox.innerHTML = `<span>✋ 已手動鎖定為「${cat}」</span><button type="button" onclick="window._modalUserOverridden=false; window.runModalAutoDetect(true);" class="text-[10px] text-blue-600 underline ml-2">重置自動判定</button>`;
+                    hintBox.innerHTML = `<span>✋ 已手動鎖定為「${window.esc(cat)}」</span><button type="button" onclick="window._modalUserOverridden=false; window.runModalAutoDetect(true);" class="text-[10px] text-blue-600 underline ml-2">重置自動判定</button>`;
                 }
             }
 
@@ -1824,6 +1860,7 @@ $('galleryItemEditModal')?.remove();
   window.selectedGalleryIds = new Set();
 
   window.toggleGallerySelectMode = () => {
+      window.closeAllGalleryFans?.();
       window.isGallerySelectMode = !window.isGallerySelectMode;
       window.selectedGalleryIds.clear();
       window.renderGallery();
@@ -2034,19 +2071,29 @@ window.resetGalleryFanTimer = (stackId) => {
             const query = ($('gallerySearchInput')?.value || '').trim().toLowerCase();
             const currentItems = galleryItems.filter(item => {
                 if (item.isDeleted) return false;
+                const normCat = item.category === '收工' ? '提早收工' : (item.category === '開工-雞相' ? '營業相' : item.category);
                 if (currentGalleryCategory === '全部') {
                 } else if (currentGalleryCategory === '未導出') {
                     if (item.isExported) return false;
-                } else if (item.category !== currentGalleryCategory) {
+                } else if (normCat !== currentGalleryCategory) {
                     return false;
                 }
-                if (query && !item.title?.toLowerCase().includes(query) && !item.time?.toLowerCase().includes(query)) {
-                    return false;
+                if (query) {
+                    const t = (item.title || '').toLowerCase();
+                    const tm = (item.time || '').toLowerCase();
+                    const cat = (normCat || '').toLowerCase();
+                    const cleanQ = query.replace(/^(?:1-|[rj]-?)/i, '').replace(/^0+/, '');
+                    const cleanT = t.replace(/^(?:1-|[rj]-?)/i, '').replace(/^0+/, '');
+                    const matchTitle = t.includes(query) || (cleanQ && cleanT.includes(cleanQ));
+                    const matchTime = tm.includes(query);
+                    const matchCat = cat.includes(query);
+                    if (!matchTitle && !matchTime && !matchCat) return false;
                 }
                 return true;
             });
-            if (window.selectedGalleryIds.size === currentItems.length) {
-                window.selectedGalleryIds.clear();
+            const allSelected = currentItems.length > 0 && currentItems.every(i => window.selectedGalleryIds.has(i.id));
+            if (allSelected) {
+                currentItems.forEach(i => window.selectedGalleryIds.delete(i.id));
             } else {
                 currentItems.forEach(i => window.selectedGalleryIds.add(i.id));
             }
@@ -2964,7 +3011,7 @@ window.exportGalleryExcelCSV = async () => {
                         <span class="text-[12px] font-black text-slate-600">分類</span>
                         <button onclick="window.openCategoryManager()" class="text-slate-400 hover:text-blue-500 p-0.5"><i data-lucide="settings" class="w-3.5 h-3.5"></i></button>
                     </div>
-                    ${galleryCategories.map(cat => `<button onclick="window.setGalleryCategory('${window.escAttr(cat)}')" class="w-full text-center py-1.5 px-0.5 text-[13px] font-black rounded-md transition-colors truncate ${currentGalleryCategory === cat ? 'bg-blue-500 text-white' : 'text-slate-700 hover:bg-slate-200'}">${cat}</button>`).join('')}`;
+                    ${galleryCategories.map(cat => `<button onclick="window.setGalleryCategory('${window.jsAttr(cat)}')" class="w-full text-center py-1.5 px-0.5 text-[13px] font-black rounded-md transition-colors truncate ${currentGalleryCategory === cat ? 'bg-blue-500 text-white' : 'text-slate-700 hover:bg-slate-200'}">${window.esc(cat)}</button>`).join('')}`;
                 window.safeCreateIcons({ root: sidebar });
             }
 
@@ -3116,11 +3163,11 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                                 ${window.isGallerySelectMode ? `
                                     <input type="checkbox" class="gallery-chk-box w-4 h-4 rounded text-blue-600 cursor-pointer pointer-events-none" ${isSelected ? 'checked' : ''}>
                                     <span class="inline-flex items-center justify-center h-[22px] text-[12px] font-black max-w-[95px] ml-auto px-1.5 rounded-md border leading-none ${catColorClass}">
-                                        <span class="truncate">${displayCat}</span>${exportedCheck}
+                                        <span class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
                                     </span>
                                 ` : `
                                     <span class="inline-flex items-center justify-center h-[22px] text-[12px] font-black px-1.5 rounded-md border w-full text-center leading-none ${catColorClass}">
-                                        <span class="truncate">${displayCat}</span>${exportedCheck}
+                                        <span class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
                                     </span>
                                 `}
                             </div>
@@ -3134,11 +3181,11 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                                      decoding="async" 
                                      draggable="${!window.isGallerySelectMode}" 
                                      ondragstart="window.handleImageDragStart(event, '${safeTitleEscaped}')"
-                                     onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${i.id}', createdAt: ${i.createdAt || 0}, updatedAt: ${i.updatedAt || 0}, imgVersion: ${i.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
+                                     onerror="if(this.dataset.retried||(window._galleryQuotaBlockedUntil&&Date.now()<window._galleryQuotaBlockedUntil))return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${i.id}', createdAt: ${i.createdAt || 0}, updatedAt: ${i.updatedAt || 0}, imgVersion: ${i.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
                                      class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                      alt="${window.esc(i.title || '圖片')}">
                                 ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(i.id)}
-                                <span class="absolute bottom-1 left-1 z-10 text-[11px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.5 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${i.time || '12:00'}</span>
+                                <span class="absolute bottom-1 left-1 z-10 text-[11px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.5 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${window.esc(i.time || '12:00')}</span>
                             </div>
                             <div class="px-1.5 h-[24px] flex items-center justify-center bg-white border-t border-slate-100 hover:bg-slate-50 transition-colors cursor-pointer" onclick="${!window.isGallerySelectMode ? `window.openEditGalleryModal('${i.id}', event)` : ''}" title="點擊修改內容">
                                 <span class="${((i.title && i.title.includes('測溫')) || i.category === '測溫相') ? 'text-[10px]' : 'text-[12px]'} font-black text-slate-900 truncate w-full text-center hover:text-blue-600 leading-tight pointer-events-none">${window.esc(i.title || '無標題')}</span>
@@ -3191,11 +3238,11 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                                  decoding="async"
                                  draggable="${!window.isGallerySelectMode}"
                                  ondragstart="window.handleImageDragStart(event, '${safeTitleEscaped}')"
-                                 onerror="if(this.dataset.retried)return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${item.id}', createdAt: ${item.createdAt || 0}, updatedAt: ${item.updatedAt || 0}, imgVersion: ${item.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
+                                 onerror="if(this.dataset.retried||(window._galleryQuotaBlockedUntil&&Date.now()<window._galleryQuotaBlockedUntil))return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${item.id}', createdAt: ${item.createdAt || 0}, updatedAt: ${item.updatedAt || 0}, imgVersion: ${item.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
                                  class="w-full h-full object-cover pointer-events-none"
                                  alt="${window.esc(item.title || '圖片')}">
                             ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(item.id)}
-                            <span class="absolute bottom-0.5 left-0.5 z-10 text-[10px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.2 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${item.time || '12:00'}</span>
+                            <span class="absolute bottom-0.5 left-0.5 z-10 text-[10px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.2 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${window.esc(item.time || '12:00')}</span>
                         </div>`;
                 }).join('');
 
@@ -3211,11 +3258,11 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                             ${window.isGallerySelectMode ? `
                                 <input type="checkbox" class="gallery-chk-box w-4 h-4 rounded text-blue-600 cursor-pointer pointer-events-none" ${isAllSelected ? 'checked' : ''}>
                                 <span class="inline-flex items-center justify-center h-[22px] text-[12px] font-black max-w-[95px] ml-auto px-1.5 rounded-md border leading-none ${catColorClass}">
-                                    <span class="truncate">${displayCat}</span>${exportedCheck}
+                                    <span class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
                                 </span>
                             ` : `
                                 <span class="inline-flex items-center justify-center h-[22px] text-[12px] font-black px-1.5 rounded-md border w-full text-center leading-none ${catColorClass}">
-                                    <span class="truncate">${displayCat}</span>${exportedCheck}
+                                    <span class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
                                 </span>
                             `}
                         </div>
@@ -4906,9 +4953,13 @@ window.resumeBatchUploadQueue = async () => {
                 hadNetworkError = true;
                 console.error("佇列同步異常:", err);
                 window.setUploadProgress(-1, "");
-                const nonRetryable = err?.code === 'permission-denied' || err?.code === 'invalid-argument';
+                const isQuotaErr = err?.code === 'resource-exhausted' || /resource[-_]?exhausted|quota|429/i.test(String(err?.message || err || ''));
+                const nonRetryable = err?.code === 'permission-denied' || err?.code === 'invalid-argument' || isQuotaErr;
                 if (!navigator.onLine) {
                     window.showToast(`📡 目前處於離線狀態，已存於本地，連網時將自動同步`, true);
+                } else if (isQuotaErr) {
+                    window._galleryQuotaBlockedUntil = Date.now() + 60000;
+                    window.showToast(`⚠️ 雲端配額已達上限，已暫停重試上傳（圖片保留於本地）`, true);
                 } else if (nonRetryable) {
                     window.showToast(`⚠️ 雲端拒絕寫入圖片 (${err.code})，請聯繫管理員`, true);
                 } else {
@@ -4945,7 +4996,7 @@ window.resumeBatchUploadQueue = async () => {
                         <span>${window.esc(c)}</span>${(c !== '全部' && c !== '未導出') ? `<button onclick="window.removeCategoryAction(${idx})" class="text-slate-400 hover:text-red-500"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span class="text-[9px] text-slate-400">預設</span>'}
                     </div>`).join('')}</div>`;
             $('categoryManageModal')?.classList.replace('hidden', 'flex');
-            lucide.createIcons();
+            window.safeCreateIcons({ root: $('categoryManageModal') });
         };
 
         window.closeCategoryManager = () => $('categoryManageModal')?.classList.replace('flex', 'hidden');

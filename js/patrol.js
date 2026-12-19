@@ -387,6 +387,14 @@ const syncVal = val;
             patrolTempRecords[date][slot]['recorder_ts'] = nowTs;
             safeSetLocal('work_cache_patrol_temp_records', patrolTempRecords);
 
+            const queueKey = `${date}||${slot}`;
+            window._pendingTempFields[queueKey] = {
+                ...(window._pendingTempFields[queueKey] || {}),
+                recorder: cleanRecorder,
+                recorder_ts: nowTs
+            };
+            savePendingTempFields();
+
             if (window._recorderSyncTimer) clearTimeout(window._recorderSyncTimer);
             window._recorderSyncTimer = setTimeout(() => {
                 window.syncTempSlotFieldToCloud(date, slot, {
@@ -845,6 +853,7 @@ window._patrolRetryTimer = null;
 
 window.resumePatrolUploadQueue = async (showOnlineToast = false) => {
     if (!navigator.onLine || !currentUser || !db) return;
+    if (window._patrolQuotaBlockedUntil && Date.now() < window._patrolQuotaBlockedUntil) return;
     if (window.getPendingPatrolCount() === 0) return;
 
     if (window._isSyncingPatrol) {
@@ -943,8 +952,12 @@ const datePayload = {};
 window._patrolRetryCount = 0;
     } catch (e) {
         console.error('剔檔網路同步失敗:', e);
+        const isQuotaErr = e?.code === 'resource-exhausted' || /resource[-_]?exhausted|quota|429/i.test(String(e?.message || e || ''));
         const nonRetryable = e?.code === 'permission-denied' || e?.code === 'invalid-argument';
-        if (nonRetryable) {
+        if (isQuotaErr) {
+            window._patrolQuotaBlockedUntil = Date.now() + 60000;
+            window.showToast('⚠️ 雲端配額已達上限，剔檔已暫存本機並暫停重試', true);
+        } else if (nonRetryable) {
             window._patrolRetryBlocked = true;
             window.showToast(`⚠️ 剔檔雲端寫入遭拒絕 (${e.code})，已停止重試`, true);
         } else {
@@ -952,7 +965,8 @@ window._patrolRetryCount = 0;
         }
     } finally {
         window._isSyncingPatrol = false;
-        if (!window._patrolRetryBlocked && window.getPendingPatrolCount() > 0 && navigator.onLine && (window._patrolRetryCount || 0) <= 6) {
+        const quotaCooling = window._patrolQuotaBlockedUntil && Date.now() < window._patrolQuotaBlockedUntil;
+        if (!window._patrolRetryBlocked && !quotaCooling && window.getPendingPatrolCount() > 0 && navigator.onLine && (window._patrolRetryCount || 0) <= 6) {
             const delayMs = Math.min(60000, 2000 * Math.pow(2, Math.max(0, (window._patrolRetryCount || 1) - 1)));
             if (window._patrolRetryTimer) clearTimeout(window._patrolRetryTimer);
             window._patrolRetryTimer = setTimeout(() => window.resumePatrolUploadQueue(false), delayMs);
@@ -1185,6 +1199,9 @@ window.clearTodayPatrolData = (e) => {
     delete patrolHistoryStore[targetDate];
     patrolState = {};
     patrolFocusIndex = 0;
+    Object.keys(window._tempWarnFlags || {}).forEach(k => {
+        if (k.startsWith(`${targetDate}_`)) delete window._tempWarnFlags[k];
+    });
 safeSetLocal('work_cache_patrol_history', patrolHistoryStore);
 
     window.resumePatrolUploadQueue(false);
@@ -1362,6 +1379,7 @@ const slotBar = $('patrol-slot-0')?.parentElement;
             if ($('tempStatsModal') && !$('tempStatsModal').classList.contains('hidden')) {
                 window.renderTempModalList();
             }
+            window.updateFloatingTempBadgeUI?.();
         };
 
         window.getFilteredPatrolStalls = () => {
@@ -1391,16 +1409,19 @@ const slotBar = $('patrol-slot-0')?.parentElement;
                     else if (status === '1') badge = `<span class="bg-amber-500 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full">1 協作人</span>`;
                     else badge = `<span class="bg-slate-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full">0 無人</span>`;
 
+                    const safeFloorJs = window.jsAttr ? window.jsAttr(stall.floor) : stall.floor;
+                    const safeIdJs = window.jsAttr ? window.jsAttr(stall.id) : stall.id;
+                    const escFn = window.esc || ((v) => String(v || ''));
                     return `
-                    <button type="button" onclick="window.jumpToPatrolStall('${stall.floor}','${stall.id}')"
+                    <button type="button" onclick="window.jumpToPatrolStall('${safeFloorJs}','${safeIdJs}')"
                         class="w-full flex items-center justify-between p-2.5 bg-slate-50 hover:bg-blue-50 border border-slate-200 rounded-xl text-left active:scale-[0.98] transition-all">
                         <div class="flex items-center space-x-1.5 min-w-0">
-                            <span class="bg-slate-900 text-white font-black text-xs px-1.5 py-0.5 rounded-md shrink-0 tracking-tighter">${stall.id}</span>
-                            <span class="text-[11px] font-bold text-slate-600 truncate">${stall.floor} · ${stall.name || ''}</span>
+                            <span class="bg-slate-900 text-white font-black text-xs px-1.5 py-0.5 rounded-md shrink-0 tracking-tighter">${escFn(stall.id)}</span>
+                            <span class="text-[11px] font-bold text-slate-600 truncate">${escFn(stall.floor)} · ${escFn(stall.name || '')}</span>
                         </div>
                         <div class="flex items-center space-x-1.5 shrink-0">
                             ${badge}
-                            ${reason ? `<span class="text-[9px] text-amber-700 bg-amber-100 px-1 rounded">${reason}</span>` : ''}
+                            ${reason ? `<span class="text-[9px] text-amber-700 bg-amber-100 px-1 rounded">${escFn(reason)}</span>` : ''}
                         </div>
                     </button>`;
                 }).join('');
@@ -1638,13 +1659,20 @@ return `
             if ($('patrolUnfilledBadge')) $('patrolUnfilledBadge').innerText = remain;
             const jumpBtn = $('patrolJumpUnfilledBtn');
             if (jumpBtn) {
-                if (total > 0 && remain === 0) {
-                    jumpBtn.className = "bg-emerald-50 text-emerald-700 border border-emerald-300/90 px-2.5 py-0.5 rounded-full text-[11px] font-black shrink-0 active:scale-95 shadow-2xs flex items-center gap-0.5 transition-colors";
-                    jumpBtn.innerHTML = '<span>✓ 全滿</span><span id="patrolUnfilledBadge" class="hidden">0</span>';
-                } else {
-                    jumpBtn.className = "bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200/90 hover:border-rose-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0 active:scale-95 shadow-2xs flex items-center transition-colors";
-                    jumpBtn.innerHTML = `<i data-lucide="arrow-down" class="w-3 h-3 mr-0.5 text-slate-400"></i>跳未填 (<span id="patrolUnfilledBadge" class="text-rose-600 font-black">${remain}</span>)`;
-                    if (window.lucide) lucide.createIcons({ root: jumpBtn });
+                const isAllFull = (total > 0 && remain === 0);
+                const nextFullState = isAllFull ? '1' : '0';
+                if (jumpBtn.dataset.fullState !== nextFullState) {
+                    jumpBtn.dataset.fullState = nextFullState;
+                    if (isAllFull) {
+                        jumpBtn.className = "bg-emerald-50 text-emerald-700 border border-emerald-300/90 px-2.5 py-0.5 rounded-full text-[11px] font-black shrink-0 active:scale-95 shadow-2xs flex items-center gap-0.5 transition-colors";
+                        jumpBtn.innerHTML = '<span>✓ 全滿</span><span id="patrolUnfilledBadge" class="hidden">0</span>';
+                    } else {
+                        jumpBtn.className = "bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200/90 hover:border-rose-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0 active:scale-95 shadow-2xs flex items-center transition-colors";
+                        jumpBtn.innerHTML = `<i data-lucide="arrow-down" class="w-3 h-3 mr-0.5 text-slate-400"></i>跳未填 (<span id="patrolUnfilledBadge" class="text-rose-600 font-black">${remain}</span>)`;
+                        if (window.lucide) lucide.createIcons({ root: jumpBtn });
+                    }
+                } else if (!isAllFull && $('patrolUnfilledBadge')) {
+                    $('patrolUnfilledBadge').innerText = remain;
                 }
             }
         };
@@ -1815,15 +1843,17 @@ window.renderPatrolSearchResults = (queryStr) => {
         window.selectPatrolSearchResult = (targetFloor, targetId) => {
             window.closePatrolSearchModal();
 
+            let floorChanged = false;
             if (patrolFloor !== 'ALL' && patrolFloor !== targetFloor) {
                 window.filterPatrolFloor(targetFloor);
+                floorChanged = true;
             }
 
             const stalls = window.getFilteredPatrolStalls();
             const idx = stalls.findIndex(s => s.floor === targetFloor && s.id === targetId);
 
             if (idx !== -1) {
-                window.renderPatrol();
+                if (!floorChanged) window.renderPatrol();
                 setTimeout(() => {
                     const el = $(`patrol-card-${targetFloor}-${targetId}`);
                     if (el) {
@@ -1978,26 +2008,34 @@ window.deepMergePatrolDay = (remoteDay, localDay) => {
                 }
             }
 
-if (currentUser && db && navigator.onLine) {
-                const dayKeys = Array.from({ length: daysInMonth }, (_, i) => `${monthPrefix}-${pad(i + 1)}`);
-                const daySnaps = await Promise.all(dayKeys.map(dKey => getDoc(cfgDoc(`patrol_history_${dKey}`))));
-                daySnaps.forEach((docSnap, idx) => {
-                    if (!docSnap.exists()) return;
-                    const dKey = dayKeys[idx];
-                    const docData = docSnap.data() || {};
-                    const rawRemote = docData[dKey] !== undefined ? docData[dKey] : (docData.stalls || docData);
-                    if (rawRemote && typeof rawRemote === 'object') {
-                        monthPatrolData[dKey] = window.deepMergePatrolDay(rawRemote, monthPatrolData[dKey] || {});
+            if (currentUser && db && navigator.onLine) {
+                try {
+                    const todayStr = getTodayDateStr();
+                    const dayKeys = Array.from({ length: daysInMonth }, (_, i) => `${monthPrefix}-${pad(i + 1)}`)
+                        .filter(dKey => dKey <= todayStr);
+                    if (dayKeys.length) {
+                        const daySnaps = await Promise.all(dayKeys.map(dKey => getDoc(cfgDoc(`patrol_history_${dKey}`))));
+                        daySnaps.forEach((docSnap, idx) => {
+                            if (!docSnap.exists()) return;
+                            const dKey = dayKeys[idx];
+                            const docData = docSnap.data() || {};
+                            const rawRemote = docData[dKey] !== undefined ? docData[dKey] : (docData.stalls || docData);
+                            if (rawRemote && typeof rawRemote === 'object') {
+                                monthPatrolData[dKey] = window.deepMergePatrolDay(rawRemote, monthPatrolData[dKey] || {});
+                            }
+                        });
                     }
-                });
-                const tempSnap = await getDoc(cfgDoc('patrol_temp_records'));
-                if (tempSnap.exists()) {
-                    const remoteTemps = tempSnap.data()?.records || {};
-                    Object.keys(remoteTemps).forEach(tk => {
-                        if (tk.startsWith(monthPrefix)) {
-                            patrolTempRecords[tk] = window.deepMergeTempDay(remoteTemps[tk] || {}, patrolTempRecords[tk] || {});
-                        }
-                    });
+                    const tempSnap = await getDoc(cfgDoc('patrol_temp_records'));
+                    if (tempSnap.exists()) {
+                        const remoteTemps = tempSnap.data()?.records || {};
+                        Object.keys(remoteTemps).forEach(tk => {
+                            if (tk.startsWith(monthPrefix)) {
+                                patrolTempRecords[tk] = window.deepMergeTempDay(remoteTemps[tk] || {}, patrolTempRecords[tk] || {});
+                            }
+                        });
+                    }
+                } catch (e) {
+                    console.warn('雲端剔檔整月同步略過，改以本機資料匯出:', e);
                 }
             }
 

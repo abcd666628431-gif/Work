@@ -4511,6 +4511,403 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
             }
         };
 
+        window.handleTimeInputWheel = (e, inputEl, memberName = '', kind = 'range') => {
+            if (!inputEl || inputEl.disabled || inputEl.readOnly) return;
+            e.preventDefault();
+            const dir = e.deltaY < 0 ? 1 : -1;
+            const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
+            const toM = (s) => { const [h, m] = s.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+            const fromM = (m) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
+            const val = String(inputEl.value || '').trim().replace(/[～~—–－]/g, '-').replace(/：/g, ':');
+
+            if (kind === 'shift' || kind === 'range') {
+                const m = val.match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
+                let sM = m ? toM(m[1]) : 390; // 06:30
+                let eM = m ? toM(m[2]) : 930; // 15:30
+                const rect = inputEl.getBoundingClientRect();
+                const adjustEnd = (e.clientX - rect.left) >= rect.width * 0.5;
+                const minStart = kind === 'shift' ? 360 : 0;
+                const maxEnd = kind === 'shift' ? 1380 : 1410;
+                const minSpan = kind === 'shift' ? 60 : 30;
+                if (adjustEnd) {
+                    eM = Math.max(sM + minSpan, Math.min(maxEnd, eM + dir * 30));
+                } else {
+                    sM = Math.max(minStart, Math.min(eM - minSpan, sM + dir * 30));
+                }
+                inputEl.value = `${fromM(sM)}-${fromM(eM)}`;
+                if (memberName) {
+                    window._tempFixedShiftSlots = null;
+                    window.calcAndSaveFixedShift?.(memberName, false);
+                    clearTimeout(inputEl._wheelSaveTimer);
+                    inputEl._wheelSaveTimer = setTimeout(() => window.calcAndSaveFixedShift?.(memberName, true), 260);
+                } else {
+                    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+                    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            } else if (kind === 'rest') {
+                const m = val.match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
+                if (m) {
+                    let sM = toM(m[1]), eM = toM(m[2]);
+                    const dur = Math.max(30, eM - sM);
+                    sM = Math.max(390, Math.min(1320 - dur, sM + dir * 30));
+                    eM = sM + dur;
+                    inputEl.value = `${fromM(sM)}-${fromM(eM)}`;
+                } else {
+                    const hm = val.match(/(\d+(?:\.\d+)?)/);
+                    const curH = hm ? parseFloat(hm[1]) : 1;
+                    const nextH = Math.max(0, Math.min(4, Math.round((curH + dir * 0.5) * 2) / 2));
+                    inputEl.value = `${nextH}h`;
+                }
+                if (memberName) {
+                    window.calcAndSaveFixedRest?.(memberName, false);
+                    clearTimeout(inputEl._wheelSaveTimer);
+                    inputEl._wheelSaveTimer = setTimeout(() => window.calcAndSaveFixedRest?.(memberName, true), 260);
+                } else {
+                    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+                    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            }
+        };
+
+        if (!window._globalTimeWheelBound) {
+            window._globalTimeWheelBound = true;
+            document.addEventListener('wheel', (e) => {
+                const el = e.target?.closest?.('input');
+                if (!el || el.disabled || el.readOnly) return;
+                const inlineWheel = el.getAttribute('onwheel') || '';
+                if (inlineWheel.includes('handleTimeInputWheel')) return;
+
+                const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
+                const adjustHHMM = (rawStr) => {
+                    e.preventDefault();
+                    const dir = e.deltaY < 0 ? 1 : -1;
+                    const m = String(rawStr || '').match(/^(\d{1,2}):(\d{2})/);
+                    let totalMins = m ? (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) : (9 * 60);
+                    const rect = el.getBoundingClientRect();
+                    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+                    const step = relX < 0.48 ? 60 : (e.shiftKey ? 5 : 1);
+                    totalMins = ((totalMins + dir * step) % 1440 + 1440) % 1440;
+                    const nextVal = `${pad2(Math.floor(totalMins / 60))}:${pad2(totalMins % 60)}`;
+                    if (el.value !== nextVal) {
+                        el.value = nextVal;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                };
+
+                if (el.type === 'time') {
+                    adjustHHMM(el.value);
+                    return;
+                }
+
+                if (el.type === 'text') {
+                    const wheelKind = el.dataset.wheelTime || '';
+                    const raw = String(el.value || '').trim().replace(/[～~—–－]/g, '-').replace(/：/g, ':');
+                    if (wheelKind === 'rest') {
+                        window.handleTimeInputWheel(e, el, '', 'rest');
+                        return;
+                    }
+                    if (wheelKind === 'range' || /^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(raw)) {
+                        window.handleTimeInputWheel(e, el, '', 'range');
+                        return;
+                    }
+                    if (wheelKind === 'time' || /^\d{1,2}:\d{2}$/.test(raw)) {
+                        adjustHHMM(raw);
+                    }
+                }
+            }, { passive: false });
+        }
+
+        // === 全站精簡浮動數字鍵盤（支援檔號搜尋、修改圖片與時間輸入，保留一鍵切換文字鍵盤） ===
+        window._globalNumPadTarget = null;
+        window._globalNumPadMode = 'stall'; // 'stall' | 'time'
+        window._globalNumPadTimeBuf = '';
+        window._globalNumPadTimeFresh = true;
+
+        const _formatTimeBufDisplay = (buf, fallbackVal) => {
+            if (!buf) return fallbackVal || '--:--';
+            const d = buf.padEnd(4, '_');
+            return `${d.slice(0, 2)}:${d.slice(2, 4)}`;
+        };
+
+        const _pushTimeDigit = (buf, digit) => {
+            let b = String(buf || '');
+            const d = String(digit);
+            if (b.length >= 4) b = '';
+            if (b.length === 0) {
+                if (d >= '3' && d <= '9') return '0' + d;
+                return d;
+            }
+            if (b.length === 1) {
+                if (b === '2' && d > '3') return b;
+                return b + d;
+            }
+            if (b.length === 2) {
+                if (d >= '6' && d <= '9') return b + '0' + d;
+                return b + d;
+            }
+            return b + d;
+        };
+
+        const _commitTimeBufToInput = (inp, buf, finalize = false) => {
+            if (!inp) return;
+            let b = String(buf || '');
+            if (!b) return;
+            if (finalize && b.length < 4) {
+                if (b.length === 1) b = `0${b}00`;
+                else if (b.length === 2) b = `${b}00`;
+                else if (b.length === 3) b = `${b}0`;
+            }
+            if (b.length === 4) {
+                const h = Math.min(23, parseInt(b.slice(0, 2), 10) || 0);
+                const m = Math.min(59, parseInt(b.slice(2, 4), 10) || 0);
+                const formatted = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+                if (inp.value !== formatted) {
+                    inp.value = formatted;
+                    inp.dispatchEvent(new Event('input', { bubbles: true }));
+                    inp.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            }
+        };
+
+        window._pushSmartTimeDigit = _pushTimeDigit;
+        window._formatSmartTimeBuf = _formatTimeBufDisplay;
+        window._commitSmartTimeBuf = _commitTimeBufToInput;
+
+        window.closeGlobalNumPad = (finalizeTime = true) => {
+            if (finalizeTime && window._globalNumPadMode === 'time' && window._globalNumPadTarget && window._globalNumPadTimeBuf) {
+                _commitTimeBufToInput(window._globalNumPadTarget, window._globalNumPadTimeBuf, true);
+            }
+            const padEl = document.getElementById('globalNumericKeypad');
+            if (padEl) padEl.classList.add('hidden');
+            window._globalNumPadTarget = null;
+            window._globalNumPadTimeBuf = '';
+            window._globalNumPadTimeFresh = true;
+        };
+
+        window.switchGlobalNumPadToText = () => {
+            const inp = window._globalNumPadTarget;
+            window.closeGlobalNumPad(false);
+            if (!inp) return;
+            inp.dataset.textModeOnce = '1';
+            inp.setAttribute('inputmode', 'text');
+            inp.focus();
+            try {
+                const len = inp.value.length;
+                inp.setSelectionRange(len, len);
+            } catch (_) {}
+        };
+
+        window.onGlobalNumPadPress = (key) => {
+            const inp = window._globalNumPadTarget;
+            if (!inp || !document.body.contains(inp)) {
+                window.closeGlobalNumPad(false);
+                return;
+            }
+            const dispEl = document.getElementById('globalNumPadPreview');
+
+            if (window._globalNumPadMode === 'time') {
+                if (key === 'NOW') {
+                    const now = window.getNow ? window.getNow() : new Date();
+                    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                    inp.value = hhmm;
+                    inp.dispatchEvent(new Event('input', { bubbles: true }));
+                    inp.dispatchEvent(new Event('change', { bubbles: true }));
+                    window._globalNumPadTimeBuf = '';
+                    window._globalNumPadTimeFresh = true;
+                    if (dispEl) dispEl.textContent = hhmm;
+                    return;
+                }
+                if (key === 'CLEAR') {
+                    window._globalNumPadTimeBuf = '';
+                    window._globalNumPadTimeFresh = true;
+                    if (dispEl) dispEl.textContent = '--:--';
+                    return;
+                }
+                if (key === 'BACK') {
+                    if (window._globalNumPadTimeFresh) {
+                        const curDigits = String(inp.value || '').replace(/\D/g, '').slice(0, 4);
+                        window._globalNumPadTimeBuf = curDigits.slice(0, -1);
+                        window._globalNumPadTimeFresh = false;
+                    } else {
+                        window._globalNumPadTimeBuf = window._globalNumPadTimeBuf.slice(0, -1);
+                    }
+                    if (dispEl) dispEl.textContent = _formatTimeBufDisplay(window._globalNumPadTimeBuf, '--:--');
+                    return;
+                }
+                if (/^\d$/.test(String(key))) {
+                    if (window._globalNumPadTimeFresh) {
+                        window._globalNumPadTimeBuf = '';
+                        window._globalNumPadTimeFresh = false;
+                    }
+                    window._globalNumPadTimeBuf = _pushTimeDigit(window._globalNumPadTimeBuf, key);
+                    if (dispEl) dispEl.textContent = _formatTimeBufDisplay(window._globalNumPadTimeBuf, inp.value || '--:--');
+                    if (window._globalNumPadTimeBuf.length === 4) {
+                        _commitTimeBufToInput(inp, window._globalNumPadTimeBuf, true);
+                        window._globalNumPadTimeFresh = true;
+                    }
+                }
+                return;
+            }
+
+            // stall / 檔號模式
+            let val = String(inp.value || '');
+            if (key === 'CLEAR') {
+                val = '';
+            } else if (key === 'BACK') {
+                val = val.slice(0, -1);
+            } else if (key === '1-' || key === 'R-' || key === 'J-') {
+                const prefixRe = /^(?:1-|R-|J-)/i;
+                if (prefixRe.test(val)) {
+                    const curPre = val.match(prefixRe)[0].toUpperCase();
+                    val = (curPre === key.toUpperCase()) ? val.replace(prefixRe, '') : (key + val.replace(prefixRe, ''));
+                } else {
+                    val = key + val;
+                }
+            } else {
+                val += String(key);
+            }
+            inp.value = val;
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            if (dispEl) dispEl.textContent = val || '---';
+        };
+
+        window.openGlobalNumPad = (inp) => {
+            if (!inp) return;
+            const mode = inp.dataset.numpad === 'time' ? 'time' : 'stall';
+            const title = inp.dataset.numpadTitle || (mode === 'time' ? '時間數字鍵盤' : '數字鍵盤');
+
+            let padEl = document.getElementById('globalNumericKeypad');
+            if (!padEl) {
+                padEl = document.createElement('div');
+                padEl.id = 'globalNumericKeypad';
+                padEl.className = 'hidden fixed z-[10120] select-none';
+                document.body.appendChild(padEl);
+            }
+
+            const wasHidden = padEl.classList.contains('hidden');
+            // 同一輸入框重複觸發 focusin + click 時不重建 DOM、不重播動畫，徹底杜絕閃動
+            if (!wasHidden && window._globalNumPadTarget === inp && window._globalNumPadMode === mode) {
+                const dispEl = document.getElementById('globalNumPadPreview');
+                if (dispEl && window._globalNumPadTimeFresh) {
+                    dispEl.textContent = inp.value || (mode === 'time' ? '--:--' : '---');
+                }
+                return;
+            }
+
+            window._globalNumPadTarget = inp;
+            window._globalNumPadMode = mode;
+            window._globalNumPadTimeBuf = '';
+            window._globalNumPadTimeFresh = true;
+
+            const isTime = mode === 'time';
+            const prefixRowHtml = isTime ? '' : `
+                <div class="grid grid-cols-3 gap-1.5 mb-1.5">
+                    <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('1-')" class="h-[34px] rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-mono text-xs font-black active:scale-95 transition-all cursor-pointer">1- <span class="font-sans text-[10px] font-bold opacity-80">一樓</span></button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('R-')" class="h-[34px] rounded-xl bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 font-mono text-xs font-black active:scale-95 transition-all cursor-pointer">R- <span class="font-sans text-[10px] font-bold opacity-80">地下</span></button>
+                    <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('J-')" class="h-[34px] rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-mono text-xs font-black active:scale-95 transition-all cursor-pointer">J- <span class="font-sans text-[10px] font-bold opacity-80">花園</span></button>
+                </div>`;
+            const leftBottomBtn = isTime
+                ? `<button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('NOW')" class="h-[40px] rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-black active:scale-95 transition-all cursor-pointer">現在</button>`
+                : `<button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('CLEAR')" class="h-[40px] rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-black active:scale-95 transition-all cursor-pointer">清空</button>`;
+            const textSwitchBtn = isTime
+                ? `<button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('CLEAR')" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-black active:scale-95 cursor-pointer">清空</button>`
+                : '';
+
+            const keyBtnCls = 'h-[40px] rounded-xl font-mono border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[19px] font-black shadow-2xs active:bg-blue-100 active:scale-95 transition-all cursor-pointer';
+            padEl.innerHTML = `
+                <div class="w-full bg-[#faf8f4]/98 backdrop-blur-md rounded-2xl border-2 border-slate-300/90 shadow-[0_12px_32px_rgba(15,23,42,0.2)] p-2.5 pointer-events-auto" onclick="event.stopPropagation()">
+                    <div class="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-slate-200/80">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                            <span class="w-2 h-2 rounded-full bg-blue-500 shrink-0"></span>
+                            <span class="text-[11px] font-black text-slate-600 truncate">${window.esc(title)}</span>
+                            <span id="globalNumPadPreview" class="font-mono text-xs font-black text-blue-700 bg-white border border-blue-200 rounded-md px-1.5 py-0.5 leading-none truncate max-w-[96px]">${window.esc(inp.value || (isTime ? '--:--' : '---'))}</span>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            ${textSwitchBtn}
+                            <button type="button" onmousedown="event.preventDefault()" onclick="window.closeGlobalNumPad(true)" class="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-black shadow-2xs active:scale-95 cursor-pointer">完成</button>
+                        </div>
+                    </div>
+                    ${prefixRowHtml}
+                    <div class="grid grid-cols-3 gap-1.5">
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('1')" class="${keyBtnCls}">1</button>
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('2')" class="${keyBtnCls}">2</button>
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('3')" class="${keyBtnCls}">3</button>
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('4')" class="${keyBtnCls}">4</button>
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('5')" class="${keyBtnCls}">5</button>
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('6')" class="${keyBtnCls}">6</button>
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('7')" class="${keyBtnCls}">7</button>
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('8')" class="${keyBtnCls}">8</button>
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('9')" class="${keyBtnCls}">9</button>
+                        ${leftBottomBtn}
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('0')" class="${keyBtnCls}">0</button>
+                        <button type="button" onmousedown="event.preventDefault()" onclick="window.onGlobalNumPadPress('BACK')" class="h-[40px] rounded-xl font-mono border border-slate-200 bg-slate-100 hover:bg-slate-200 text-slate-700 text-base font-black active:scale-95 transition-all cursor-pointer">⌫</button>
+                    </div>
+                </div>`;
+            const padW = Math.min(316, window.innerWidth - 16);
+            padEl.style.width = `${Math.round(padW)}px`;
+            padEl.style.visibility = 'hidden';
+            padEl.classList.remove('hidden');
+
+            const rect = inp.getBoundingClientRect();
+            const padH = padEl.offsetHeight || (isTime ? 240 : 280);
+            const centerX = rect.left + rect.width / 2;
+            const left = Math.max(8, Math.min(window.innerWidth - padW - 8, centerX - padW / 2));
+            let top = rect.bottom + 8;
+            if (top + padH > window.innerHeight - 10) {
+                const aboveTop = rect.top - padH - 8;
+                top = aboveTop >= 10 ? aboveTop : Math.max(10, window.innerHeight - padH - 10);
+            }
+            padEl.style.left = `${Math.round(left)}px`;
+            padEl.style.top = `${Math.round(top)}px`;
+            padEl.style.visibility = 'visible';
+        };
+
+        if (!window._globalNumPadEventsBound) {
+            window._globalNumPadEventsBound = true;
+            const handleNumPadTrigger = (e) => {
+                const inp = e.target?.closest?.('input[data-numpad]');
+                if (!inp || inp.disabled) return;
+                if (inp.dataset.textModeOnce === '1') return;
+                inp.setAttribute('inputmode', 'none');
+                inp.setAttribute('autocomplete', 'off');
+                if (inp.dataset.numpad === 'time' && inp.type === 'time') {
+                    // 避免行動端或部分瀏覽器彈出原生時間選擇器蓋住數字鍵盤
+                    if (e.type === 'click') e.preventDefault();
+                }
+                window.openGlobalNumPad(inp);
+            };
+            document.addEventListener('focusin', handleNumPadTrigger);
+            document.addEventListener('click', handleNumPadTrigger);
+            document.addEventListener('focusout', (e) => {
+                const inp = e.target?.closest?.('input[data-numpad]');
+                if (inp && inp.dataset.textModeOnce === '1') {
+                    delete inp.dataset.textModeOnce;
+                    inp.setAttribute('inputmode', 'none');
+                }
+            });
+            document.addEventListener('input', (e) => {
+                if (window._globalNumPadTarget && e.target === window._globalNumPadTarget) {
+                    const dispEl = document.getElementById('globalNumPadPreview');
+                    if (dispEl) dispEl.textContent = e.target.value || (window._globalNumPadMode === 'time' ? '--:--' : '---');
+                }
+            });
+            document.addEventListener('mousedown', (e) => {
+                const padEl = document.getElementById('globalNumericKeypad');
+                if (!padEl || padEl.classList.contains('hidden')) return;
+                if (padEl.contains(e.target)) return;
+                if (e.target?.closest?.('input[data-numpad]')) return;
+                window.closeGlobalNumPad(true);
+            });
+            document.addEventListener('touchstart', (e) => {
+                const padEl = document.getElementById('globalNumericKeypad');
+                if (!padEl || padEl.classList.contains('hidden')) return;
+                if (padEl.contains(e.target)) return;
+                if (e.target?.closest?.('input[data-numpad]')) return;
+                window.closeGlobalNumPad(true);
+            }, { passive: true });
+        }
+
         window.openMemberProfilePopup = (name, locationName) => {
             const canonicalName = window.resolveMemberIdentity ? window.resolveMemberIdentity(name) : (name || '').trim();
             if (window._lastPopupMemberName !== canonicalName) {
@@ -4752,6 +5149,9 @@ ${locEntries.map(([locKey, locObj]) => `<option value="${window.esc(locKey)}" ${
             const roleBtn = $('mapRoleToggleBtn') || document.querySelector('[onclick*="toggleMapRoleMode"]');
             if (roleBtn) {
                 roleBtn.innerText = isClean ? '清潔' : '客服';
+                roleBtn.className = isClean
+                    ? 'absolute top-1.5 right-1.5 z-[60] bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-black text-xs px-2 py-0.5 rounded-lg border border-emerald-500 shadow-xs active:scale-95 transition-all cursor-pointer select-none tracking-wider leading-tight'
+                    : 'absolute top-1.5 right-1.5 z-[60] bg-white hover:bg-indigo-50 text-indigo-700 font-black text-xs px-2 py-0.5 rounded-lg border border-indigo-400 shadow-xs active:scale-95 transition-all cursor-pointer select-none tracking-wider leading-tight';
             }
 
 $('mapCsLayer')?.classList.toggle('hidden', isClean);
@@ -4793,7 +5193,8 @@ activeGridMember = null;
 
             const container = $('mapPointsContainer');
             if (container) container.innerHTML = '';
-            
+            window._lastMapSimRenderKey = '';
+
             window.updateMapSimulation();
 
 const modal = $('scheduleManageModal');
@@ -5033,6 +5434,7 @@ window.checkMemoAlerts = () => {
             if (timeOffset !== 0 || window.timeOffset !== 0 || isFastForwarding) return;
             const now = window.getNowMs(); let newDueMemos = [];
             futureMemos.forEach(m => {
+                if (!m || m.completed) return;
                 if (now >= window.hkDateTimeToMs(m.date, m.time || '00:00') && !window.memoNotifiedSet.has(m.id)) {
                     window.memoNotifiedSet.add(m.id);
                     sessionStorage.setItem('work_memo_notified', JSON.stringify([...window.memoNotifiedSet]));
@@ -6456,13 +6858,105 @@ coldRoom: () => window.crSwitchTab(crCurrentTab || 'active'),
         };
 
 
-window.promptChangeTime = () => {
+window._dyJumpTimeBuf = '';
+        window._dyJumpTimeFresh = true;
+
+        window.onDyJumpNumPress = (key) => {
+            const inp = $('dyJumpTime');
+            const disp = $('dyJumpTimeDisplay');
+            if (!inp) return;
+            if (key === 'CLEAR') {
+                window._dyJumpTimeBuf = '';
+                window._dyJumpTimeFresh = true;
+                if (disp) disp.textContent = '--:--';
+                return;
+            }
+            if (key === 'NOW') {
+                const rn = window.getRealNow ? window.getRealNow() : new Date();
+                const cur = `${pad(rn.getHours())}:${pad(rn.getMinutes())}`;
+                inp.value = cur;
+                window._dyJumpTimeBuf = '';
+                window._dyJumpTimeFresh = true;
+                if (disp) disp.textContent = cur;
+                return;
+            }
+            if (key === 'BACK') {
+                if (window._dyJumpTimeFresh) {
+                    const curDigits = String(inp.value || '').replace(/\D/g, '').slice(0, 4);
+                    window._dyJumpTimeBuf = curDigits.slice(0, -1);
+                    window._dyJumpTimeFresh = false;
+                } else {
+                    window._dyJumpTimeBuf = window._dyJumpTimeBuf.slice(0, -1);
+                }
+                if (disp) disp.textContent = window._formatSmartTimeBuf(window._dyJumpTimeBuf, '--:--');
+                return;
+            }
+            if (/^\d$/.test(String(key))) {
+                if (window._dyJumpTimeFresh) {
+                    window._dyJumpTimeBuf = '';
+                    window._dyJumpTimeFresh = false;
+                }
+                window._dyJumpTimeBuf = window._pushSmartTimeDigit(window._dyJumpTimeBuf, key);
+                if (disp) disp.textContent = window._formatSmartTimeBuf(window._dyJumpTimeBuf, inp.value || '--:--');
+                if (window._dyJumpTimeBuf.length === 4) {
+                    window._commitSmartTimeBuf(inp, window._dyJumpTimeBuf, true);
+                    window._dyJumpTimeFresh = true;
+                    if (disp) disp.textContent = inp.value;
+                }
+            }
+        };
+
+        window.promptChangeTime = () => {
+            window.closeGlobalNumPad?.(false);
+            document.getElementById('dynamicTimeModal')?.remove();
             const simNow = window.getNow();
             const curSimTimeStr = `${pad(simNow.getHours())}:${pad(simNow.getMinutes())}`;
-            const modalHtml = `<div id="dynamicTimeModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-4" onclick="if(event.target === this) this.remove();"><div class="bg-white rounded-2xl p-5 w-full max-w-[280px] shadow-2xl relative" onclick="event.stopPropagation()"><h3 class="font-bold text-lg mb-2 text-slate-800 flex items-center"><i data-lucide="clock" class="w-5 h-5 mr-2 text-blue-500"></i>時間跳躍 (純模擬)</h3><p class="text-[11px] text-slate-500 mb-4 text-center">僅預覽地圖走位与動態任務，<strong>絕不影響任何實際資料</strong>。</p><div class="space-y-4"><input type="time" id="dyJumpTime" class="w-full border border-slate-300 rounded-xl p-3 h-14 text-xl focus:border-blue-500 focus:outline-none font-mono font-black text-center shadow-inner text-slate-700"></div><div class="mt-5 flex justify-end space-x-2 border-t border-slate-100 pt-4"><button onclick="document.getElementById('dynamicTimeModal').remove()" class="px-4 py-2.5 bg-slate-100 text-slate-600 rounded-lg text-sm font-bold">取消</button><button onclick="window.confirmChangeTime()" class="px-4 py-2.5 bg-blue-500 text-white rounded-lg text-sm font-bold shadow-sm flex items-center"><i data-lucide="zap" class="w-4 h-4 mr-1"></i>穿越</button></div></div></div>`;
+            window._dyJumpTimeBuf = '';
+            window._dyJumpTimeFresh = true;
+            const keyCls = 'h-[40px] rounded-xl font-mono border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-lg font-black shadow-2xs active:bg-blue-100 active:scale-95 transition-all cursor-pointer';
+            const modalHtml = `
+            <div id="dynamicTimeModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-3 sm:p-4 select-none" onclick="if(event.target === this) this.remove();">
+                <div class="bg-white rounded-2xl p-4 w-full max-w-[300px] shadow-2xl border border-slate-200 relative animate-pop-in" onclick="event.stopPropagation()">
+                    <h3 class="font-bold text-base mb-1.5 text-slate-800 flex items-center"><i data-lucide="clock" class="w-4 h-4 mr-1.5 text-blue-500"></i>時間跳躍 (純模擬)</h3>
+                    <p class="text-[10.5px] text-slate-500 mb-3 text-center">僅預覽地圖走位與動態任務，<strong>絕不影響任何實際資料</strong>。</p>
+                    <div class="relative mb-2.5">
+                        <input type="time" id="dyJumpTime" inputmode="none" oninput="const d=$('dyJumpTimeDisplay'); if(d) d.textContent=this.value||'--:--'; window._dyJumpTimeBuf=''; window._dyJumpTimeFresh=true;" class="w-full border-2 border-blue-400 bg-slate-50 rounded-xl px-3 h-12 text-2xl focus:border-blue-500 focus:outline-none font-mono font-black text-center shadow-inner text-blue-700">
+                        <div id="dyJumpTimeDisplay" class="pointer-events-none absolute inset-0 flex items-center justify-center font-mono font-black text-2xl text-blue-700 bg-slate-50 rounded-xl border-2 border-blue-400 tracking-wider">${curSimTimeStr}</div>
+                    </div>
+                    <div class="grid grid-cols-3 gap-1.5">
+                        <button type="button" onclick="window.onDyJumpNumPress('1')" class="${keyCls}">1</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('2')" class="${keyCls}">2</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('3')" class="${keyCls}">3</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('4')" class="${keyCls}">4</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('5')" class="${keyCls}">5</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('6')" class="${keyCls}">6</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('7')" class="${keyCls}">7</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('8')" class="${keyCls}">8</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('9')" class="${keyCls}">9</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('NOW')" class="h-[40px] rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-black active:scale-95 transition-all cursor-pointer">現在</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('0')" class="${keyCls}">0</button>
+                        <button type="button" onclick="window.onDyJumpNumPress('BACK')" class="h-[40px] rounded-xl font-mono border border-slate-200 bg-slate-100 hover:bg-slate-200 text-slate-700 text-base font-black active:scale-95 transition-all cursor-pointer">⌫</button>
+                    </div>
+                    <div class="mt-3.5 flex justify-end space-x-2 border-t border-slate-100 pt-3">
+                        <button type="button" onclick="document.getElementById('dynamicTimeModal').remove()" class="px-3.5 py-2 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold active:scale-95">取消</button>
+                        <button type="button" onclick="window.confirmChangeTime()" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center active:scale-95"><i data-lucide="zap" class="w-3.5 h-3.5 mr-1"></i>穿越</button>
+                    </div>
+                </div>
+            </div>`;
             document.body.insertAdjacentHTML('beforeend', modalHtml);
-            if (window.lucide) lucide.createIcons({ root: document.getElementById('dynamicTimeModal') || undefined });
+            const modalEl = document.getElementById('dynamicTimeModal');
+            if (window.lucide && modalEl) lucide.createIcons({ root: modalEl });
             $('dyJumpTime').value = curSimTimeStr;
+            if (!window._dyJumpKeyBound) {
+                window._dyJumpKeyBound = true;
+                window.addEventListener('keydown', (e) => {
+                    if (!document.getElementById('dynamicTimeModal')) return;
+                    if (e.key >= '0' && e.key <= '9') { e.preventDefault(); window.onDyJumpNumPress(e.key); }
+                    else if (e.key === 'Backspace') { e.preventDefault(); window.onDyJumpNumPress('BACK'); }
+                    else if (e.key === 'Enter') { e.preventDefault(); window.confirmChangeTime(); }
+                    else if (e.key === 'Escape') { e.preventDefault(); document.getElementById('dynamicTimeModal')?.remove(); }
+                });
+            }
         };
 
         window.syncAllViewsAfterTimeJump = (shouldCenterTimeline = false, isFastTick = false) => {
@@ -6484,7 +6978,12 @@ window.promptChangeTime = () => {
         };
 
         window.confirmChangeTime = () => {
-            const input = $('dyJumpTime')?.value;
+            const inpEl = $('dyJumpTime');
+            if (inpEl && window._dyJumpTimeBuf) {
+                window._commitSmartTimeBuf?.(inpEl, window._dyJumpTimeBuf, true);
+                window._dyJumpTimeBuf = '';
+            }
+            const input = inpEl?.value;
             if (!input) return;
             const [h, m] = input.split(':').map(Number);
             if (isNaN(h) || isNaN(m)) return;

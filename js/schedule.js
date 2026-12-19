@@ -516,12 +516,12 @@ window._csRosterDebounceTimer = null;
                     </div>
                     <div class="flex items-center justify-between">
                         <span class="text-[10.5px] font-bold ${p.text}">起訖時間：</span>
-                        <input type="text" value="${window.escAttr(p.time)}" placeholder="07:00-15:00" oninput="window.updateCsPresetItem(${idx}, 'time', this.value)" class="w-28 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-center text-slate-800 focus:outline-none focus:border-indigo-500">
+                        <input type="text" data-wheel-time="range" title="滑鼠移到左／右半邊滾動滾輪可快速加減 30 分鐘" value="${window.escAttr(p.time)}" placeholder="07:00-15:00" oninput="window.updateCsPresetItem(${idx}, 'time', this.value)" class="w-28 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-center text-slate-800 focus:outline-none focus:border-indigo-500">
                     </div>
                     <div class="flex items-center justify-between">
                         <span class="text-[10.5px] font-bold ${p.text}">休息時數：</span>
                         <div class="flex items-center gap-1">
-                            <input type="text" value="${window.escAttr(p.rest)}" placeholder="1h" oninput="window.updateCsPresetItem(${idx}, 'rest', this.value)" class="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-center text-slate-800 focus:outline-none focus:border-indigo-500">
+                            <input type="text" data-wheel-time="rest" title="滾動滑鼠滾輪可快速調整休息時數（0h ～ 4h）" value="${window.escAttr(p.rest)}" placeholder="1h" oninput="window.updateCsPresetItem(${idx}, 'rest', this.value)" class="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono font-bold text-center text-slate-800 focus:outline-none focus:border-indigo-500">
                             <span id="cs-preset-work-label-${idx}" class="text-[10px] font-mono font-black ${p.text}">(上${p.work})</span>
                         </div>
                     </div>

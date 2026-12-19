@@ -3,20 +3,26 @@
             taskCompletionState[taskId] = !taskCompletionState[taskId];
             safeSetLocal('work_cache_task_states', taskCompletionState);
             syncConfig('task_states', { states: taskCompletionState }, true);
+            window.scheduleDashboardUpdate?.();
         };
 
-        window.deleteTaskCard = (taskId, e) => {
+        window.deleteTaskCard = (taskId, e, onConfirmed = null) => {
             if (e) e.stopPropagation();
-            dailyScheduleData = dailyScheduleData.filter(t => t.id !== taskId);
-            delete taskCompletionState[taskId]; delete subTaskCompletionState[taskId];
-            safeSetLocal('work_cache_schedule', dailyScheduleData);
-            safeSetLocal('work_cache_task_states', taskCompletionState);
-            safeSetLocal('work_cache_subtask_states', subTaskCompletionState);
-            syncConfig('schedule', { tasks: dailyScheduleData });
-            syncConfig('task_states', { states: taskCompletionState });
-            syncConfig('subtask_states', { states: subTaskCompletionState });
-            if (!$('timelinePage').classList.contains('hidden')) window.renderTimeline(false);
-            window.showToast("卡片已刪除");
+            const t = dailyScheduleData.find(x => String(x.id) === String(taskId));
+            const label = t?.title ? `「${t.title}」` : '這張動態任務卡片';
+            window.showConfirm('刪除動態任務', `確定要刪除 ${label} 嗎？`, () => {
+                dailyScheduleData = dailyScheduleData.filter(x => String(x.id) !== String(taskId));
+                delete taskCompletionState[taskId]; delete subTaskCompletionState[taskId];
+                safeSetLocal('work_cache_schedule', dailyScheduleData);
+                safeSetLocal('work_cache_task_states', taskCompletionState);
+                safeSetLocal('work_cache_subtask_states', subTaskCompletionState);
+                syncConfig('schedule', { tasks: dailyScheduleData });
+                syncConfig('task_states', { states: taskCompletionState });
+                onConfirmed?.();
+                if (!$('timelinePage')?.classList.contains('hidden')) window.renderTimeline(false);
+                window.scheduleDashboardUpdate?.();
+                window.showToast("卡片已刪除");
+            });
         };
 
         window.getGroupColor = (g) => ({ A: 'bg-pink-50 text-pink-600 border-pink-200', B: 'bg-blue-50 text-blue-600 border-blue-200', C: 'bg-emerald-50 text-emerald-600 border-emerald-200' }[g] || 'bg-slate-50 text-slate-600 border-slate-200');
@@ -53,25 +59,28 @@
             }
 
             setTimeout(() => {
-                window.toggleTask(taskId);
-                if (page && !page.classList.contains('hidden')) {
-                    window.renderTimeline(false);
+                try {
+                    window.toggleTask(taskId);
+                    if (page && !page.classList.contains('hidden')) {
+                        window.renderTimeline(false);
 
-                    if (nextTaskId && origClientY !== null) {
-                        requestAnimationFrame(() => {
-                            const nextBtn = document.querySelector(`#tl-task-wrapper-${nextTaskId} button`);
-                            if (nextBtn) {
-                                const newClientY = nextBtn.getBoundingClientRect().top;
-                                const diffY = newClientY - origClientY;
-                                page.scrollBy({
-                                    top: diffY,
-                                    behavior: 'smooth'
-                                });
-                            }
-                        });
+                        if (nextTaskId && origClientY !== null) {
+                            requestAnimationFrame(() => {
+                                const nextBtn = document.querySelector(`#tl-task-wrapper-${nextTaskId} button`);
+                                if (nextBtn) {
+                                    const newClientY = nextBtn.getBoundingClientRect().top;
+                                    const diffY = newClientY - origClientY;
+                                    page.scrollBy({
+                                        top: diffY,
+                                        behavior: 'smooth'
+                                    });
+                                }
+                            });
+                        }
                     }
+                } finally {
+                    window._isTogglingTask = false;
                 }
-                window._isTogglingTask = false;
             }, 250);
         };
 
@@ -102,7 +111,7 @@ window.editTimelineTask = (taskId, eOrIsNew, draftTask = null) => {
                     <div class="space-y-3">
                         <div>
                             <label class="text-[11px] font-bold text-slate-500 block mb-1">任務標題</label>
-                            <input type="text" id="tlEditTitle" value="${window.esc(t.title || '')}" placeholder="輸入任務名稱..." class="w-full border border-slate-300 rounded-xl p-2 text-sm font-bold text-slate-800 focus:border-blue-500 focus:outline-none text-center">
+                            <input type="text" id="tlEditTitle" value="${window.escAttr ? window.escAttr(t.title || '') : window.esc(t.title || '')}" placeholder="輸入任務名稱..." class="w-full border border-slate-300 rounded-xl p-2 text-sm font-bold text-slate-800 focus:border-blue-500 focus:outline-none text-center">
                         </div>
                         <div class="flex gap-2">
                             <div class="flex-1">
@@ -129,7 +138,7 @@ window.editTimelineTask = (taskId, eOrIsNew, draftTask = null) => {
                         </div>
                     </div>
                     <div class="mt-4 pt-3 border-t border-slate-100 flex ${isNew ? 'justify-end' : 'justify-between'} items-center">
-                        ${isNew ? '' : `<button type="button" onclick="window.deleteTaskCard('${safeId}', event); document.getElementById('timelineEditModal')?.remove();" class="text-red-500 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-xl text-xs font-bold active:scale-95 transition-all">刪除卡片</button>`}
+                        ${isNew ? '' : `<button type="button" onclick="window.deleteTaskCard('${safeId}', event, () => document.getElementById('timelineEditModal')?.remove());" class="text-red-500 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-xl text-xs font-bold active:scale-95 transition-all">刪除卡片</button>`}
                         <div class="space-x-1.5 flex">
                             <button type="button" onclick="document.getElementById('timelineEditModal')?.remove()" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">取消</button>
                             <button type="button" onclick="window.saveTimelineTaskEdit('${safeId}')" class="px-4 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl text-xs font-bold shadow-sm active:scale-95">儲存</button>
@@ -151,6 +160,7 @@ window.editTimelineTask = (taskId, eOrIsNew, draftTask = null) => {
 
             if (!title) return window.showToast('⚠️ 請填寫任務標題', true);
             if (!start || !end) return window.showToast('⚠️ 請設定開始與結束時間', true);
+            if (parseTime(end) <= parseTime(start)) return window.showToast('⚠️ 結束時間必須晚於開始時間', true);
 
             let t = dailyScheduleData.find(x => String(x.id) === String(taskId));
             const isAdding = !t;
@@ -170,6 +180,7 @@ window.editTimelineTask = (taskId, eOrIsNew, draftTask = null) => {
             syncConfig('schedule', { tasks: dailyScheduleData });
             document.getElementById('timelineEditModal')?.remove();
             if (!$('timelinePage')?.classList.contains('hidden')) window.renderTimeline(false);
+            window.scheduleDashboardUpdate?.();
             window.showToast(isAdding ? '✅ 已新增動態任務' : '✅ 已更新動態任務');
         };
 
@@ -202,7 +213,7 @@ window.updateConveyorBelt = () => {
             const now = window.getNow(); let prev = now, needReRender = false;
             document.querySelectorAll('.active-task').forEach(w => {
                 const status = calculateTaskStatus(w.dataset.start, w.dataset.end); if (status.state !== 'active') { needReRender = true; return; }
-                const st = parseTime(w.dataset.start), et = parseTime(w.dataset.end), p = Math.min(1, Math.max(0, (now - st) / (et - st)));
+                const st = parseTime(w.dataset.start), et = parseTime(w.dataset.end), p = Math.min(1, Math.max(0, (now - st) / Math.max(1, et - st)));
                 const tEl = w.querySelector('.time-text');
                 const pStep = Math.round(p * 100);
                 const sig = `a_${status.text}_${pStep}`;
@@ -278,23 +289,41 @@ window.updateCurrentTimeIndicator = (force = false) => {
             if (currentY !== null && !isNaN(currentY)) { ind.style.display = 'flex'; ind.style.top = `${currentY}px`; } else { ind.style.display = 'none'; }
         };
 
+        window._tlScrollRaf = 0;
         window.handleTimelineScroll = () => {
-            const page = $('timelinePage'), c = $('uncompleted-indicator-container'), cnt = $('uncompleted-count'), h = $('timelineStickyHeader');
-            if (!page || !c || !cnt) return; const thresh = h ? h.getBoundingClientRect().top + 60 : 60; let hidden = 0;
-            page.querySelectorAll('.timeline-wrapper').forEach(w => { if (!taskCompletionState[w.dataset.taskId]) { const card = w.querySelector('.timeline-card'); if (card && card.getBoundingClientRect().bottom < thresh) hidden++; } });
-            cnt.textContent = hidden; c.classList.toggle('opacity-0', hidden === 0); c.classList.toggle('pointer-events-none', hidden === 0); c.classList.toggle('-translate-y-2', hidden === 0);
+            if (window._tlScrollRaf) return;
+            window._tlScrollRaf = requestAnimationFrame(() => {
+                window._tlScrollRaf = 0;
+                const page = $('timelinePage'), c = $('uncompleted-indicator-container'), cnt = $('uncompleted-count'), h = $('timelineStickyHeader');
+                if (!page || !c || !cnt) return;
+                const headerBottom = h ? h.getBoundingClientRect().bottom : (page.getBoundingClientRect().top + 88);
+                if (h) c.style.top = `${h.offsetHeight + 6}px`;
+                let hidden = 0;
+                page.querySelectorAll('.timeline-wrapper').forEach(w => {
+                    if (!taskCompletionState[w.dataset.taskId]) {
+                        const card = w.querySelector('.timeline-card');
+                        if (card && card.getBoundingClientRect().bottom < headerBottom) hidden++;
+                    }
+                });
+                cnt.textContent = hidden;
+                c.classList.toggle('opacity-0', hidden === 0);
+                c.classList.toggle('pointer-events-none', hidden === 0);
+                c.classList.toggle('-translate-y-2', hidden === 0);
+            });
         };
 
         window.scrollToTopUncompleted = (e) => {
-            if (e) e.stopPropagation(); const page = $('timelinePage');
-            for (let w of page.querySelectorAll('.timeline-wrapper')) { 
-                if (!taskCompletionState[w.dataset.taskId]) { 
-                    const card = w.querySelector('.timeline-card'); 
-                    if (card) { 
-                        page.scrollTo({ top: Math.max(0, page.scrollTop + (card.getBoundingClientRect().top - page.getBoundingClientRect().top) - 75), behavior: 'smooth' }); 
-                        break; 
-                    } 
-                } 
+            if (e) e.stopPropagation();
+            const page = $('timelinePage'), h = $('timelineStickyHeader');
+            const headerOffset = h ? (h.offsetHeight + 12) : 96;
+            for (let w of page.querySelectorAll('.timeline-wrapper')) {
+                if (!taskCompletionState[w.dataset.taskId]) {
+                    const card = w.querySelector('.timeline-card');
+                    if (card) {
+                        page.scrollTo({ top: Math.max(0, page.scrollTop + (card.getBoundingClientRect().top - page.getBoundingClientRect().top) - headerOffset), behavior: 'smooth' });
+                        break;
+                    }
+                }
             }
         };
 
@@ -305,9 +334,9 @@ window.updateCurrentTimeIndicator = (force = false) => {
             if (!tasks.length) { container.innerHTML = '<div class="flex flex-col items-center justify-center pt-24 pb-32 text-slate-400"><i data-lucide="party-popper" class="w-16 h-16 mb-4 text-green-500 opacity-80"></i><span class="text-base font-black tracking-widest text-slate-600">目前沒有任何任務</span></div>'; if (window.lucide) lucide.createIcons({ root: container }); return; }
             let targetScrollId = null, minDiff = Infinity;
             tasks.forEach(t => { const s = parseTime(t.start).getTime(), e = parseTime(t.end).getTime(); if (now >= s && now <= e) { targetScrollId = `tl-task-wrapper-${t.id}`; minDiff = -1; } else if (minDiff !== -1 && Math.min(Math.abs(s - now), Math.abs(e - now)) < minDiff) { minDiff = Math.min(Math.abs(s - now), Math.abs(e - now)); targetScrollId = `tl-task-wrapper-${t.id}`; } });
-            let html = '<div class="relative pt-2 pb-[60vh] w-full max-w-full mx-auto flex flex-col overflow-hidden">'
+            let html = '<div class="relative pt-2 pb-[60vh] w-full max-w-full mx-auto flex flex-col overflow-x-clip">'
     + '<div class="absolute left-[24px] top-6 bottom-16 w-[4px] bg-[#d6d0c4] z-0 rounded-full"></div>';
-            html += `<div id="uncompleted-indicator-container" class="sticky top-[125px] z-[60] w-0 h-0 overflow-visible transition-all duration-300 opacity-0 pointer-events-none -translate-y-2"><button type="button" onclick="window.scrollToTopUncompleted(event)" class="absolute left-[13px] -translate-y-full pointer-events-auto bg-red-500 text-white border-2 border-white rounded-full pl-1.5 pr-2 py-1 flex items-center shadow-lg shadow-red-500/40 text-[10px] font-bold hover:bg-red-600 active:scale-95 transition-all whitespace-nowrap"><i data-lucide="arrow-up" class="w-3.5 h-3.5 mr-0.5"></i><span id="uncompleted-count">0</span></button></div>`;
+            html += `<div id="uncompleted-indicator-container" class="sticky top-[88px] z-[60] w-0 h-0 overflow-visible transition-all duration-300 opacity-0 pointer-events-none -translate-y-2"><button type="button" onclick="window.scrollToTopUncompleted(event)" class="absolute left-[26px] -translate-x-1/2 top-0 pointer-events-auto bg-red-500 text-white border-2 border-white rounded-full pl-1.5 pr-2 py-1 flex items-center shadow-lg shadow-red-500/40 text-[10px] font-bold hover:bg-red-600 active:scale-95 transition-all whitespace-nowrap"><i data-lucide="arrow-up" class="w-3.5 h-3.5 mr-0.5"></i><span id="uncompleted-count">0</span></button></div>`;
             html += `<div id="nowTimeMarker" class="absolute left-0 right-0 z-0 flex items-center pointer-events-none -translate-y-1/2 transition-all duration-500" style="top:0px; display:none;"><span class="text-blue-600 text-lg font-black shrink-0 -ml-1 drop-shadow-md select-none leading-none">➤</span><div class="flex-1 h-[2px] bg-blue-500/80 shadow-[0_0_8px_rgba(59,130,246,0.8)] border-t border-b border-blue-300"></div></div>`;
             let lastWasStacked = false, prevGapTime = window.getNow();
             tasks.forEach((t, index) => {
@@ -328,7 +357,7 @@ window.updateCurrentTimeIndicator = (force = false) => {
                 } else if (status.state === 'active') {
                     if (lastWasStacked) wStyle += ' margin-top: 15px;'; lastWasStacked = false; wClass += ' active-task';
                     cClass = 'border-blue-400 border-[2px] shadow-xl bg-blue-50 z-20 opacity-100'; dotClass = 'bg-green-500 w-6 h-6 left-[14px] border-[4px] border-[#fdfbf7] shadow-md';
-                    const p = Math.min(1, Math.max(0, (now - parseTime(t.start)) / (parseTime(t.end) - parseTime(t.start))));
+                    const p = Math.min(1, Math.max(0, (now - parseTime(t.start)) / Math.max(1, parseTime(t.end) - parseTime(t.start))));
                     tText = `<div class="time-text text-[11px] mt-1.5 tracking-widest"><span class="text-green-600 font-bold flex items-center"><svg class="w-3.5 h-3.5 mr-1.5 shrink-0 transform -rotate-90 drop-shadow-sm" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="none" stroke="#dcfce7" stroke-width="16"></circle><circle cx="50" cy="50" r="40" fill="none" stroke="#16a34a" stroke-width="16" stroke-dasharray="251.2" stroke-dashoffset="${251.2 * p}" stroke-linecap="round"></circle></svg>當前任務 (${status.text.replace('進行中 (', '').replace(')', '')})</span></div>`;
                     prevGapTime = window.getNow();
                     checkBtn = `<button onclick="event.stopPropagation(); window.completeTimelineTask('${t.id}', event)" class="w-10 h-10 rounded-full bg-white border-2 border-blue-200 text-blue-400 hover:bg-green-500 hover:text-white hover:border-green-500 transition-all duration-300 flex items-center justify-center shadow-sm active:scale-90 group cursor-pointer z-10 relative"><i data-lucide="check" class="w-5 h-5 pointer-events-none group-hover:scale-110 transition-transform"></i></button>`;
@@ -342,12 +371,17 @@ window.updateCurrentTimeIndicator = (force = false) => {
                     checkBtn = `<button onclick="event.stopPropagation(); window.completeTimelineTask('${t.id}', event)" class="w-10 h-10 rounded-full bg-white border-2 border-[#d6d0c4] text-slate-400 hover:bg-green-500 hover:text-white hover:border-green-500 transition-all duration-300 flex items-center justify-center shadow-sm active:scale-95 group cursor-pointer z-10 relative"><i data-lucide="check" class="w-5 h-5 pointer-events-none group-hover:scale-110 transition-transform"></i></button>`;
                 }
                 
-html += `<div id="tl-task-wrapper-${t.id}" class="${wClass}" style="${wStyle}" data-task-id="${t.id}" data-start="${t.start}" data-end="${t.end}">${activeLine}<div class="absolute top-1/2 -translate-y-1/2 rounded-full z-10 transition-all duration-500 ${dotClass}"></div><div class="timeline-card flex items-stretch rounded-2xl border-2 shadow-sm relative ml-[42px] mr-[3px] ${cClass} overflow-hidden cursor-pointer group/card hover:shadow-md transition-all duration-300" onclick="window.onTimelineCardClick('${t.id}', event)" title="雙擊修改"><div class="flex flex-col items-center justify-center shrink-0 w-[52px] bg-slate-100/50 border-r border-slate-200/60 p-2 text-center select-none"><span class="font-black text-[15px] text-slate-700 tracking-tighter ${done ? 'opacity-50 line-through decoration-slate-400' : ''}">${t.start}</span><span class="text-[9px] text-slate-400 font-bold mt-0.5 tracking-tighter">${t.end}</span></div><div class="flex-1 p-3 min-w-0 flex flex-col justify-center select-none"><div class="flex items-center"><h3 class="font-bold text-slate-800 text-[14px] truncate flex-1 min-w-0 tracking-tight ${done ? 'opacity-50 line-through decoration-slate-400' : ''}" title="${window.esc(t.title)}">${grpBadge}${window.esc(t.title)}</h3></div>${tText}</div><div class="shrink-0 flex items-center justify-center pr-2 pl-0">${checkBtn}</div></div></div>`;
+const safeTaskIdAttr = window.escAttr ? window.escAttr(String(t.id)) : window.esc(String(t.id));
+                const safeTaskIdJs = window.jsAttr ? window.jsAttr(String(t.id)) : String(t.id);
+                const safeTaskTitleAttr = window.escAttr ? window.escAttr(t.title || '') : window.esc(t.title || '');
+                const safeStart = window.esc(t.start || '');
+                const safeEnd = window.esc(t.end || '');
+                html += `<div id="tl-task-wrapper-${safeTaskIdAttr}" class="${wClass}" style="${wStyle}" data-task-id="${safeTaskIdAttr}" data-start="${safeStart}" data-end="${safeEnd}">${activeLine}<div class="absolute top-1/2 -translate-y-1/2 rounded-full z-10 transition-all duration-500 ${dotClass}"></div><div class="timeline-card flex items-stretch rounded-2xl border-2 shadow-sm relative ml-[42px] mr-[3px] ${cClass} overflow-hidden cursor-pointer group/card hover:shadow-md transition-all duration-300" onclick="window.onTimelineCardClick('${safeTaskIdJs}', event)" title="雙擊修改"><div class="flex flex-col items-center justify-center shrink-0 w-[52px] bg-slate-100/50 border-r border-slate-200/60 p-2 text-center select-none"><span class="font-black text-[15px] text-slate-700 tracking-tighter ${done ? 'opacity-50 line-through decoration-slate-400' : ''}">${safeStart}</span><span class="text-[9px] text-slate-400 font-bold mt-0.5 tracking-tighter">${safeEnd}</span></div><div class="flex-1 p-3 min-w-0 flex flex-col justify-center select-none"><div class="flex items-center"><h3 class="font-bold text-slate-800 text-[14px] truncate flex-1 min-w-0 tracking-tight ${done ? 'opacity-50 line-through decoration-slate-400' : ''}" title="${safeTaskTitleAttr}">${grpBadge}${window.esc(t.title)}</h3></div>${tText}</div><div class="shrink-0 flex items-center justify-center pr-2 pl-0">${checkBtn}</div></div></div>`;
             });
 html += '</div>'; container.innerHTML = html;
             if (window.lucide) lucide.createIcons({ root: container });
             const page = $('timelinePage');
-            if (page && !page.dataset.hasScrollListener) { page.addEventListener('scroll', window.handleTimelineScroll); page.dataset.hasScrollListener = "true"; }
+            if (page && !page.dataset.hasScrollListener) { page.addEventListener('scroll', window.handleTimelineScroll, { passive: true }); page.dataset.hasScrollListener = "true"; }
             window.handleTimelineScroll();
             if (scrollToCenter && targetScrollId) {
                 setTimeout(() => {
@@ -367,6 +401,7 @@ html += '</div>'; container.innerHTML = html;
                             top: Math.max(0, targetScrollTop),
                             behavior: 'smooth'
                         });
+                        setTimeout(() => window.handleTimelineScroll?.(), 450);
                     }
                 }, 250);
             }
@@ -378,16 +413,168 @@ html += '</div>'; container.innerHTML = html;
         };
 
 
+        window._memoActiveTab = window._memoActiveTab || 'active';
+
+        window.switchMemoTab = (tab) => {
+            window._memoActiveTab = tab === 'history' ? 'history' : 'active';
+            window.renderMemos();
+        };
+
+        const formatMemoDoneTime = (ts) => {
+            if (!ts) return '';
+            const hk = new Date(Number(ts) + 8 * 3600000);
+            const y = hk.getUTCFullYear();
+            const mo = String(hk.getUTCMonth() + 1).padStart(2, '0');
+            const d = String(hk.getUTCDate()).padStart(2, '0');
+            const hh = String(hk.getUTCHours()).padStart(2, '0');
+            const mm = String(hk.getUTCMinutes()).padStart(2, '0');
+            return `${y}-${mo}-${d} ${hh}:${mm}`;
+        };
+
+        window.toggleCompleteMemo = (id, e) => {
+            if (e) e.stopPropagation();
+            const m = futureMemos.find(x => String(x.id) === String(id));
+            if (!m) return;
+            const willComplete = !m.completed;
+            m.completed = willComplete;
+            if (willComplete) {
+                m.completedAt = Date.now();
+                m.completedBy = (typeof sysUserName !== 'undefined' && sysUserName) ? sysUserName : '';
+            } else {
+                delete m.completedAt;
+                delete m.completedBy;
+                if (window.memoNotifiedSet && window.memoNotifiedSet.has(m.id)) {
+                    window.memoNotifiedSet.delete(m.id);
+                    try { sessionStorage.setItem('work_memo_notified', JSON.stringify([...window.memoNotifiedSet])); } catch (_) {}
+                }
+            }
+            safeSetLocal('work_cache_future_memos', futureMemos);
+            syncConfig('future_memos', { memos: futureMemos });
+            window.renderMemos();
+            window.renderDashboard?.();
+            window.showToast(willComplete ? '✅ 已完成並移入歷史記錄' : '↩️ 已還原回進行中');
+            if (!willComplete) window.checkMemoAlerts?.();
+        };
+
+        window.clearCompletedMemoHistory = () => {
+            const doneCount = futureMemos.filter(m => m?.completed).length;
+            if (!doneCount) return;
+            window.showConfirm('清空歷史記錄', `確定要永久刪除全部 ${doneCount} 筆已完成的備忘歷史記錄嗎？`, () => {
+                futureMemos = futureMemos.filter(m => !m?.completed);
+                safeSetLocal('work_cache_future_memos', futureMemos);
+                syncConfig('future_memos', { memos: futureMemos });
+                window.renderMemos();
+                window.renderDashboard?.();
+                window.showToast('🗑️ 已清空備忘歷史記錄');
+            });
+        };
+
         window.renderMemos = () => {
             const container = $('memoContainer'); if (!container) return; window.crUpdateNotificationBtn();
-            let sorted = [...futureMemos].sort((a, b) => new Date(`${a.date}T${a.time || '00:00'}`) - new Date(`${b.date}T${b.time || '00:00'}`));
-            if (!sorted.length) { container.innerHTML = '<div class="flex flex-col items-center justify-center py-20 text-slate-400"><i data-lucide="inbox" class="w-12 h-12 mb-3 opacity-30"></i><span class="text-xs font-bold tracking-widest text-center">目前沒有未來的備忘任務</span></div>'; if (window.lucide) lucide.createIcons({ root: container }); return; }
-            container.innerHTML = sorted.map(m => `<div onclick="window.openMemoEditorForEdit('${m.id}')" title="點擊修改" class="memo-card bg-white rounded-xl p-4 border border-slate-200 shadow-sm relative overflow-hidden cursor-pointer hover:border-blue-300 transition-colors" data-datetime="${m.date}T${m.time || '00:00'}"><div class="absolute left-0 top-0 bottom-0 w-1.5 bg-indigo-400 opacity-80"></div><div class="flex justify-between items-start pl-2"><div class="flex-1"><h3 class="text-sm font-bold text-slate-800 mb-1">${window.esc(m.title)}</h3><p class="text-xs text-slate-600 leading-relaxed mb-3 break-words whitespace-pre-wrap">${window.esc(m.content || '')}</p><div class="inline-flex items-center bg-indigo-50 text-indigo-600 px-2 py-1 rounded text-[10px] font-bold border border-indigo-100"><i data-lucide="calendar" class="w-3 h-3 mr-1"></i> ${m.date} ${m.time || ''}</div></div><div class="flex flex-col items-end shrink-0 ml-3"><button onclick="window.deleteMemo('${m.id}'); event.stopPropagation();" class="text-slate-400 hover:text-red-500 p-1.5 rounded active:scale-95 bg-slate-50 hover:bg-red-50"><i data-lucide="trash-2" class="w-4 h-4"></i></button><div class="memo-countdown text-[11px] font-bold text-amber-600 mt-3 text-right whitespace-nowrap">計算中...</div></div></div></div>`).join('');
-if (window.lucide) lucide.createIcons({ root: container });
-            window.updateMemoCountdowns();
+            const activeMemos = futureMemos.filter(m => m && !m.completed).sort((a, b) => {
+                const tA = window.hkDateTimeToMs ? window.hkDateTimeToMs(a.date, a.time || '00:00') : 0;
+                const tB = window.hkDateTimeToMs ? window.hkDateTimeToMs(b.date, b.time || '00:00') : 0;
+                return tA - tB;
+            });
+            const historyMemos = futureMemos.filter(m => m && m.completed).sort((a, b) => (Number(b.completedAt) || 0) - (Number(a.completedAt) || 0));
+
+            const isHistory = window._memoActiveTab === 'history';
+            const tabActive = $('memoTabActive');
+            const tabHistory = $('memoTabHistory');
+            if (tabActive && tabHistory) {
+                tabActive.className = !isHistory
+                    ? 'flex-1 py-1.5 px-1 text-xs rounded bg-white text-blue-600 shadow-sm border border-[#d6d0c4] font-bold transition-all tracking-widest text-center'
+                    : 'flex-1 py-1.5 px-1 text-xs text-slate-500 hover:text-slate-700 transition-all tracking-widest text-center font-medium';
+                tabHistory.className = isHistory
+                    ? 'flex-1 py-1.5 px-1 text-xs rounded bg-white text-emerald-600 shadow-sm border border-[#d6d0c4] font-bold transition-all tracking-widest text-center'
+                    : 'flex-1 py-1.5 px-1 text-xs text-slate-500 hover:text-slate-700 transition-all tracking-widest text-center font-medium';
+            }
+            if ($('memoActiveCount')) $('memoActiveCount').textContent = activeMemos.length;
+            if ($('memoHistoryCount')) $('memoHistoryCount').textContent = historyMemos.length;
+
+            if (!isHistory) {
+                if (!activeMemos.length) {
+                    container.innerHTML = '<div class="flex flex-col items-center justify-center py-20 text-slate-400"><i data-lucide="inbox" class="w-12 h-12 mb-3 opacity-30"></i><span class="text-xs font-bold tracking-widest text-center">目前沒有未來的備忘任務</span></div>';
+                    if (window.lucide) lucide.createIcons({ root: container });
+                    return;
+                }
+                container.innerHTML = activeMemos.map(m => {
+                    const safeIdJs = window.jsAttr(String(m.id));
+                    const safeDateAttr = window.escAttr(`${m.date || ''}T${m.time || '00:00'}`);
+                    return `
+                    <div onclick="window.openMemoEditorForEdit('${safeIdJs}')" title="點擊修改" class="memo-card bg-white rounded-xl p-4 border border-slate-200 shadow-sm relative overflow-hidden cursor-pointer hover:border-blue-300 transition-colors" data-datetime="${safeDateAttr}">
+                        <div class="absolute left-0 top-0 bottom-0 w-1.5 bg-indigo-400 opacity-80"></div>
+                        <div class="flex justify-between items-start pl-2">
+                            <div class="flex-1 min-w-0">
+                                <h3 class="text-sm font-bold text-slate-800 mb-1 break-words">${window.esc(m.title)}</h3>
+                                ${m.content ? `<p class="text-xs text-slate-600 leading-relaxed mb-3 break-words whitespace-pre-wrap">${window.esc(m.content)}</p>` : '<div class="mb-2"></div>'}
+                                <div class="inline-flex items-center bg-indigo-50 text-indigo-600 px-2 py-1 rounded text-[10px] font-bold border border-indigo-100"><i data-lucide="calendar" class="w-3 h-3 mr-1"></i> ${window.esc(m.date || '')} ${window.esc(m.time || '')}</div>
+                            </div>
+                            <div class="flex flex-col items-end shrink-0 ml-3">
+                                <div class="flex items-center gap-1.5">
+                                    <button type="button" onclick="window.toggleCompleteMemo('${safeIdJs}', event)" title="標記完成" class="w-8 h-8 rounded-full bg-emerald-50 hover:bg-emerald-500 text-emerald-600 hover:text-white border border-emerald-200 hover:border-emerald-500 flex items-center justify-center shadow-2xs active:scale-90 transition-all cursor-pointer">
+                                        <i data-lucide="check" class="w-4 h-4 pointer-events-none"></i>
+                                    </button>
+                                    <button type="button" onclick="window.deleteMemo('${safeIdJs}'); event.stopPropagation();" title="刪除" class="w-8 h-8 rounded-lg text-slate-400 hover:text-red-500 flex items-center justify-center active:scale-95 bg-slate-50 hover:bg-red-50 border border-slate-200/70 transition-colors cursor-pointer">
+                                        <i data-lucide="trash-2" class="w-4 h-4 pointer-events-none"></i>
+                                    </button>
+                                </div>
+                                <div class="memo-countdown text-[11px] font-bold text-amber-600 mt-3 text-right whitespace-nowrap">計算中...</div>
+                            </div>
+                        </div>
+                    </div>`;
+                }).join('');
+                if (window.lucide) lucide.createIcons({ root: container });
+                window.updateMemoCountdowns();
+                return;
+            }
+
+            if (!historyMemos.length) {
+                container.innerHTML = '<div class="flex flex-col items-center justify-center py-20 text-slate-400"><i data-lucide="history" class="w-12 h-12 mb-3 opacity-30"></i><span class="text-xs font-bold tracking-widest text-center">尚無已完成的備忘歷史記錄</span></div>';
+                if (window.lucide) lucide.createIcons({ root: container });
+                return;
+            }
+            const clearBarHtml = `
+                <div class="flex items-center justify-between px-1">
+                    <span class="text-[11px] font-bold text-slate-500">已完成共 <span class="font-mono font-black text-emerald-600">${historyMemos.length}</span> 筆</span>
+                    <button type="button" onclick="window.clearCompletedMemoHistory()" class="text-[11px] font-bold text-rose-500 hover:text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 px-2.5 py-1 rounded-lg active:scale-95 transition-all">清空歷史</button>
+                </div>`;
+            const historyCardsHtml = historyMemos.map(m => {
+                const safeIdJs = window.jsAttr(String(m.id));
+                const doneTimeStr = formatMemoDoneTime(m.completedAt);
+                const doneByStr = m.completedBy ? ` · ${window.esc(m.completedBy)}` : '';
+                return `
+                <div class="bg-slate-50/90 rounded-xl p-3.5 border border-slate-200/90 shadow-2xs relative overflow-hidden">
+                    <div class="absolute left-0 top-0 bottom-0 w-1.5 bg-emerald-500/80"></div>
+                    <div class="flex justify-between items-start pl-2 gap-2">
+                        <div class="flex-1 min-w-0">
+                            <div class="flex items-center gap-1.5 mb-1">
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-black shrink-0">✔ 已完成</span>
+                                <h3 class="text-sm font-bold text-slate-500 line-through decoration-slate-400 truncate">${window.esc(m.title)}</h3>
+                            </div>
+                            ${m.content ? `<p class="text-xs text-slate-500 leading-relaxed mb-2 break-words whitespace-pre-wrap">${window.esc(m.content)}</p>` : ''}
+                            <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-slate-400">
+                                <span class="inline-flex items-center bg-white text-slate-500 px-2 py-0.5 rounded border border-slate-200"><i data-lucide="calendar" class="w-3 h-3 mr-1"></i>原訂 ${window.esc(m.date || '')} ${window.esc(m.time || '')}</span>
+                                ${doneTimeStr ? `<span class="font-mono text-emerald-600/90">完成於 ${window.esc(doneTimeStr)}${doneByStr}</span>` : ''}
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button" onclick="window.toggleCompleteMemo('${safeIdJs}', event)" title="還原回進行中" class="w-8 h-8 rounded-lg bg-white hover:bg-blue-50 text-blue-600 border border-blue-200 flex items-center justify-center active:scale-95 transition-all cursor-pointer">
+                                <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 pointer-events-none"></i>
+                            </button>
+                            <button type="button" onclick="window.deleteMemo('${safeIdJs}'); event.stopPropagation();" title="永久刪除" class="w-8 h-8 rounded-lg bg-white hover:bg-red-50 text-slate-400 hover:text-red-500 border border-slate-200 flex items-center justify-center active:scale-95 transition-all cursor-pointer">
+                                <i data-lucide="trash-2" class="w-3.5 h-3.5 pointer-events-none"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>`;
+            }).join('');
+            container.innerHTML = clearBarHtml + historyCardsHtml;
+            if (window.lucide) lucide.createIcons({ root: container });
         };
 
 window.updateMemoCountdowns = () => {
+            if ($('memoPage')?.classList.contains('hidden')) return;
             const nowMs = window.getNowMs();
             document.querySelectorAll('.memo-card').forEach(card => {
                 const dtRaw = String(card.dataset.datetime || '');
@@ -404,7 +591,7 @@ window.updateMemoCountdowns = () => {
             if (editId && !m) return;
             const now = getNowInputStrs();
             const isEdit = !!m;
-            const titleVal = isEdit ? window.esc(m.title) : '';
+            const titleVal = isEdit ? (window.escAttr ? window.escAttr(m.title || '') : window.esc(m.title || '')) : '';
             const contentVal = isEdit ? window.esc(m.content || '') : '';
             const dateVal = isEdit ? m.date : now.date;
             const timeVal = isEdit ? (m.time || '09:00') : now.time;
@@ -430,7 +617,7 @@ window.updateMemoCountdowns = () => {
                         </div>
                     </div>
                     <div class="mt-5 flex ${isEdit ? 'justify-between' : 'justify-end'} items-center border-t border-slate-100 pt-4">
-                        ${isEdit ? `<button onclick="window.deleteMemo('${safeId}'); document.getElementById('memoEditModal')?.remove();" class="text-red-500 bg-red-50 hover:bg-red-100 px-3 py-2 rounded-lg text-xs font-bold">刪除</button>` : ''}
+                        ${isEdit ? `<button onclick="window.deleteMemo('${safeId}', () => document.getElementById('memoEditModal')?.remove());" class="text-red-500 bg-red-50 hover:bg-red-100 px-3 py-2 rounded-lg text-xs font-bold">刪除</button>` : ''}
                         <div class="space-x-2 flex">
                             <button onclick="document.getElementById('memoEditModal')?.remove()" class="px-3.5 py-2 bg-slate-100 text-slate-600 rounded-lg text-xs font-bold">取消</button>
                             <button onclick="window.saveMemo(${isEdit ? `'${safeId}'` : ''})" class="px-4 py-2 bg-blue-500 text-white rounded-lg text-xs font-bold shadow-sm">儲存</button>
@@ -451,9 +638,14 @@ window.updateMemoCountdowns = () => {
             if (editId) {
                 const m = futureMemos.find(x => x.id === editId);
                 if (!m) return;
+                const timeChanged = m.date !== date || (m.time || '') !== (time || '');
                 m.title = title; m.content = content; m.date = date; m.time = time;
+                if (timeChanged && window.memoNotifiedSet && window.memoNotifiedSet.has(m.id)) {
+                    window.memoNotifiedSet.delete(m.id);
+                    try { sessionStorage.setItem('work_memo_notified', JSON.stringify([...window.memoNotifiedSet])); } catch (_) {}
+                }
             } else {
-                futureMemos.push({ id: 'm_' + Date.now(), title, content, date, time });
+                futureMemos.push({ id: 'm_' + Date.now(), title, content, date, time, completed: false });
             }
             safeSetLocal('work_cache_future_memos', futureMemos);
             syncConfig('future_memos', { memos: futureMemos });
@@ -465,8 +657,15 @@ window.updateMemoCountdowns = () => {
         };
         window.saveEditMemo = (id) => window.saveMemo(id);
 
-        window.deleteMemo = (id) => {
-            window.showConfirm('刪除備忘', '確定要刪除這筆未來備忘任務嗎？', () => { futureMemos = futureMemos.filter(m => m.id !== id); safeSetLocal('work_cache_future_memos', futureMemos); syncConfig('future_memos', { memos: futureMemos }); window.renderMemos(); window.renderDashboard?.(); });
+        window.deleteMemo = (id, onConfirmed = null) => {
+            window.showConfirm('刪除備忘', '確定要刪除這筆未來備忘任務嗎？', () => {
+                futureMemos = futureMemos.filter(m => m.id !== id);
+                safeSetLocal('work_cache_future_memos', futureMemos);
+                syncConfig('future_memos', { memos: futureMemos });
+                onConfirmed?.();
+                window.renderMemos();
+                window.renderDashboard?.();
+            });
         };
 
 
@@ -590,7 +789,9 @@ window.openMyDutyModal = () => {
             }
             if (!window._myDutyResizeBound) {
                 window._myDutyResizeBound = true;
-                window.addEventListener('resize', () => window.drawMyDutyMetroTrack?.(false));
+                window.addEventListener('resize', () => {
+                    if (document.getElementById('myDutyModal')) window.drawMyDutyMetroTrack?.(false);
+                });
             }
             if (window._myDutyWalkerTimer) clearInterval(window._myDutyWalkerTimer);
             window._myDutyWalkerTimer = setInterval(() => {

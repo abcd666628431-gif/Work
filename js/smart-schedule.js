@@ -1270,8 +1270,9 @@
                     }
                 }
                 const special = (prof.futureSchedules || []).find(sc => sc.date === dStr);
-                if (special && (special.restDurationNum || parseFloat(special.restHours))) {
-                    return Math.round((parseFloat(special.restDurationNum || special.restHours) || 0) * 60);
+                if (special && (special.restDurationNum !== undefined || (special.restHours !== undefined && special.restHours !== ''))) {
+                    const spVal = special.restDurationNum !== undefined ? parseFloat(special.restDurationNum) : parseFloat(special.restHours);
+                    if (!isNaN(spVal) && spVal >= 0) return Math.round(spVal * 60);
                 }
                 if (prof.fixedRestHours !== undefined && prof.fixedRestHours !== '') {
                     const n = parseFloat(prof.fixedRestHours);
@@ -6009,7 +6010,7 @@
                             } else {
                                 const hm = val.match(/(\d+(?:\.\d+)?)/);
                                 const curH = hm ? parseFloat(hm[1]) : 1;
-                                const nextH = Math.max(0.5, Math.min(4, Math.round((curH + dir * 0.5) * 2) / 2));
+                                const nextH = Math.max(0, Math.min(4, Math.round((curH + dir * 0.5) * 2) / 2));
                                 inputEl.value = `${nextH}h`;
                             }
                             window.calcAndSaveFixedRest?.(memberName, false);
