@@ -2718,6 +2718,30 @@ const prevScrollTop = bodyEl.scrollTop;
             }
         };
 
+        window.sendWecomTestNow = async () => {
+            const btn = document.getElementById('wecomTestSendBtn');
+            if (btn) {
+                btn.disabled = true;
+                btn.classList.add('opacity-60');
+            }
+            try {
+                const now = window.getNow ? window.getNow() : new Date();
+                const hh = String(now.getHours()).padStart(2, '0');
+                const mm = String(now.getMinutes()).padStart(2, '0');
+                const ss = String(now.getSeconds()).padStart(2, '0');
+                const testText = `🔔【測試提醒】\n✅ 企業微信提醒通道連線正常！\n🕒 測試時間：${hh}:${mm}:${ss}\n（此為手動測試訊息，不影響正式排程）`;
+                const ok = await window.sendWecomNotification(testText, []);
+                if (ok) {
+                    window.showToast?.('✅ 測試訊息已送出，請查看企業微信群組！');
+                }
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.classList.remove('opacity-60');
+                }
+            }
+        };
+
         window.saveWecomFormatFromModal = () => {
             // 若上方新增表單有填寫內容但尚未按「加入」，儲存時自動幫使用者一併加入
             const pendingMsg = (document.getElementById('wecomNewMessage')?.value || '').trim();
@@ -2921,7 +2945,9 @@ const prevScrollTop = bodyEl.scrollTop;
 
                     <div class="px-4 py-2.5 border-t border-[#e8e2d6] bg-white shrink-0" style="padding-bottom: max(0.625rem, env(safe-area-inset-bottom));">
                         <div class="w-full flex items-center justify-between gap-2">
-                            <span class="text-[10.5px] font-bold text-slate-400">儲存後會自動同步至雲端</span>
+                            <button id="wecomTestSendBtn" type="button" onclick="window.sendWecomTestNow()" class="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-black cursor-pointer transition-colors active:scale-95 flex items-center gap-1 shrink-0" title="發送一則測試訊息到企業微信群組（不影響正式排程）">
+                                <i data-lucide="send" class="w-3.5 h-3.5"></i><span>測試發送</span>
+                            </button>
                             <div class="flex items-center gap-2">
                                 <button type="button" onclick="window.closeWecomFormatModal()" class="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-bold cursor-pointer transition-colors">取消</button>
                                 <button type="button" onclick="window.saveWecomFormatFromModal()" class="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-xs cursor-pointer transition-colors active:scale-95">儲存設定</button>

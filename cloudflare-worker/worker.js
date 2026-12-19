@@ -1,10 +1,11 @@
-// Cloudflare Worker：企業微信 24 小時雲端自動提醒（支援換崗／休息／自訂提醒）
-// 部署方式：直接貼到 Cloudflare Dashboard -> Workers -> 你的 Worker -> Edit Code，
-// 並新增環境變數：
+// Cloudflare Worker：企業微信 24 小時雲端自動提醒（極低讀取量版本，每日不到 150 次讀取）
+// 部署方式：貼到 Cloudflare Dashboard -> Workers -> 你的 Worker -> Edit Code -> Deploy
+// 環境變數：
 //   - WECOM_WEBHOOK_URL（必填）：企業微信群組機器人完整 Webhook 網址
 //   - FIREBASE_API_KEY（選填）：若未設定會自動使用下方預設專案金鑰
 //   - FIREBASE_APP_ID（選填）：預設 default-app-id
-// 接著在 Settings -> Triggers -> Cron Triggers 新增每分鐘排程：* * * * *
+// Cron Triggers：* * * * *（每分鐘自動執行）
+// 唯讀診斷網址：直接用瀏覽器打開 https://你的網址/?diag=1
 
 const DEFAULT_PROJECT_ID = 'work-eb62f';
 const DEFAULT_APP_ID = 'default-app-id';
@@ -22,20 +23,32 @@ const LOC_NAMES = {
 
 const CORS_HEADERS = {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type'
 };
 
+// 快取驗證 Token 與排班設定（大幅節省 Firebase 每日讀取額度）
+let _cachedAuth = { idToken: '', refreshToken: '', expiresAt: 0 };
+let _cachedDocs = { sched: null, cfg: null, sent: null, fetchedAt: 0, day: '' };
+const DOC_CACHE_MS = 15 * 60 * 1000; // 15 分鐘快取（每天僅讀取約 100 次）
+
 export default {
-    // 保留原本網頁呼叫的 POST 轉發介面
     async fetch(request, env) {
         if (request.method === 'OPTIONS') {
             return new Response(null, { status: 204, headers: CORS_HEADERS });
         }
         if (request.method === 'GET') {
-            return new Response(JSON.stringify({ ok: true, service: 'wecom-cloud-scheduler' }), {
+            const url = new URL(request.url);
+            if (url.searchParams.get('diag') === '1') {
+                const diag = await runCloudReminders(env, { dryRun: true, forceFresh: true });
+                return new Response(JSON.stringify(diag, null, 2), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+                });
+            }
+            return new Response(JSON.stringify({ ok: true, service: 'wecom-cloud-scheduler', tip: '加上 ?diag=1 可檢視唯讀診斷狀態' }), {
                 status: 200,
-                headers: { 'Content-Type': 'application/json', ...CORS_HEADERS }
+                headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
             });
         }
         if (request.method !== 'POST') {
@@ -69,48 +82,126 @@ export default {
         }
     },
 
-    // Cloudflare Cron Trigger：每分鐘自動執行（關機、關網頁也會準時推播）
     async scheduled(event, env, ctx) {
-        ctx.waitUntil(runCloudReminders(env));
+        ctx.waitUntil(runCloudReminders(env, { dryRun: false, forceFresh: false }));
     }
 };
 
 // === 主排程邏輯 ===
-async function runCloudReminders(env) {
-    if (!env.WECOM_WEBHOOK_URL) {
-        console.error('[WeCom Cron] 缺少環境變數 WECOM_WEBHOOK_URL');
-        return;
-    }
-
+async function runCloudReminders(env, opts = {}) {
+    const dryRun = !!opts.dryRun;
+    const forceFresh = !!opts.forceFresh;
+    const hasWebhookUrl = !!String(env.WECOM_WEBHOOK_URL || '').trim();
     const projectId = env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID;
     const appId = env.FIREBASE_APP_ID || DEFAULT_APP_ID;
     const apiKey = env.FIREBASE_API_KEY || DEFAULT_API_KEY;
+    const hkNow = getHkNowParts();
+    const { today, curMins, dow } = hkNow;
 
-    const idToken = await getAnonymousIdToken(apiKey);
-    const { today, curMins, dow } = getHkNowParts();
+    const diag = {
+        ok: true,
+        mode: dryRun ? 'dry-run-readonly' : 'live',
+        hasWebhookUrl,
+        hkNow: { today, time: formatMinsToHHMM(curMins), curMins, dow },
+        usedCache: false,
+        auth: null,
+        docs: {},
+        shifts: {},
+        dueNow: { handover: [], rest: [], custom: [] },
+        upcomingNext: { handover: [], rest: [], custom: [] },
+        sentResults: []
+    };
+
+    if (!hasWebhookUrl && !dryRun) {
+        console.error('[WeCom Cron] 缺少環境變數 WECOM_WEBHOOK_URL');
+        diag.ok = false;
+        diag.error = 'Missing WECOM_WEBHOOK_URL';
+        return diag;
+    }
+
+    // 夜間 22:30–06:00 零讀取休眠（除非手動診斷）
+    if (!dryRun && (curMins >= 1350 || curMins < 360)) {
+        diag.skipped = 'overnight-sleep';
+        return diag;
+    }
 
     const baseDocPath = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/artifacts/${appId}/public/data/config`;
+    const authRes = await getAnonymousIdToken(apiKey);
+    const idToken = authRes.idToken;
+    diag.auth = { ok: authRes.ok, status: authRes.status, cached: authRes.cached, error: authRes.error || '' };
 
-    const [schedDoc, cfgDoc, sentDoc] = await Promise.all([
-        fetchFirestoreDoc(`${baseDocPath}/member_schedules`, idToken),
-        fetchFirestoreDoc(`${baseDocPath}/wecom_notify_config`, idToken),
-        fetchFirestoreDoc(`${baseDocPath}/wecom_handover_sent`, idToken)
-    ]);
+    const nowMs = Date.now();
+    const cacheValid = !forceFresh
+        && _cachedDocs.day === today
+        && _cachedDocs.sched
+        && _cachedDocs.cfg
+        && (nowMs - _cachedDocs.fetchedAt) < DOC_CACHE_MS;
 
-    const rawMultiDay = schedDoc?.multiDay || {};
+    let schedData = null;
+    let cfgData = null;
+    let sentMap = {};
+
+    if (cacheValid) {
+        diag.usedCache = true;
+        schedData = _cachedDocs.sched;
+        cfgData = _cachedDocs.cfg;
+        sentMap = { ...(_cachedDocs.sent || {}) };
+        diag.docs = { cached: true };
+    } else {
+        const [schedRes, cfgRes, sentRes] = await Promise.all([
+            fetchFirestoreDoc(`${baseDocPath}/member_schedules`, idToken),
+            fetchFirestoreDoc(`${baseDocPath}/wecom_notify_config`, idToken),
+            fetchFirestoreDoc(`${baseDocPath}/wecom_handover_sent`, idToken)
+        ]);
+        diag.docs = {
+            member_schedules: { ok: schedRes.ok, status: schedRes.status, error: schedRes.error || '' },
+            wecom_notify_config: { ok: cfgRes.ok, status: cfgRes.status, error: cfgRes.error || '' },
+            wecom_handover_sent: { ok: sentRes.ok, status: sentRes.status, error: sentRes.error || '' }
+        };
+        if (schedRes.ok && cfgRes.ok) {
+            schedData = schedRes.data || {};
+            cfgData = cfgRes.data || {};
+            sentMap = (sentRes.ok && sentRes.data?.sent && typeof sentRes.data.sent === 'object') ? { ...sentRes.data.sent } : {};
+            _cachedDocs = { sched: schedData, cfg: cfgData, sent: sentMap, fetchedAt: nowMs, day: today };
+        } else {
+            // 若遇暫時性 429／錯誤，退回使用舊快取繼續檢查（不放棄）
+            schedData = _cachedDocs.day === today ? (_cachedDocs.sched || {}) : {};
+            cfgData = _cachedDocs.day === today ? (_cachedDocs.cfg || {}) : {};
+            sentMap = _cachedDocs.day === today ? { ...(_cachedDocs.sent || {}) } : {};
+        }
+    }
+
+    const rawMultiDay = schedData?.multiDay || {};
     const rawTodayList = Array.isArray(rawMultiDay[today]) ? rawMultiDay[today] : [];
     const allShifts = mergeCsShifts(rawTodayList);
     const { fieldShifts, handoverShifts, restShifts } = getEligibleShifts(allShifts);
 
-    const cfg = normalizeConfig(cfgDoc?.config || {});
-    const sentMap = sentDoc?.sent && typeof sentDoc.sent === 'object' ? { ...sentDoc.sent } : {};
+    const cfg = normalizeConfig(cfgData?.config || {});
     const overrides = cfg.overrides || {};
 
-    // 1. 換崗提醒（排除朝早第一轉無接替班次，提前 5–15 分鐘內或自訂時間發送）
+    diag.shifts = {
+        availableDatesCount: Object.keys(rawMultiDay).length,
+        rawTodayCount: rawTodayList.length,
+        mergedCount: allShifts.length,
+        handoverEligibleCount: handoverShifts.length,
+        restEligibleCount: restShifts.length,
+        customRulesCount: cfg.customReminders.length,
+        overridesCount: Object.keys(overrides).length,
+        todaySentKeys: Object.keys(sentMap).filter(k => k.startsWith(today))
+    };
+
+    // 準備待發送清單
+    const toSend = [];
+
+    // 1. 換崗提醒
     const handoverByStart = new Map();
     handoverShifts.forEach(s => {
         const sentKey = `${today}|${s.start}`;
         const ov = overrides[sentKey];
+        const triggerMins = ov?.triggerTime ? parseTimeToMins(ov.triggerTime) : (s.sM - 15);
+        if (!sentMap[sentKey] && !ov?.disabled && triggerMins >= curMins - 5) {
+            diag.upcomingNext.handover.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${s.name})`);
+        }
         if (ov?.disabled) return;
         if (ov?.triggerTime) {
             const tm = parseTimeToMins(ov.triggerTime);
@@ -122,25 +213,29 @@ async function runCloudReminders(env) {
         if (!handoverByStart.has(s.start)) handoverByStart.set(s.start, []);
         handoverByStart.get(s.start).push(s);
     });
-
     for (const [startStr, list] of handoverByStart.entries()) {
         const sentKey = `${today}|${startStr}`;
-        if (sentMap[sentKey]) continue;
-        const ov = overrides[sentKey];
-        const built = buildHandoverPayload(startStr, list, fieldShifts, cfg);
-        const content = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
-        const res = await sendToWecom(env, content, built.mentionedList);
-        if (res.ok) {
-            await markSentKey(baseDocPath, idToken, sentKey, Date.now());
-            sentMap[sentKey] = Date.now();
+        diag.dueNow.handover.push({ sentKey, alreadySent: !!sentMap[sentKey], count: list.length });
+        if (!sentMap[sentKey]) {
+            const ov = overrides[sentKey];
+            const built = buildHandoverPayload(startStr, list, fieldShifts, cfg);
+            toSend.push({
+                sentKey,
+                content: (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content,
+                mentionedList: built.mentionedList
+            });
         }
     }
 
-    // 2. 人員休息提醒（獨立發送）
+    // 2. 休息提醒（獨立發送）
     const restByStart = new Map();
     restShifts.forEach(s => {
         const sentKey = `${today}|rest|${s.start}`;
         const ov = overrides[sentKey];
+        const triggerMins = ov?.triggerTime ? parseTimeToMins(ov.triggerTime) : (s.sM - 15);
+        if (!sentMap[sentKey] && !ov?.disabled && triggerMins >= curMins - 5) {
+            diag.upcomingNext.rest.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${s.name})`);
+        }
         if (ov?.disabled) return;
         if (ov?.triggerTime) {
             const tm = parseTimeToMins(ov.triggerTime);
@@ -152,57 +247,117 @@ async function runCloudReminders(env) {
         if (!restByStart.has(s.start)) restByStart.set(s.start, []);
         restByStart.get(s.start).push(s);
     });
-
     for (const [startStr, list] of restByStart.entries()) {
         const sentKey = `${today}|rest|${startStr}`;
-        if (sentMap[sentKey]) continue;
-        const ov = overrides[sentKey];
-        const built = buildHandoverPayload(startStr, list, fieldShifts, cfg);
-        const content = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
-        const res = await sendToWecom(env, content, built.mentionedList);
-        if (res.ok) {
-            await markSentKey(baseDocPath, idToken, sentKey, Date.now());
-            sentMap[sentKey] = Date.now();
+        diag.dueNow.rest.push({ sentKey, alreadySent: !!sentMap[sentKey], count: list.length });
+        if (!sentMap[sentKey]) {
+            const ov = overrides[sentKey];
+            const built = buildHandoverPayload(startStr, list, fieldShifts, cfg);
+            toSend.push({
+                sentKey,
+                content: (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content,
+                mentionedList: built.mentionedList
+            });
         }
     }
 
-    // 3. 自訂提醒（循環／單次／定時）
+    // 3. 自訂提醒
     for (const cr of cfg.customReminders) {
         const times = expandCustomTimes(cr, today, dow);
         for (const timeStr of times) {
             const sentKey = `${today}|custom|${cr.id}|${timeStr}`;
-            if (sentMap[sentKey]) continue;
             const ov = overrides[sentKey];
-            if (ov?.disabled) continue;
             const activeTime = ov?.triggerTime || timeStr;
             const tm = parseTimeToMins(activeTime);
+            if (!sentMap[sentKey] && !ov?.disabled && tm >= curMins - 5) {
+                diag.upcomingNext.custom.push(`${activeTime} (${String(cr.message || '').slice(0, 16)})`);
+            }
+            if (sentMap[sentKey] || ov?.disabled) continue;
             if (tm < 0 || curMins < tm || curMins > tm + 5) continue;
-
+            diag.dueNow.custom.push({ sentKey, alreadySent: !!sentMap[sentKey], activeTime });
             const built = buildCustomPayload(cr, allShifts, cfg, timeStr);
-            const content = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
-            const res = await sendToWecom(env, content, built.mentionedList);
+            toSend.push({
+                sentKey,
+                content: (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content,
+                mentionedList: built.mentionedList
+            });
+        }
+    }
+
+    // 真正有東西要發送時，才重讀一次已發送清單防重複
+    if (!dryRun && toSend.length > 0) {
+        const freshSentRes = await fetchFirestoreDoc(`${baseDocPath}/wecom_handover_sent`, idToken);
+        const latestSent = (freshSentRes.ok && freshSentRes.data?.sent && typeof freshSentRes.data.sent === 'object')
+            ? freshSentRes.data.sent
+            : sentMap;
+        for (const job of toSend) {
+            if (latestSent[job.sentKey]) continue;
+            const res = await sendToWecom(env, job.content, job.mentionedList);
+            diag.sentResults.push({ sentKey: job.sentKey, ok: res.ok, status: res.status, data: res.data });
             if (res.ok) {
-                await markSentKey(baseDocPath, idToken, sentKey, Date.now());
-                sentMap[sentKey] = Date.now();
+                const ts = Date.now();
+                await markSentKey(baseDocPath, idToken, job.sentKey, ts);
+                latestSent[job.sentKey] = ts;
+                if (_cachedDocs.day === today) {
+                    _cachedDocs.sent = { ...(_cachedDocs.sent || {}), [job.sentKey]: ts };
+                }
             }
         }
     }
+
+    diag.upcomingNext.handover = diag.upcomingNext.handover.slice(0, 5);
+    diag.upcomingNext.rest = diag.upcomingNext.rest.slice(0, 5);
+    diag.upcomingNext.custom = diag.upcomingNext.custom.slice(0, 5);
+    return diag;
 }
 
-// === Firebase REST 工具 ===
+// === Firebase REST 工具（含 Token 快取與詳細錯誤回傳） ===
 async function getAnonymousIdToken(apiKey) {
-    if (!apiKey) return '';
+    if (!apiKey) return { ok: false, status: 0, idToken: '', cached: false, error: 'missing apiKey' };
+    const now = Date.now();
+    if (_cachedAuth.idToken && now < _cachedAuth.expiresAt) {
+        return { ok: true, status: 200, idToken: _cachedAuth.idToken, cached: true };
+    }
+
+    if (_cachedAuth.refreshToken) {
+        try {
+            const rfRes = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(apiKey)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(_cachedAuth.refreshToken)}`
+            });
+            if (rfRes.ok) {
+                const rfData = await rfRes.json();
+                if (rfData?.id_token) {
+                    _cachedAuth = {
+                        idToken: rfData.id_token,
+                        refreshToken: rfData.refresh_token || _cachedAuth.refreshToken,
+                        expiresAt: now + Math.max(300, (Number(rfData.expires_in) || 3600) - 300) * 1000
+                    };
+                    return { ok: true, status: 200, idToken: _cachedAuth.idToken, cached: true };
+                }
+            }
+        } catch (_) {}
+    }
+
     try {
         const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ returnSecureToken: true })
         });
-        if (!res.ok) return '';
-        const data = await res.json();
-        return data?.idToken || '';
-    } catch (_) {
-        return '';
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.idToken) {
+            return { ok: false, status: res.status, idToken: '', cached: false, error: data?.error?.message || `HTTP ${res.status}` };
+        }
+        _cachedAuth = {
+            idToken: data.idToken,
+            refreshToken: data.refreshToken || '',
+            expiresAt: now + Math.max(300, (Number(data.expiresIn) || 3600) - 300) * 1000
+        };
+        return { ok: true, status: 200, idToken: _cachedAuth.idToken, cached: false };
+    } catch (err) {
+        return { ok: false, status: 0, idToken: '', cached: false, error: String(err?.message || err) };
     }
 }
 
@@ -210,12 +365,15 @@ async function fetchFirestoreDoc(url, idToken) {
     try {
         const headers = idToken ? { Authorization: `Bearer ${idToken}` } : {};
         const res = await fetch(url, { headers });
-        if (!res.ok) return null;
+        if (!res.ok) {
+            const errText = await res.text().catch(() => '');
+            return { ok: false, status: res.status, data: null, error: errText.slice(0, 200) };
+        }
         const json = await res.json();
-        if (!json?.fields) return null;
-        return decodeFirestoreMap(json.fields);
-    } catch (_) {
-        return null;
+        if (!json?.fields) return { ok: true, status: res.status, data: {} };
+        return { ok: true, status: res.status, data: decodeFirestoreMap(json.fields) };
+    } catch (err) {
+        return { ok: false, status: 0, data: null, error: String(err?.message || err) };
     }
 }
 

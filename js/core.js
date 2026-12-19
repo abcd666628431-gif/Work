@@ -6260,12 +6260,16 @@ if (_galleryChanged) {
                 const LOG_RETENTION_MS = 5 * 24 * 60 * 60 * 1000;
                 const cutoffTs = Date.now() - LOG_RETENTION_MS;
                 const logColRef = collection(db, 'artifacts', appId, 'public', 'data', 'gallery_logs');
-                const logQuery = query(logColRef, where('timestamp', '>=', cutoffTs), orderBy('timestamp', 'desc'), limit(800));
+                const logQuery = query(logColRef, where('timestamp', '>=', cutoffTs), orderBy('timestamp', 'desc'), limit(200));
 
-                if (!window._didPruneCloudOldLogs) {
+                const todayPruneKey = getNowInputStrs().date;
+                let lastPruneDay = '';
+                try { lastPruneDay = localStorage.getItem('work_last_cloud_log_prune_day') || ''; } catch (_) {}
+                if (!window._didPruneCloudOldLogs && lastPruneDay !== todayPruneKey) {
                     window._didPruneCloudOldLogs = true;
                     const expiredLogQuery = query(logColRef, where('timestamp', '<', cutoffTs), limit(400));
                     getDocs(expiredLogQuery).then(expSnap => {
+                        try { localStorage.setItem('work_last_cloud_log_prune_day', todayPruneKey); } catch (_) {}
                         if (expSnap.empty) return;
                         const batch = writeBatch(db);
                         expSnap.forEach(d => batch.delete(d.ref));
