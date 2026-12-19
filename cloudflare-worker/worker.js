@@ -1,15 +1,14 @@
-// Cloudflare Worker：企業微信 24 小時雲端自動提醒（極低讀取量版本，每日不到 150 次讀取）
+// Cloudflare Worker：企業微信 24 小時雲端自動提醒（零 Firebase 讀取版，使用 Cloudflare 免費 KV 儲存空間）
 // 部署方式：貼到 Cloudflare Dashboard -> Workers -> 你的 Worker -> Edit Code -> Deploy
-// 環境變數：
-//   - WECOM_WEBHOOK_URL（必填）：企業微信群組機器人完整 Webhook 網址
-//   - FIREBASE_API_KEY（選填）：若未設定會自動使用下方預設專案金鑰
-//   - FIREBASE_APP_ID（選填）：預設 default-app-id
-// Cron Triggers：* * * * *（每分鐘自動執行）
+// 必填設定（一次性設定完畢後即全自動運作）：
+//   1. 環境變數：WECOM_WEBHOOK_URL ＝ 企業微信群組機器人完整 Webhook 網址
+//   2. KV 綁定（Bindings）：變數名稱填 REMINDER_KV，選擇你建立的免費 KV 儲存空間
+//   3. Cron Triggers：* * * * *（每分鐘自動檢查）
 // 唯讀診斷網址：直接用瀏覽器打開 https://你的網址/?diag=1
 
-const DEFAULT_PROJECT_ID = 'work-eb62f';
-const DEFAULT_APP_ID = 'default-app-id';
-const DEFAULT_API_KEY = 'AIzaSyBsdBYBeJYqgeDDxF39lZ0pr785SMnwvJs';
+const KV_SNAPSHOT_KEY = 'reminder_snapshot_v1';
+const KV_SENT_KEY = 'sent_log_v1';
+const SENT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 const LOC_NAMES = {
     pt_1: '客服室',
@@ -27,85 +26,220 @@ const CORS_HEADERS = {
     'Access-Control-Allow-Headers': 'Content-Type'
 };
 
-// 快取驗證 Token 與排班設定（大幅節省 Firebase 每日讀取額度）
-let _cachedAuth = { idToken: '', refreshToken: '', expiresAt: 0 };
-let _cachedDocs = { sched: null, cfg: null, sent: null, fetchedAt: 0, day: '' };
-const DOC_CACHE_MS = 15 * 60 * 1000; // 15 分鐘快取（每天僅讀取約 100 次）
+// 記憶體快取（減少重複寫入與同實例防重）
+let _lastSyncSig = '';
+let _memSentMap = {};
 
 export default {
     async fetch(request, env) {
         if (request.method === 'OPTIONS') {
             return new Response(null, { status: 204, headers: CORS_HEADERS });
         }
+        const url = new URL(request.url);
+
         if (request.method === 'GET') {
-            const url = new URL(request.url);
             if (url.searchParams.get('diag') === '1') {
-                const diag = await runCloudReminders(env, { dryRun: true, forceFresh: true });
-                return new Response(JSON.stringify(diag, null, 2), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
-                });
+                const diag = await runCloudReminders(env, { dryRun: true });
+                return jsonResponse(diag, 200);
             }
-            return new Response(JSON.stringify({ ok: true, service: 'wecom-cloud-scheduler', tip: '加上 ?diag=1 可檢視唯讀診斷狀態' }), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
-            });
+            if (url.pathname === '/sent-status' || url.searchParams.get('sent') === '1') {
+                const hasKv = !!env.REMINDER_KV;
+                const sentMap = await readSentMap(env);
+                const snap = await readSnapshot(env);
+                return jsonResponse({
+                    ok: true,
+                    hasKv,
+                    snapshotUpdatedAt: snap?.updatedAt || 0,
+                    sent: sentMap
+                }, 200);
+            }
+            return jsonResponse({
+                ok: true,
+                service: 'wecom-cloud-scheduler-kv',
+                hasKv: !!env.REMINDER_KV,
+                hasWebhookUrl: !!String(env.WECOM_WEBHOOK_URL || '').trim(),
+                tip: '加上 ?diag=1 可檢視唯讀診斷狀態'
+            }, 200);
         }
+
         if (request.method !== 'POST') {
-            return new Response(JSON.stringify({ ok: false, error: 'Method Not Allowed' }), {
-                status: 405,
-                headers: { 'Content-Type': 'application/json', ...CORS_HEADERS }
-            });
+            return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405);
         }
+
         try {
             const body = await request.json();
+
+            // 1. 網頁自動同步班表與提醒設定到 Cloudflare KV（不需手動）
+            if (url.pathname === '/sync-reminders' || body?.action === 'sync') {
+                return await handleSyncReminders(env, body);
+            }
+
+            // 2. 直接發送訊息（供「測試發送」或網頁備援發送使用，支援 dedupeKey 防重複）
             const content = String(body?.content || '').trim();
             const mentioned = Array.isArray(body?.mentioned_list)
                 ? body.mentioned_list.map(v => String(v || '').trim()).filter(Boolean)
                 : [];
+            const dedupeKey = String(body?.dedupeKey || '').trim();
+
             if (!content) {
-                return new Response(JSON.stringify({ errcode: -1, errmsg: 'empty content' }), {
-                    status: 400,
-                    headers: { 'Content-Type': 'application/json', ...CORS_HEADERS }
-                });
+                return jsonResponse({ errcode: -1, errmsg: 'empty content' }, 400);
             }
+
+            if (dedupeKey) {
+                const sentMap = await readSentMap(env);
+                if (sentMap[dedupeKey] || _memSentMap[dedupeKey]) {
+                    return jsonResponse({ errcode: 0, errmsg: 'already_sent', duplicate: true }, 200);
+                }
+                const res = await sendToWecom(env, content, mentioned);
+                if (res.ok) {
+                    const ts = Date.now();
+                    _memSentMap[dedupeKey] = ts;
+                    sentMap[dedupeKey] = ts;
+                    await writeSentMap(env, sentMap);
+                }
+                return jsonResponse(res.data, res.status);
+            }
+
             const res = await sendToWecom(env, content, mentioned);
-            return new Response(JSON.stringify(res.data), {
-                status: res.status,
-                headers: { 'Content-Type': 'application/json', ...CORS_HEADERS }
-            });
+            return jsonResponse(res.data, res.status);
         } catch (err) {
-            return new Response(JSON.stringify({ errcode: -1, errmsg: String(err?.message || err) }), {
-                status: 500,
-                headers: { 'Content-Type': 'application/json', ...CORS_HEADERS }
-            });
+            return jsonResponse({ errcode: -1, errmsg: String(err?.message || err) }, 500);
         }
     },
 
     async scheduled(event, env, ctx) {
-        ctx.waitUntil(runCloudReminders(env, { dryRun: false, forceFresh: false }));
+        ctx.waitUntil(runCloudReminders(env, { dryRun: false }));
     }
 };
 
-// === 主排程邏輯 ===
+function jsonResponse(payload, status = 200) {
+    return new Response(JSON.stringify(payload, null, 2), {
+        status,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+    });
+}
+
+// === KV 讀寫工具 ===
+async function readSnapshot(env) {
+    if (!env.REMINDER_KV) return null;
+    try {
+        const raw = await env.REMINDER_KV.get(KV_SNAPSHOT_KEY, 'json');
+        return (raw && typeof raw === 'object') ? raw : null;
+    } catch (err) {
+        console.warn('[WeCom KV] 讀取提醒快照失敗：', err);
+        return null;
+    }
+}
+
+async function readSentMap(env) {
+    if (!env.REMINDER_KV) return { ..._memSentMap };
+    try {
+        const raw = await env.REMINDER_KV.get(KV_SENT_KEY, 'json');
+        const map = (raw && typeof raw === 'object') ? { ..._memSentMap, ...raw } : { ..._memSentMap };
+        return pruneSentMap(map);
+    } catch (err) {
+        console.warn('[WeCom KV] 讀取已發送紀錄失敗：', err);
+        return { ..._memSentMap };
+    }
+}
+
+async function writeSentMap(env, map) {
+    const cleaned = pruneSentMap(map);
+    _memSentMap = cleaned;
+    if (!env.REMINDER_KV) return false;
+    try {
+        await env.REMINDER_KV.put(KV_SENT_KEY, JSON.stringify(cleaned));
+        return true;
+    } catch (err) {
+        console.warn('[WeCom KV] 寫入已發送紀錄失敗：', err);
+        return false;
+    }
+}
+
+function pruneSentMap(map) {
+    const now = Date.now();
+    const out = {};
+    for (const [k, ts] of Object.entries(map || {})) {
+        const n = Number(ts) || 0;
+        if (n > 0 && (now - n) <= SENT_KEEP_MS) {
+            out[k] = n;
+        }
+    }
+    return out;
+}
+
+// === 網頁自動同步處理 ===
+async function handleSyncReminders(env, body) {
+    const hasKv = !!env.REMINDER_KV;
+    const sentMap = await readSentMap(env);
+    if (!hasKv) {
+        return jsonResponse({
+            ok: false,
+            hasKv: false,
+            error: '尚未在 Cloudflare 綁定 REMINDER_KV 儲存空間',
+            sent: sentMap
+        }, 200);
+    }
+
+    const schedules = (body?.schedules && typeof body.schedules === 'object') ? body.schedules : {};
+    const config = normalizeConfig(body?.config || {});
+    const signature = String(body?.signature || '').trim() || JSON.stringify({ schedules, config });
+
+    if (_lastSyncSig && _lastSyncSig === signature) {
+        return jsonResponse({ ok: true, hasKv: true, unchanged: true, sent: sentMap }, 200);
+    }
+
+    const existing = await readSnapshot(env);
+    if (existing && existing.signature === signature) {
+        _lastSyncSig = signature;
+        return jsonResponse({
+            ok: true,
+            hasKv: true,
+            unchanged: true,
+            updatedAt: existing.updatedAt || 0,
+            sent: sentMap
+        }, 200);
+    }
+
+    const snapshot = {
+        updatedAt: Date.now(),
+        signature,
+        schedules,
+        config
+    };
+    await env.REMINDER_KV.put(KV_SNAPSHOT_KEY, JSON.stringify(snapshot));
+    _lastSyncSig = signature;
+
+    return jsonResponse({
+        ok: true,
+        hasKv: true,
+        updated: true,
+        updatedAt: snapshot.updatedAt,
+        datesCount: Object.keys(schedules).length,
+        sent: sentMap
+    }, 200);
+}
+
+// === 主排程邏輯（完全不讀取 Firebase） ===
 async function runCloudReminders(env, opts = {}) {
     const dryRun = !!opts.dryRun;
-    const forceFresh = !!opts.forceFresh;
     const hasWebhookUrl = !!String(env.WECOM_WEBHOOK_URL || '').trim();
-    const projectId = env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID;
-    const appId = env.FIREBASE_APP_ID || DEFAULT_APP_ID;
-    const apiKey = env.FIREBASE_API_KEY || DEFAULT_API_KEY;
+    const hasKv = !!env.REMINDER_KV;
     const hkNow = getHkNowParts();
     const { today, curMins, dow } = hkNow;
 
     const diag = {
         ok: true,
-        mode: dryRun ? 'dry-run-readonly' : 'live',
+        mode: dryRun ? 'kv-dry-run-readonly' : 'kv-live',
+        firebaseReads: 0,
         hasWebhookUrl,
+        hasKv,
         hkNow: { today, time: formatMinsToHHMM(curMins), curMins, dow },
-        usedCache: false,
-        auth: null,
-        docs: {},
+        snapshot: {
+            exists: false,
+            updatedAt: '',
+            availableDates: []
+        },
         shifts: {},
         dueNow: { handover: [], rest: [], custom: [] },
         upcomingNext: { handover: [], rest: [], custom: [] },
@@ -113,74 +247,47 @@ async function runCloudReminders(env, opts = {}) {
     };
 
     if (!hasWebhookUrl && !dryRun) {
-        console.error('[WeCom Cron] 缺少環境變數 WECOM_WEBHOOK_URL');
         diag.ok = false;
         diag.error = 'Missing WECOM_WEBHOOK_URL';
         return diag;
     }
 
-    // 夜間 22:30–06:00 零讀取休眠（除非手動診斷）
+    if (!hasKv) {
+        diag.ok = false;
+        diag.error = '尚未綁定 REMINDER_KV（請至 Cloudflare Worker Settings -> Bindings 新增 KV 綁定，名稱填 REMINDER_KV）';
+        return diag;
+    }
+
+    // 夜間 22:30–06:00 休眠（除非手動診斷）
     if (!dryRun && (curMins >= 1350 || curMins < 360)) {
         diag.skipped = 'overnight-sleep';
         return diag;
     }
 
-    const baseDocPath = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/artifacts/${appId}/public/data/config`;
-    const authRes = await getAnonymousIdToken(apiKey);
-    const idToken = authRes.idToken;
-    diag.auth = { ok: authRes.ok, status: authRes.status, cached: authRes.cached, error: authRes.error || '' };
-
-    const nowMs = Date.now();
-    const cacheValid = !forceFresh
-        && _cachedDocs.day === today
-        && _cachedDocs.sched
-        && _cachedDocs.cfg
-        && (nowMs - _cachedDocs.fetchedAt) < DOC_CACHE_MS;
-
-    let schedData = null;
-    let cfgData = null;
-    let sentMap = {};
-
-    if (cacheValid) {
-        diag.usedCache = true;
-        schedData = _cachedDocs.sched;
-        cfgData = _cachedDocs.cfg;
-        sentMap = { ...(_cachedDocs.sent || {}) };
-        diag.docs = { cached: true };
-    } else {
-        const [schedRes, cfgRes, sentRes] = await Promise.all([
-            fetchFirestoreDoc(`${baseDocPath}/member_schedules`, idToken),
-            fetchFirestoreDoc(`${baseDocPath}/wecom_notify_config`, idToken),
-            fetchFirestoreDoc(`${baseDocPath}/wecom_handover_sent`, idToken)
-        ]);
-        diag.docs = {
-            member_schedules: { ok: schedRes.ok, status: schedRes.status, error: schedRes.error || '' },
-            wecom_notify_config: { ok: cfgRes.ok, status: cfgRes.status, error: cfgRes.error || '' },
-            wecom_handover_sent: { ok: sentRes.ok, status: sentRes.status, error: sentRes.error || '' }
-        };
-        if (schedRes.ok && cfgRes.ok) {
-            schedData = schedRes.data || {};
-            cfgData = cfgRes.data || {};
-            sentMap = (sentRes.ok && sentRes.data?.sent && typeof sentRes.data.sent === 'object') ? { ...sentRes.data.sent } : {};
-            _cachedDocs = { sched: schedData, cfg: cfgData, sent: sentMap, fetchedAt: nowMs, day: today };
-        } else {
-            // 若遇暫時性 429／錯誤，退回使用舊快取繼續檢查（不放棄）
-            schedData = _cachedDocs.day === today ? (_cachedDocs.sched || {}) : {};
-            cfgData = _cachedDocs.day === today ? (_cachedDocs.cfg || {}) : {};
-            sentMap = _cachedDocs.day === today ? { ...(_cachedDocs.sent || {}) } : {};
-        }
+    const snap = await readSnapshot(env);
+    if (!snap) {
+        diag.snapshot.exists = false;
+        diag.error = 'KV 尚未收到網頁同步資料，請打開一次網頁即會自動同步';
+        return diag;
     }
 
-    const rawMultiDay = schedData?.multiDay || {};
-    const rawTodayList = Array.isArray(rawMultiDay[today]) ? rawMultiDay[today] : [];
+    const rawSchedules = (snap.schedules && typeof snap.schedules === 'object') ? snap.schedules : {};
+    const availableDates = Object.keys(rawSchedules).sort();
+    diag.snapshot = {
+        exists: true,
+        updatedAt: snap.updatedAt ? formatHkTimestamp(snap.updatedAt) : '',
+        availableDates
+    };
+
+    const rawTodayList = Array.isArray(rawSchedules[today]) ? rawSchedules[today] : [];
     const allShifts = mergeCsShifts(rawTodayList);
     const { fieldShifts, handoverShifts, restShifts } = getEligibleShifts(allShifts);
 
-    const cfg = normalizeConfig(cfgData?.config || {});
+    const cfg = normalizeConfig(snap.config || {});
     const overrides = cfg.overrides || {};
+    const sentMap = await readSentMap(env);
 
     diag.shifts = {
-        availableDatesCount: Object.keys(rawMultiDay).length,
         rawTodayCount: rawTodayList.length,
         mergedCount: allShifts.length,
         handoverEligibleCount: handoverShifts.length,
@@ -190,7 +297,6 @@ async function runCloudReminders(env, opts = {}) {
         todaySentKeys: Object.keys(sentMap).filter(k => k.startsWith(today))
     };
 
-    // 準備待發送清單
     const toSend = [];
 
     // 1. 換崗提醒
@@ -284,24 +390,22 @@ async function runCloudReminders(env, opts = {}) {
         }
     }
 
-    // 真正有東西要發送時，才重讀一次已發送清單防重複
+    // 真正發送並寫入 KV 已發送紀錄
     if (!dryRun && toSend.length > 0) {
-        const freshSentRes = await fetchFirestoreDoc(`${baseDocPath}/wecom_handover_sent`, idToken);
-        const latestSent = (freshSentRes.ok && freshSentRes.data?.sent && typeof freshSentRes.data.sent === 'object')
-            ? freshSentRes.data.sent
-            : sentMap;
+        let dirty = false;
         for (const job of toSend) {
-            if (latestSent[job.sentKey]) continue;
+            if (sentMap[job.sentKey] || _memSentMap[job.sentKey]) continue;
             const res = await sendToWecom(env, job.content, job.mentionedList);
             diag.sentResults.push({ sentKey: job.sentKey, ok: res.ok, status: res.status, data: res.data });
             if (res.ok) {
                 const ts = Date.now();
-                await markSentKey(baseDocPath, idToken, job.sentKey, ts);
-                latestSent[job.sentKey] = ts;
-                if (_cachedDocs.day === today) {
-                    _cachedDocs.sent = { ...(_cachedDocs.sent || {}), [job.sentKey]: ts };
-                }
+                sentMap[job.sentKey] = ts;
+                _memSentMap[job.sentKey] = ts;
+                dirty = true;
             }
+        }
+        if (dirty) {
+            await writeSentMap(env, sentMap);
         }
     }
 
@@ -309,120 +413,6 @@ async function runCloudReminders(env, opts = {}) {
     diag.upcomingNext.rest = diag.upcomingNext.rest.slice(0, 5);
     diag.upcomingNext.custom = diag.upcomingNext.custom.slice(0, 5);
     return diag;
-}
-
-// === Firebase REST 工具（含 Token 快取與詳細錯誤回傳） ===
-async function getAnonymousIdToken(apiKey) {
-    if (!apiKey) return { ok: false, status: 0, idToken: '', cached: false, error: 'missing apiKey' };
-    const now = Date.now();
-    if (_cachedAuth.idToken && now < _cachedAuth.expiresAt) {
-        return { ok: true, status: 200, idToken: _cachedAuth.idToken, cached: true };
-    }
-
-    if (_cachedAuth.refreshToken) {
-        try {
-            const rfRes = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(apiKey)}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(_cachedAuth.refreshToken)}`
-            });
-            if (rfRes.ok) {
-                const rfData = await rfRes.json();
-                if (rfData?.id_token) {
-                    _cachedAuth = {
-                        idToken: rfData.id_token,
-                        refreshToken: rfData.refresh_token || _cachedAuth.refreshToken,
-                        expiresAt: now + Math.max(300, (Number(rfData.expires_in) || 3600) - 300) * 1000
-                    };
-                    return { ok: true, status: 200, idToken: _cachedAuth.idToken, cached: true };
-                }
-            }
-        } catch (_) {}
-    }
-
-    try {
-        const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ returnSecureToken: true })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.idToken) {
-            return { ok: false, status: res.status, idToken: '', cached: false, error: data?.error?.message || `HTTP ${res.status}` };
-        }
-        _cachedAuth = {
-            idToken: data.idToken,
-            refreshToken: data.refreshToken || '',
-            expiresAt: now + Math.max(300, (Number(data.expiresIn) || 3600) - 300) * 1000
-        };
-        return { ok: true, status: 200, idToken: _cachedAuth.idToken, cached: false };
-    } catch (err) {
-        return { ok: false, status: 0, idToken: '', cached: false, error: String(err?.message || err) };
-    }
-}
-
-async function fetchFirestoreDoc(url, idToken) {
-    try {
-        const headers = idToken ? { Authorization: `Bearer ${idToken}` } : {};
-        const res = await fetch(url, { headers });
-        if (!res.ok) {
-            const errText = await res.text().catch(() => '');
-            return { ok: false, status: res.status, data: null, error: errText.slice(0, 200) };
-        }
-        const json = await res.json();
-        if (!json?.fields) return { ok: true, status: res.status, data: {} };
-        return { ok: true, status: res.status, data: decodeFirestoreMap(json.fields) };
-    } catch (err) {
-        return { ok: false, status: 0, data: null, error: String(err?.message || err) };
-    }
-}
-
-async function markSentKey(baseDocPath, idToken, sentKey, ts) {
-    const escapedKey = '`' + String(sentKey).split('`').join('') + '`';
-    const fieldPath = `sent.${escapedKey}`;
-    const url = `${baseDocPath}/wecom_handover_sent?updateMask.fieldPaths=${encodeURIComponent(fieldPath)}`;
-    const headers = { 'Content-Type': 'application/json' };
-    if (idToken) headers.Authorization = `Bearer ${idToken}`;
-    const body = {
-        fields: {
-            sent: {
-                mapValue: {
-                    fields: {
-                        [sentKey]: { integerValue: String(Math.floor(ts)) }
-                    }
-                }
-            }
-        }
-    };
-    const res = await fetch(url, { method: 'PATCH', headers, body: JSON.stringify(body) });
-    if (!res.ok) {
-        console.warn('[WeCom Cron] 寫入已發送標記失敗：', res.status, await res.text().catch(() => ''));
-    }
-}
-
-function decodeFirestoreValue(v) {
-    if (!v || typeof v !== 'object') return undefined;
-    if ('stringValue' in v) return v.stringValue;
-    if ('booleanValue' in v) return v.booleanValue;
-    if ('integerValue' in v) return Number(v.integerValue);
-    if ('doubleValue' in v) return Number(v.doubleValue);
-    if ('nullValue' in v) return null;
-    if ('arrayValue' in v) {
-        const vals = v.arrayValue?.values;
-        return Array.isArray(vals) ? vals.map(decodeFirestoreValue) : [];
-    }
-    if ('mapValue' in v) {
-        return decodeFirestoreMap(v.mapValue?.fields || {});
-    }
-    return undefined;
-}
-
-function decodeFirestoreMap(fields) {
-    const out = {};
-    for (const [k, v] of Object.entries(fields || {})) {
-        out[k] = decodeFirestoreValue(v);
-    }
-    return out;
 }
 
 // === 企業微信發送 ===
@@ -462,6 +452,17 @@ function getHkNowParts() {
         curMins: hk.getUTCHours() * 60 + hk.getUTCMinutes(),
         dow: hk.getUTCDay()
     };
+}
+
+function formatHkTimestamp(ts) {
+    const hk = new Date(Number(ts) + 8 * 3600 * 1000);
+    const y = hk.getUTCFullYear();
+    const m = String(hk.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(hk.getUTCDate()).padStart(2, '0');
+    const hh = String(hk.getUTCHours()).padStart(2, '0');
+    const mm = String(hk.getUTCMinutes()).padStart(2, '0');
+    const ss = String(hk.getUTCSeconds()).padStart(2, '0');
+    return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
 }
 
 function normalizeTime(raw) {

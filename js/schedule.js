@@ -2731,6 +2731,7 @@ window.saveGridSchedule = async () => {
         window.pruneDateMapInPlace(csMultiDaySchedules, CLOUD_HISTORY_KEEP_DAYS);
         safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
         safeSetLocal('work_cache_member_schedules', csSchedulesStore);
+        window.scheduleCloudflareReminderSync?.(false);
         if (currentUser && db && navigator.onLine) {
             try {
                 await setDoc(cfgDoc('member_schedules'), { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });

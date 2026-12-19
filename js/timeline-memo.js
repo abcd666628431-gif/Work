@@ -1324,7 +1324,84 @@ const prevScrollTop = bodyEl.scrollTop;
             };
             safeSetLocal('work_cache_wecom_notify_config', merged);
             syncConfig('wecom_notify_config', { config: merged }, false);
+            window.scheduleCloudflareReminderSync?.(true);
             return merged;
+        };
+
+        window._cfReminderSyncTimer = null;
+        window._cfReminderSyncInFlight = false;
+        window._lastCfReminderSyncSig = '';
+
+        window.buildCloudflareReminderSnapshot = () => {
+            const baseDateStr = getNowInputStrs().date;
+            const [y, m, d] = baseDateStr.split('-').map(Number);
+            const schedules = {};
+            const multi = (typeof csMultiDaySchedules === 'object' && csMultiDaySchedules) ? csMultiDaySchedules : {};
+            for (let offset = 0; offset < 7; offset++) {
+                const dt = new Date(y, (m || 1) - 1, (d || 1) + offset);
+                const ds = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+                let list = Array.isArray(multi[ds]) ? multi[ds] : [];
+                if (offset === 0 && !list.length && Array.isArray(csSchedulesStore) && csSchedulesStore.length) {
+                    list = csSchedulesStore;
+                }
+                if (list.length) schedules[ds] = list;
+            }
+            const config = window.getWecomNotifyConfig();
+            const signature = JSON.stringify({ schedules, config });
+            return { schedules, config, signature };
+        };
+
+        window.syncRemindersToCloudflare = async (force = false) => {
+            const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
+            if (!url || !navigator.onLine || window._cfReminderSyncInFlight) return false;
+            const snap = window.buildCloudflareReminderSnapshot();
+            let savedSig = window._lastCfReminderSyncSig;
+            if (!savedSig) {
+                try { savedSig = localStorage.getItem('work_cf_last_sync_sig') || ''; } catch (_) {}
+            }
+            if (!force && savedSig && savedSig === snap.signature) return true;
+
+            window._cfReminderSyncInFlight = true;
+            try {
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        action: 'sync',
+                        schedules: snap.schedules,
+                        config: snap.config,
+                        signature: snap.signature
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (data?.sent && typeof data.sent === 'object') {
+                    const prevLocal = getLocal('work_cache_wecom_handover_sent', {});
+                    const mergedSent = { ...(prevLocal || {}), ...(window._wecomHandoverSentMap || {}), ...data.sent };
+                    window._wecomHandoverSentMap = mergedSent;
+                    safeSetLocal('work_cache_wecom_handover_sent', mergedSent);
+                    if (document.getElementById('wecomFormatModal') && typeof window.refreshWecomFormatPreview === 'function') {
+                        window.refreshWecomFormatPreview();
+                    }
+                }
+                if (data?.ok) {
+                    window._lastCfReminderSyncSig = snap.signature;
+                    try { localStorage.setItem('work_cf_last_sync_sig', snap.signature); } catch (_) {}
+                    return true;
+                }
+                return false;
+            } catch (err) {
+                console.warn('[WeCom] 自動同步提醒至 Cloudflare 略過：', err?.message || err);
+                return false;
+            } finally {
+                window._cfReminderSyncInFlight = false;
+            }
+        };
+
+        window.scheduleCloudflareReminderSync = (force = false) => {
+            clearTimeout(window._cfReminderSyncTimer);
+            window._cfReminderSyncTimer = setTimeout(() => {
+                window.syncRemindersToCloudflare(force);
+            }, force ? 300 : 1000);
         };
 
         window._formatWecomSlotTime = window._formatWecomSlotTime || ((timeStr) => {
@@ -1746,18 +1823,20 @@ const prevScrollTop = bodyEl.scrollTop;
             };
         };
 
-        window.sendWecomNotification = async (content, mentionedList = []) => {
+        window.sendWecomNotification = async (content, mentionedList = [], dedupeKey = '') => {
             const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
             if (!url) return false;
             try {
                 const users = Array.from(new Set((mentionedList || []).map(v => String(v || '').trim()).filter(Boolean)));
+                const payload = {
+                    content,
+                    mentioned_list: users
+                };
+                if (dedupeKey) payload.dedupeKey = String(dedupeKey);
                 const res = await fetch(url, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        content,
-                        mentioned_list: users
-                    })
+                    body: JSON.stringify(payload)
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok || (typeof data.errcode === 'number' && data.errcode !== 0)) {
@@ -1771,6 +1850,23 @@ const prevScrollTop = bodyEl.scrollTop;
                 window.showToast?.('⚠️ 發送異常，請看主控台（F12）', true);
                 return false;
             }
+        };
+
+        const markLocalWecomSent = (sentKey) => {
+            const ts = Date.now();
+            window._wecomHandoverSentMap = { ...(window._wecomHandoverSentMap || {}), [sentKey]: ts };
+            const localSent = getLocal('work_cache_wecom_handover_sent', {});
+            safeSetLocal('work_cache_wecom_handover_sent', { ...(localSent || {}), [sentKey]: ts });
+        };
+
+        const acquireWecomSendPermission = async (sentKey) => {
+            if (typeof window.claimWecomHandoverSendSlot === 'function') {
+                const claim = await window.claimWecomHandoverSendSlot(sentKey);
+                if (claim?.claimed) return { ok: true, usedFirebase: true, remoteConfig: claim.remoteConfig || null };
+                if (claim?.alreadySent) return { ok: false, alreadySent: true };
+            }
+            // Firebase 無法存取（如配額超限或離線）時，改交由 Cloudflare 端去重發送，不中斷提醒
+            return { ok: true, usedFirebase: false, remoteConfig: null };
         };
 
         window.checkCsWecomHandoverReminders = async () => {
@@ -1812,19 +1908,22 @@ const prevScrollTop = bodyEl.scrollTop;
                     if (window._wecomHandoverSentMap?.[sentKey] || latestLocalSent?.[sentKey]) continue;
                     if (!list.length) continue;
 
-                    if (typeof window.claimWecomHandoverSendSlot !== 'function') continue;
-                    const claim = await window.claimWecomHandoverSendSlot(sentKey);
-                    if (!claim?.claimed) continue;
+                    const perm = await acquireWecomSendPermission(sentKey);
+                    if (!perm.ok) continue;
 
-                    const cfg = window.getWecomNotifyConfig(claim.remoteConfig || null);
+                    const cfg = window.getWecomNotifyConfig(perm.remoteConfig || null);
                     const ov = cfg.overrides?.[sentKey];
                     if (ov?.disabled) continue;
                     const built = window.buildWecomHandoverPayload(startStr, list, fieldShifts, cfg);
                     const finalContent = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
 
-                    const ok = await window.sendWecomNotification(finalContent, built.mentionedList);
-                    if (ok) sentAny = true;
-                    else await window.releaseWecomHandoverSendSlot?.(sentKey);
+                    const ok = await window.sendWecomNotification(finalContent, built.mentionedList, sentKey);
+                    if (ok) {
+                        markLocalWecomSent(sentKey);
+                        sentAny = true;
+                    } else if (perm.usedFirebase) {
+                        await window.releaseWecomHandoverSendSlot?.(sentKey);
+                    }
                 }
 
                 // 2. 檢查客服人員休息提醒（獨立發送，休息開始前 15 分鐘或自訂時間觸發）
@@ -1850,19 +1949,22 @@ const prevScrollTop = bodyEl.scrollTop;
                     if (window._wecomHandoverSentMap?.[sentKey] || latestLocalSent?.[sentKey]) continue;
                     if (!list.length) continue;
 
-                    if (typeof window.claimWecomHandoverSendSlot !== 'function') continue;
-                    const claim = await window.claimWecomHandoverSendSlot(sentKey);
-                    if (!claim?.claimed) continue;
+                    const perm = await acquireWecomSendPermission(sentKey);
+                    if (!perm.ok) continue;
 
-                    const cfg = window.getWecomNotifyConfig(claim.remoteConfig || null);
+                    const cfg = window.getWecomNotifyConfig(perm.remoteConfig || null);
                     const ov = cfg.overrides?.[sentKey];
                     if (ov?.disabled) continue;
                     const built = window.buildWecomHandoverPayload(startStr, list, fieldShifts, cfg);
                     const finalContent = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
 
-                    const ok = await window.sendWecomNotification(finalContent, built.mentionedList);
-                    if (ok) sentAny = true;
-                    else await window.releaseWecomHandoverSendSlot?.(sentKey);
+                    const ok = await window.sendWecomNotification(finalContent, built.mentionedList, sentKey);
+                    if (ok) {
+                        markLocalWecomSent(sentKey);
+                        sentAny = true;
+                    } else if (perm.usedFirebase) {
+                        await window.releaseWecomHandoverSendSlot?.(sentKey);
+                    }
                 }
 
                 // 3. 檢查自訂崗位提醒（支援循環／1次／定時，即使今日沒有排班仍可正常觸發）
@@ -1885,25 +1987,28 @@ const prevScrollTop = bodyEl.scrollTop;
                     const sentKey = `${today}|custom|${cr.id}|${timeStr}`;
                     const latestLocalSent = getLocal('work_cache_wecom_handover_sent', {});
                     if (window._wecomHandoverSentMap?.[sentKey] || latestLocalSent?.[sentKey]) continue;
-                    if (typeof window.claimWecomHandoverSendSlot !== 'function') continue;
 
-                    const claim = await window.claimWecomHandoverSendSlot(sentKey);
-                    if (!claim?.claimed) continue;
+                    const perm = await acquireWecomSendPermission(sentKey);
+                    if (!perm.ok) continue;
 
-                    const cfg = window.getWecomNotifyConfig(claim.remoteConfig || null);
+                    const cfg = window.getWecomNotifyConfig(perm.remoteConfig || null);
                     const ov = cfg.overrides?.[sentKey];
                     if (ov?.disabled) continue;
                     const remoteItem = (cfg.customReminders || []).find(item => item.id === cr.id);
-                    const targetItem = claim.remoteConfig ? remoteItem : cr;
+                    const targetItem = perm.remoteConfig ? remoteItem : cr;
                     if (!targetItem || !expandWecomCustomReminderTimesForDate(targetItem, today).includes(timeStr)) {
                         continue;
                     }
 
                     const built = window.buildWecomCustomReminderPayload(targetItem, all, cfg, timeStr);
                     const finalContent = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
-                    const ok = await window.sendWecomNotification(finalContent, built.mentionedList);
-                    if (ok) sentAny = true;
-                    else await window.releaseWecomHandoverSendSlot?.(sentKey);
+                    const ok = await window.sendWecomNotification(finalContent, built.mentionedList, sentKey);
+                    if (ok) {
+                        markLocalWecomSent(sentKey);
+                        sentAny = true;
+                    } else if (perm.usedFirebase) {
+                        await window.releaseWecomHandoverSendSlot?.(sentKey);
+                    }
                 }
 
                 return sentAny;
@@ -2963,15 +3068,25 @@ const prevScrollTop = bodyEl.scrollTop;
             window.updateWecomCustomBadge();
             window.renderWecomCustomRemindersList();
             window.switchWecomModalTab(window._wecomModalActiveTab);
+            window.syncRemindersToCloudflare?.(true);
         };
 
         if (!window._wecomHandoverTimer) {
             window._wecomHandoverTimer = setInterval(() => {
                 window.checkCsWecomHandoverReminders();
             }, 30000);
-            setTimeout(() => window.checkCsWecomHandoverReminders?.(), 3000);
+            setTimeout(() => {
+                window.syncRemindersToCloudflare?.(false);
+                window.checkCsWecomHandoverReminders?.();
+            }, 2500);
             document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible') window.checkCsWecomHandoverReminders?.();
+                if (document.visibilityState === 'visible') {
+                    window.scheduleCloudflareReminderSync?.(false);
+                    window.checkCsWecomHandoverReminders?.();
+                }
             });
-            window.addEventListener('focus', () => window.checkCsWecomHandoverReminders?.());
+            window.addEventListener('focus', () => {
+                window.scheduleCloudflareReminderSync?.(false);
+                window.checkCsWecomHandoverReminders?.();
+            });
         }

@@ -1802,6 +1802,9 @@ window.markSyncError = (key, data, merge, err) => {
             } else if (key === 'cs_weekly_roster' && data?.roster) {
                 window.pruneDateMapInPlace(data.roster, CLOUD_HISTORY_KEEP_DAYS);
             }
+            if (key === 'member_schedules' || key === 'wecom_notify_config') {
+                window.scheduleCloudflareReminderSync?.(false);
+            }
             if (!navigator.onLine || !currentUser || !db) {
                 window.markSyncError(key, data, merge, new Error('offline-or-not-authenticated'));
                 return false;
@@ -5643,6 +5646,7 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                     if ($('scheduleManageModal')?.classList.contains('flex')) window.renderScheduleManager(true);
                 }
                 if (!$('timelinePage')?.classList.contains('hidden')) window.renderTimeline(false);
+                window.scheduleCloudflareReminderSync?.(false);
             });
 
             bindSync('cs_weekly_roster', 'work_cache_cs_weekly_roster', d => {
