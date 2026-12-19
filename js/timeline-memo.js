@@ -1614,8 +1614,8 @@ const prevScrollTop = bodyEl.scrollTop;
                     locSummary: locNames.join('、') || '現場崗位',
                     contentSummary: `${briefParts.join('、')}（${g.startStr} 換崗）`,
                     isSent,
-                    canStillFire: !isSent && (g.sM - curMins) >= 14,
-                    isMissed: !isSent && (g.sM - curMins) < 14 && g.sM > curMins,
+                    canStillFire: !isSent && (g.sM - curMins) >= 5,
+                    isMissed: !isSent && (g.sM - curMins) < 5 && g.sM > curMins,
                     detailNote: `對應 ${g.startStr} 換崗`,
                     built: window.buildWecomHandoverPayload(g.startStr, g.list, fieldShifts, c)
                 };
@@ -1667,8 +1667,8 @@ const prevScrollTop = bodyEl.scrollTop;
                     locSummary: '休息',
                     contentSummary: `${briefParts.join('、')}（${g.startStr} 休息）`,
                     isSent,
-                    canStillFire: !isSent && (g.sM - curMins) >= 14,
-                    isMissed: !isSent && (g.sM - curMins) < 14 && g.sM > curMins,
+                    canStillFire: !isSent && (g.sM - curMins) >= 5,
+                    isMissed: !isSent && (g.sM - curMins) < 5 && g.sM > curMins,
                     detailNote: `對應 ${g.startStr} 休息`,
                     built: window.buildWecomHandoverPayload(g.startStr, g.list, fieldShifts, c)
                 };
@@ -1706,7 +1706,7 @@ const prevScrollTop = bodyEl.scrollTop;
                         locSummary: locLabel,
                         contentSummary: msgBrief,
                         isSent,
-                        canStillFire: !isSent && curMins <= (triggerMins + 1),
+                        canStillFire: !isSent && curMins <= (triggerMins + 5),
                         isMissed: false,
                         detailNote: `${locLabel}｜${modeNote}`,
                         built: window.buildWecomCustomReminderPayload(cr, all, c, timeStr)
@@ -1797,10 +1797,10 @@ const prevScrollTop = bodyEl.scrollTop;
                     if (ov?.disabled) return;
                     if (ov?.triggerTime) {
                         const targetMins = parseWecomTimeToMins(ov.triggerTime);
-                        if (targetMins < 0 || curMins < targetMins || curMins > targetMins + 1) return;
+                        if (targetMins < 0 || curMins < targetMins || curMins > targetMins + 5) return;
                     } else {
                         const diff = s.sM - curMins;
-                        if (diff < 14 || diff > 15) return;
+                        if (diff < 5 || diff > 15) return;
                     }
                     if (!handoverByStart.has(s.start)) handoverByStart.set(s.start, []);
                     handoverByStart.get(s.start).push(s);
@@ -1824,6 +1824,7 @@ const prevScrollTop = bodyEl.scrollTop;
 
                     const ok = await window.sendWecomNotification(finalContent, built.mentionedList);
                     if (ok) sentAny = true;
+                    else await window.releaseWecomHandoverSendSlot?.(sentKey);
                 }
 
                 // 2. 檢查客服人員休息提醒（獨立發送，休息開始前 15 分鐘或自訂時間觸發）
@@ -1834,10 +1835,10 @@ const prevScrollTop = bodyEl.scrollTop;
                     if (ov?.disabled) return;
                     if (ov?.triggerTime) {
                         const targetMins = parseWecomTimeToMins(ov.triggerTime);
-                        if (targetMins < 0 || curMins < targetMins || curMins > targetMins + 1) return;
+                        if (targetMins < 0 || curMins < targetMins || curMins > targetMins + 5) return;
                     } else {
                         const diff = s.sM - curMins;
-                        if (diff < 14 || diff > 15) return;
+                        if (diff < 5 || diff > 15) return;
                     }
                     if (!restByStart.has(s.start)) restByStart.set(s.start, []);
                     restByStart.get(s.start).push(s);
@@ -1861,6 +1862,7 @@ const prevScrollTop = bodyEl.scrollTop;
 
                     const ok = await window.sendWecomNotification(finalContent, built.mentionedList);
                     if (ok) sentAny = true;
+                    else await window.releaseWecomHandoverSendSlot?.(sentKey);
                 }
 
                 // 3. 檢查自訂崗位提醒（支援循環／1次／定時，即使今日沒有排班仍可正常觸發）
@@ -1873,7 +1875,7 @@ const prevScrollTop = bodyEl.scrollTop;
                         if (ov?.disabled) return;
                         const activeTimeStr = ov?.triggerTime || timeStr;
                         const targetMins = parseWecomTimeToMins(activeTimeStr);
-                        if (targetMins >= 0 && curMins >= targetMins && curMins <= (targetMins + 1)) {
+                        if (targetMins >= 0 && curMins >= targetMins && curMins <= (targetMins + 5)) {
                             dueCustomSlots.push({ cr, timeStr });
                         }
                     });
@@ -1901,6 +1903,7 @@ const prevScrollTop = bodyEl.scrollTop;
                     const finalContent = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
                     const ok = await window.sendWecomNotification(finalContent, built.mentionedList);
                     if (ok) sentAny = true;
+                    else await window.releaseWecomHandoverSendSlot?.(sentKey);
                 }
 
                 return sentAny;
@@ -2940,4 +2943,9 @@ const prevScrollTop = bodyEl.scrollTop;
             window._wecomHandoverTimer = setInterval(() => {
                 window.checkCsWecomHandoverReminders();
             }, 30000);
+            setTimeout(() => window.checkCsWecomHandoverReminders?.(), 3000);
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') window.checkCsWecomHandoverReminders?.();
+            });
+            window.addEventListener('focus', () => window.checkCsWecomHandoverReminders?.());
         }

@@ -1856,6 +1856,22 @@ window.syncConfig = syncConfig; // 👈 必備：開放給 iframe 雲端同步�
                 return { claimed: false, reason: 'tx_error' };
             }
         };
+        window.releaseWecomHandoverSendSlot = async (sentKey) => {
+            if (!sentKey || !db || !currentUser || typeof updateDoc !== 'function') return false;
+            try {
+                if (window._wecomHandoverSentMap) delete window._wecomHandoverSentMap[sentKey];
+                const localSent = getLocal('work_cache_wecom_handover_sent', {});
+                if (localSent && localSent[sentKey]) {
+                    delete localSent[sentKey];
+                    safeSetLocal('work_cache_wecom_handover_sent', localSent);
+                }
+                await updateDoc(cfgDoc('wecom_handover_sent'), { [`sent.${sentKey}`]: deleteField() });
+                return true;
+            } catch (err) {
+                console.warn('[WeCom] 解除發送鎖定失敗：', err);
+                return false;
+            }
+        };
 window.safeSetLocal = safeSetLocal;
 
         window._adminUnlockedUntil = 0;
@@ -6632,6 +6648,7 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
                     window.flushPendingGalleryLogs?.();
                     window.flushGalleryMetadataPatches?.();
                     window.flushPendingTempSync?.();
+                    window.checkCsWecomHandoverReminders?.();
                     window._flushSyncQueue?.();
                     const offlinePending = getLocal('work_pending_offline_uploads', []);
                     if (offlinePending.length > 0) {
