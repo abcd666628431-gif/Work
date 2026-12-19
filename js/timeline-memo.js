@@ -1111,10 +1111,33 @@ const prevScrollTop = bodyEl.scrollTop;
             showMentionLine: false,
             titlePrefix: '⏰【換崗位提醒',
             customTitlePrefix: '🔔【崗位提醒',
-            userIds: {
-                '譚建安': 'CS011-2'
-            }, // { [name]: 'CS011-2' }（企微帳號 userid，用於自動觸發藍色 @ 提醒）
-            customReminders: []
+            userIds: {}, // { [name]: 'CS011-2' }（企微帳號 userid，用於自動觸發藍色 @ 提醒）
+            customReminders: [],
+            overrides: {} // { [sentKey]: { disabled?, triggerTime?, customContent? } }
+        };
+
+        const normalizeWecomOverrides = (raw) => {
+            if (!raw || typeof raw !== 'object') return {};
+            const out = {};
+            const todayStr = (typeof getNowInputStrs === 'function' ? getNowInputStrs().date : '') || '';
+            const todayMs = todayStr ? Date.parse(`${todayStr}T00:00:00Z`) : NaN;
+            Object.entries(raw).forEach(([k, v]) => {
+                if (!k || !v || typeof v !== 'object') return;
+                const datePart = k.slice(0, 10);
+                if (!isNaN(todayMs) && /^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
+                    const dMs = Date.parse(`${datePart}T00:00:00Z`);
+                    if (!isNaN(dMs) && (todayMs - dMs) > 7 * 86400000) return;
+                }
+                const entry = {};
+                if (v.disabled === true) entry.disabled = true;
+                const normT = normalizeWecomTimeStr(v.triggerTime);
+                if (normT) entry.triggerTime = normT;
+                if (typeof v.customContent === 'string' && v.customContent.trim()) {
+                    entry.customContent = v.customContent;
+                }
+                if (Object.keys(entry).length > 0) out[k] = entry;
+            });
+            return out;
         };
 
         const CUSTOM_REMINDER_LOC_OPTIONS = [
@@ -1283,7 +1306,8 @@ const prevScrollTop = bodyEl.scrollTop;
                     ...DEFAULT_WECOM_CONFIG.userIds,
                     ...(saved?.userIds && typeof saved.userIds === 'object' ? saved.userIds : {})
                 },
-                customReminders: normalizeWecomCustomReminders(saved?.customReminders)
+                customReminders: normalizeWecomCustomReminders(saved?.customReminders),
+                overrides: normalizeWecomOverrides(saved?.overrides)
             };
         };
 
@@ -1295,7 +1319,8 @@ const prevScrollTop = bodyEl.scrollTop;
                 userIds: {
                     ...(nextCfg?.userIds && typeof nextCfg.userIds === 'object' ? nextCfg.userIds : {})
                 },
-                customReminders: normalizeWecomCustomReminders(nextCfg?.customReminders)
+                customReminders: normalizeWecomCustomReminders(nextCfg?.customReminders),
+                overrides: normalizeWecomOverrides(nextCfg?.overrides)
             };
             safeSetLocal('work_cache_wecom_notify_config', merged);
             syncConfig('wecom_notify_config', { config: merged }, false);
@@ -1323,10 +1348,32 @@ const prevScrollTop = bodyEl.scrollTop;
             return String(c.userIds?.[name] || '').trim().replace(/^@+/, '');
         };
 
+        const getWecomEligibleShifts = (allShifts) => {
+            const all = Array.isArray(allShifts) ? allShifts : [];
+            const fieldShifts = all.filter(s => s && s.loc !== 'pt_7' && s.loc !== 'pt_1');
+            const restShifts = all.filter(s => s && s.loc === 'pt_7');
+            const firstFieldStartMins = fieldShifts.length
+                ? Math.min(...fieldShifts.map(s => s.sM))
+                : null;
+
+            // 排除朝早第一轉（全天最早時段且無前一手接替）的現場班次
+            const handoverShifts = fieldShifts.filter(s => {
+                if (firstFieldStartMins !== null && s.sM === firstFieldStartMins) {
+                    const prev = fieldShifts.find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
+                    if (!prev) return false;
+                }
+                return true;
+            });
+
+            return { fieldShifts, handoverShifts, restShifts };
+        };
+
         window.buildWecomHandoverPayload = (startStr, list, allFieldShifts, cfg = null) => {
             const c = cfg || window.getWecomNotifyConfig();
             const blocks = [];
             const mentionUserIds = new Set();
+            let hasHandover = false;
+            let hasRest = false;
 
             const addMember = (name) => {
                 if (!name) return;
@@ -1335,14 +1382,21 @@ const prevScrollTop = bodyEl.scrollTop;
             };
 
             (list || []).forEach(s => {
+                if (s.loc === 'pt_7') {
+                    hasRest = true;
+                    addMember(s.name);
+                    blocks.push(`👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
+                    return;
+                }
+                hasHandover = true;
                 const locName = DUTY_LOC_STYLE[s.loc]?.name || s.loc;
                 const prev = (allFieldShifts || []).find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
                 addMember(s.name);
                 if (prev) {
                     addMember(prev.name);
-                    blocks.push(`📍 ${locName}\n${s.name} 接替→ ${prev.name}\n🕒 ${s.start}–${s.end}`);
+                    blocks.push(`📍 ${locName}\n👤 ${s.name} 接替→ ${prev.name}\n🕒 ${s.start}–${s.end}`);
                 } else {
-                    blocks.push(`📍 ${locName}\n${s.name}\n🕒 ${s.start}–${s.end}`);
+                    blocks.push(`📍 ${locName}\n👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
                 }
             });
 
@@ -1352,7 +1406,10 @@ const prevScrollTop = bodyEl.scrollTop;
                 ? `\n\n────────────\n🔔 提醒對象：\n`
                 : '';
 
-            const rawTitle = String(c.titlePrefix || DEFAULT_WECOM_CONFIG.titlePrefix).trim();
+            let rawTitle = String(c.titlePrefix || DEFAULT_WECOM_CONFIG.titlePrefix).trim();
+            if (!hasHandover && hasRest) {
+                rawTitle = '☕【休息提醒';
+            }
             const headerLine = rawTitle.includes('【')
                 ? `${rawTitle.replace(/】+$/, '')}｜${slotTime}】`
                 : `${rawTitle}｜${slotTime}`;
@@ -1431,21 +1488,54 @@ const prevScrollTop = bodyEl.scrollTop;
         window.getTodayWecomHandoverPlans = (cfg = null) => {
             const c = cfg || window.getWecomNotifyConfig();
             const all = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
-            const fieldShifts = all.filter(s => s.loc !== 'pt_7' && s.loc !== 'pt_1');
+            const { fieldShifts, handoverShifts, restShifts } = getWecomEligibleShifts(all);
             const today = getNowInputStrs().date;
             const now = window.getNow();
             const curMins = now.getHours() * 60 + now.getMinutes();
             const sentMap = window._wecomHandoverSentMap || {};
 
             const assignGroupStatuses = (rawList, nextLabel) => {
-                rawList.sort((a, b) => a.triggerMins - b.triggerMins);
+                const overrides = c.overrides || {};
+                const processed = rawList.map(item => {
+                    const ov = (item.sentKey && overrides[item.sentKey]) ? overrides[item.sentKey] : null;
+                    const triggerTimeStr = ov?.triggerTime || item.triggerTimeStr;
+                    const triggerMins = ov?.triggerTime ? parseWecomTimeToMins(ov.triggerTime) : item.triggerMins;
+                    const isDisabled = !!ov?.disabled;
+                    const hasCustomContent = !!(ov?.customContent && ov.customContent.trim());
+                    const isModified = !!(isDisabled || ov?.triggerTime || hasCustomContent);
+                    const built = hasCustomContent
+                        ? { ...item.built, content: ov.customContent }
+                        : item.built;
+                    const canStillFire = ov?.triggerTime
+                        ? (!item.isSent && !isDisabled && curMins <= (triggerMins + 1))
+                        : (!isDisabled && item.canStillFire);
+                    return {
+                        ...item,
+                        defaultTriggerTimeStr: item.triggerTimeStr,
+                        defaultContent: item.built.content,
+                        triggerTimeStr,
+                        triggerMins,
+                        isDisabled,
+                        isModified,
+                        hasCustomContent,
+                        override: ov,
+                        canStillFire,
+                        built
+                    };
+                });
+
+                processed.sort((a, b) => a.triggerMins - b.triggerMins);
                 let foundNext = false;
-                return rawList.map(item => {
+                return processed.map(item => {
                     let status = 'upcoming';
                     let badgeText = '待發送';
                     let statusLabel = `預計 ${item.triggerTimeStr} 自動發送（${item.detailNote}）`;
 
-                    if (item.isSent) {
+                    if (item.isDisabled) {
+                        status = 'disabled';
+                        badgeText = '已停用';
+                        statusLabel = `已手動停用此則提醒（${item.detailNote}）`;
+                    } else if (item.isSent) {
                         status = 'sent';
                         badgeText = '已發送';
                         statusLabel = `${item.triggerTimeStr} 已發送（${item.detailNote}）`;
@@ -1470,13 +1560,20 @@ const prevScrollTop = bodyEl.scrollTop;
 
                     return {
                         id: item.id,
+                        sentKey: item.sentKey || '',
                         type: item.type,
                         typeLabel: item.typeLabel,
                         startStr: item.startStr,
                         triggerMins: item.triggerMins,
                         triggerTimeStr: item.triggerTimeStr,
+                        defaultTriggerTimeStr: item.defaultTriggerTimeStr,
+                        defaultContent: item.defaultContent,
                         locSummary: item.locSummary,
                         contentSummary: item.contentSummary,
+                        isDisabled: item.isDisabled,
+                        isModified: item.isModified,
+                        hasCustomContent: item.hasCustomContent,
+                        override: item.override,
                         status,
                         badgeText,
                         statusLabel,
@@ -1485,18 +1582,18 @@ const prevScrollTop = bodyEl.scrollTop;
                 });
             };
 
-            // 1. 換崗位提醒
-            const groupsMap = new Map();
-            fieldShifts.forEach(s => {
-                if (!groupsMap.has(s.start)) {
-                    groupsMap.set(s.start, { startStr: s.start, sM: s.sM, list: [] });
+            // 1. 換崗位提醒（跳過朝早第一轉無接替班次）
+            const handoverMap = new Map();
+            handoverShifts.forEach(s => {
+                if (!handoverMap.has(s.start)) {
+                    handoverMap.set(s.start, { startStr: s.start, sM: s.sM, list: [] });
                 }
-                const g = groupsMap.get(s.start);
+                const g = handoverMap.get(s.start);
                 if (s.sM < g.sM) g.sM = s.sM;
                 g.list.push(s);
             });
 
-            const rawHandover = Array.from(groupsMap.values()).map(g => {
+            const rawHandover = Array.from(handoverMap.values()).map(g => {
                 const triggerMins = g.sM - 15;
                 const triggerTimeStr = window._formatWecomMinsToHHMM(triggerMins);
                 const sentKey = `${today}|${g.startStr}`;
@@ -1508,6 +1605,7 @@ const prevScrollTop = bodyEl.scrollTop;
                 });
                 return {
                     id: `ho_${g.startStr}`,
+                    sentKey,
                     type: 'handover',
                     typeLabel: '換崗',
                     startStr: g.startStr,
@@ -1536,12 +1634,48 @@ const prevScrollTop = bodyEl.scrollTop;
                     contentSummary: '譚建安接替阿明、小華（10:00 換崗範例）',
                     status: 'sample',
                     badgeText: '範例',
-                    statusLabel: '今日無排班（以下為格式範例）',
+                    statusLabel: '今日無換崗排班（以下為格式範例）',
                     built: window.buildWecomSamplePayload(c)
                 }]
                 : assignGroupStatuses(rawHandover, '下一班');
 
-            // 2. 自訂崗位提醒（展開循環／1次／定時的所有今日觸發時段）
+            // 2. 人員休息提醒（獨立分組，休息開始前 15 分鐘提醒）
+            const restMap = new Map();
+            restShifts.forEach(s => {
+                if (!restMap.has(s.start)) {
+                    restMap.set(s.start, { startStr: s.start, sM: s.sM, list: [] });
+                }
+                const g = restMap.get(s.start);
+                if (s.sM < g.sM) g.sM = s.sM;
+                g.list.push(s);
+            });
+
+            const rawRest = Array.from(restMap.values()).map(g => {
+                const triggerMins = g.sM - 15;
+                const triggerTimeStr = window._formatWecomMinsToHHMM(triggerMins);
+                const sentKey = `${today}|rest|${g.startStr}`;
+                const isSent = !!sentMap[sentKey];
+                const briefParts = g.list.map(s => `[休]${s.name}`);
+                return {
+                    id: `rs_${g.startStr}`,
+                    sentKey,
+                    type: 'rest',
+                    typeLabel: '休息',
+                    startStr: g.startStr,
+                    triggerMins,
+                    triggerTimeStr,
+                    locSummary: '休息',
+                    contentSummary: `${briefParts.join('、')}（${g.startStr} 休息）`,
+                    isSent,
+                    canStillFire: !isSent && (g.sM - curMins) >= 14,
+                    isMissed: !isSent && (g.sM - curMins) < 14 && g.sM > curMins,
+                    detailNote: `對應 ${g.startStr} 休息`,
+                    built: window.buildWecomHandoverPayload(g.startStr, g.list, fieldShifts, c)
+                };
+            });
+            const restItems = assignGroupStatuses(rawRest, '下一休');
+
+            // 3. 自訂崗位提醒（展開循環／1次／定時的所有今日觸發時段）
             const allEnabledCustom = (c.customReminders || []).filter(r => r && r.enabled && String(r.message || '').trim());
             const rawCustom = [];
             let otherDayCustomCount = 0;
@@ -1563,6 +1697,7 @@ const prevScrollTop = bodyEl.scrollTop;
                     const isSent = !!sentMap[sentKey];
                     rawCustom.push({
                         id: `cu_${cr.id}_${timeStr}`,
+                        sentKey,
                         type: 'custom',
                         typeLabel: window.getWecomCustomModeBadge(cr.mode),
                         startStr: timeStr,
@@ -1580,26 +1715,32 @@ const prevScrollTop = bodyEl.scrollTop;
             });
 
             const customItems = assignGroupStatuses(rawCustom, '下一則');
-            const items = [...(isHandoverSample ? [] : handoverItems), ...customItems]
+            const items = [...(isHandoverSample ? [] : handoverItems), ...restItems, ...customItems]
                 .sort((a, b) => a.triggerMins - b.triggerMins);
 
             const handoverPending = isHandoverSample ? 0 : handoverItems.filter(it => it.status === 'next' || it.status === 'upcoming').length;
+            const restPending = restItems.filter(it => it.status === 'next' || it.status === 'upcoming').length;
             const customPending = customItems.filter(it => it.status === 'next' || it.status === 'upcoming').length;
 
             return {
-                isSample: isHandoverSample && customItems.length === 0,
+                isSample: isHandoverSample && restItems.length === 0 && customItems.length === 0,
                 isHandoverSample,
                 today,
                 otherDayCustomCount,
                 handoverCount: isHandoverSample ? 0 : handoverItems.length,
+                restCount: restItems.length,
                 customCount: customItems.length,
                 handoverSummary: isHandoverSample
-                    ? '今日無客服現場排班（以下為格式範例）'
+                    ? '今日無客服換崗排班（以下為格式範例）'
                     : `今日換崗共 ${handoverItems.length} 則（待發送 ${handoverPending} 則）`,
+                restSummary: restItems.length > 0
+                    ? `今日休息提醒共 ${restItems.length} 則（待發送 ${restPending} 則）`
+                    : '今日無排定休息時段',
                 customSummary: customItems.length > 0
                     ? `今日自訂共 ${customItems.length} 則（待發送 ${customPending} 則）`
                     : '今日無排定發送的自訂提醒',
                 handoverItems,
+                restItems,
                 customItems,
                 items
             };
@@ -1645,42 +1786,93 @@ const prevScrollTop = bodyEl.scrollTop;
                 const curMins = now.getHours() * 60 + now.getMinutes();
                 let sentAny = false;
 
-                // 1. 檢查客服組現場崗位換崗提醒（排除休息 pt_7 與客服室 pt_1）
-                const fieldShifts = all.filter(s => s.loc !== 'pt_7' && s.loc !== 'pt_1');
-                const groupedByStart = new Map();
-
-                fieldShifts.forEach(s => {
-                    const diff = s.sM - curMins;
-                    if (diff < 14 || diff > 15) return;
-                    if (!groupedByStart.has(s.start)) groupedByStart.set(s.start, []);
-                    groupedByStart.get(s.start).push(s);
+                // 1. 檢查客服組現場崗位換崗提醒（跳過朝早第一轉無接替班次，與休息提醒分開發送）
+                const localCfg = window.getWecomNotifyConfig();
+                const localOverrides = localCfg.overrides || {};
+                const { fieldShifts, handoverShifts, restShifts } = getWecomEligibleShifts(all);
+                const handoverByStart = new Map();
+                handoverShifts.forEach(s => {
+                    const sentKey = `${today}|${s.start}`;
+                    const ov = localOverrides[sentKey];
+                    if (ov?.disabled) return;
+                    if (ov?.triggerTime) {
+                        const targetMins = parseWecomTimeToMins(ov.triggerTime);
+                        if (targetMins < 0 || curMins < targetMins || curMins > targetMins + 1) return;
+                    } else {
+                        const diff = s.sM - curMins;
+                        if (diff < 14 || diff > 15) return;
+                    }
+                    if (!handoverByStart.has(s.start)) handoverByStart.set(s.start, []);
+                    handoverByStart.get(s.start).push(s);
                 });
 
-                for (const [startStr, list] of groupedByStart.entries()) {
+                for (const [startStr, list] of handoverByStart.entries()) {
                     const sentKey = `${today}|${startStr}`;
                     const latestLocalSent = getLocal('work_cache_wecom_handover_sent', {});
                     if (window._wecomHandoverSentMap?.[sentKey] || latestLocalSent?.[sentKey]) continue;
                     if (!list.length) continue;
 
-                    // 透過雲端交易原子搶佔名額並取得最新雲端提醒設定，確保全體裝置僅有一台送出且遵守最新 @ 開關
                     if (typeof window.claimWecomHandoverSendSlot !== 'function') continue;
                     const claim = await window.claimWecomHandoverSendSlot(sentKey);
                     if (!claim?.claimed) continue;
 
                     const cfg = window.getWecomNotifyConfig(claim.remoteConfig || null);
+                    const ov = cfg.overrides?.[sentKey];
+                    if (ov?.disabled) continue;
                     const built = window.buildWecomHandoverPayload(startStr, list, fieldShifts, cfg);
+                    const finalContent = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
 
-                    const ok = await window.sendWecomNotification(built.content, built.mentionedList);
+                    const ok = await window.sendWecomNotification(finalContent, built.mentionedList);
                     if (ok) sentAny = true;
                 }
 
-                // 2. 檢查自訂崗位提醒（支援循環／1次／定時，即使今日沒有排班仍可正常觸發）
-                const localCfg = window.getWecomNotifyConfig();
+                // 2. 檢查客服人員休息提醒（獨立發送，休息開始前 15 分鐘或自訂時間觸發）
+                const restByStart = new Map();
+                restShifts.forEach(s => {
+                    const sentKey = `${today}|rest|${s.start}`;
+                    const ov = localOverrides[sentKey];
+                    if (ov?.disabled) return;
+                    if (ov?.triggerTime) {
+                        const targetMins = parseWecomTimeToMins(ov.triggerTime);
+                        if (targetMins < 0 || curMins < targetMins || curMins > targetMins + 1) return;
+                    } else {
+                        const diff = s.sM - curMins;
+                        if (diff < 14 || diff > 15) return;
+                    }
+                    if (!restByStart.has(s.start)) restByStart.set(s.start, []);
+                    restByStart.get(s.start).push(s);
+                });
+
+                for (const [startStr, list] of restByStart.entries()) {
+                    const sentKey = `${today}|rest|${startStr}`;
+                    const latestLocalSent = getLocal('work_cache_wecom_handover_sent', {});
+                    if (window._wecomHandoverSentMap?.[sentKey] || latestLocalSent?.[sentKey]) continue;
+                    if (!list.length) continue;
+
+                    if (typeof window.claimWecomHandoverSendSlot !== 'function') continue;
+                    const claim = await window.claimWecomHandoverSendSlot(sentKey);
+                    if (!claim?.claimed) continue;
+
+                    const cfg = window.getWecomNotifyConfig(claim.remoteConfig || null);
+                    const ov = cfg.overrides?.[sentKey];
+                    if (ov?.disabled) continue;
+                    const built = window.buildWecomHandoverPayload(startStr, list, fieldShifts, cfg);
+                    const finalContent = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
+
+                    const ok = await window.sendWecomNotification(finalContent, built.mentionedList);
+                    if (ok) sentAny = true;
+                }
+
+                // 3. 檢查自訂崗位提醒（支援循環／1次／定時，即使今日沒有排班仍可正常觸發）
                 const dueCustomSlots = [];
                 (localCfg.customReminders || []).forEach(cr => {
                     const times = expandWecomCustomReminderTimesForDate(cr, today);
                     times.forEach(timeStr => {
-                        const targetMins = parseWecomTimeToMins(timeStr);
+                        const sentKey = `${today}|custom|${cr.id}|${timeStr}`;
+                        const ov = localOverrides[sentKey];
+                        if (ov?.disabled) return;
+                        const activeTimeStr = ov?.triggerTime || timeStr;
+                        const targetMins = parseWecomTimeToMins(activeTimeStr);
                         if (targetMins >= 0 && curMins >= targetMins && curMins <= (targetMins + 1)) {
                             dueCustomSlots.push({ cr, timeStr });
                         }
@@ -1697,6 +1889,8 @@ const prevScrollTop = bodyEl.scrollTop;
                     if (!claim?.claimed) continue;
 
                     const cfg = window.getWecomNotifyConfig(claim.remoteConfig || null);
+                    const ov = cfg.overrides?.[sentKey];
+                    if (ov?.disabled) continue;
                     const remoteItem = (cfg.customReminders || []).find(item => item.id === cr.id);
                     const targetItem = claim.remoteConfig ? remoteItem : cr;
                     if (!targetItem || !expandWecomCustomReminderTimesForDate(targetItem, today).includes(timeStr)) {
@@ -1704,7 +1898,8 @@ const prevScrollTop = bodyEl.scrollTop;
                     }
 
                     const built = window.buildWecomCustomReminderPayload(targetItem, all, cfg, timeStr);
-                    const ok = await window.sendWecomNotification(built.content, built.mentionedList);
+                    const finalContent = (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content;
+                    const ok = await window.sendWecomNotification(finalContent, built.mentionedList);
                     if (ok) sentAny = true;
                 }
 
@@ -1736,16 +1931,26 @@ const prevScrollTop = bodyEl.scrollTop;
             const showMentionLine = showMentionEl ? !!showMentionEl.checked : !!base.showMentionLine;
             const titlePrefix = titleEl ? titleEl.value.trim() : String(base.titlePrefix || DEFAULT_WECOM_CONFIG.titlePrefix);
             const customTitlePrefix = customTitleEl ? customTitleEl.value.trim() : String(base.customTitlePrefix || DEFAULT_WECOM_CONFIG.customTitlePrefix);
-            const userIds = { ...(base.userIds || {}) };
+            const activeSet = new Set(Array.isArray(csMembersStore) ? csMembersStore.filter(Boolean) : []);
+            const userIds = {};
+            Object.entries(base.userIds || {}).forEach(([k, v]) => {
+                const cleanVal = String(v || '').trim().replace(/^@+/, '');
+                if (!cleanVal) return;
+                if (activeSet.size > 0 && !activeSet.has(k)) return;
+                userIds[k] = cleanVal;
+            });
 
             document.querySelectorAll('#wecomFormatModal [data-wecom-member]').forEach(row => {
                 const name = row.dataset.wecomMember;
                 if (!name) return;
-                userIds[name] = (row.querySelector('.wecom-member-userid')?.value || '').trim().replace(/^@+/, '');
+                const cleanVal = (row.querySelector('.wecom-member-userid')?.value || '').trim().replace(/^@+/, '');
+                if (cleanVal) userIds[name] = cleanVal;
+                else delete userIds[name];
             });
 
             const customReminders = normalizeWecomCustomReminders(base.customReminders || []);
-            const next = { showMentionLine, titlePrefix, customTitlePrefix, userIds, customReminders };
+            const overrides = normalizeWecomOverrides(base.overrides || {});
+            const next = { showMentionLine, titlePrefix, customTitlePrefix, userIds, customReminders, overrides };
             window._wecomModalDraft = next;
             return next;
         };
@@ -1757,8 +1962,8 @@ const prevScrollTop = bodyEl.scrollTop;
             const enabledCount = (draft.customReminders || []).filter(r => r && r.enabled && String(r.message || '').trim()).length;
             badge.textContent = String(enabledCount);
             badge.className = enabledCount > 0
-                ? 'ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-black bg-purple-100 text-purple-700'
-                : 'ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-black bg-slate-200 text-slate-500';
+                ? 'ml-1 px-1.5 py-[1px] rounded-full text-[10px] font-black bg-purple-100 text-purple-700 leading-tight'
+                : 'ml-1 px-1.5 py-[1px] rounded-full text-[10px] font-black bg-slate-200/80 text-slate-500 leading-tight';
         };
 
         window.switchWecomModalTab = (tabName) => {
@@ -1772,8 +1977,8 @@ const prevScrollTop = bodyEl.scrollTop;
                 if (panel) panel.classList.toggle('hidden', !active);
                 if (btn) {
                     btn.className = active
-                        ? 'flex-1 py-1.5 px-2 rounded-lg text-xs font-black bg-white text-slate-800 shadow-xs transition-all cursor-pointer flex items-center justify-center whitespace-nowrap'
-                        : 'flex-1 py-1.5 px-2 rounded-lg text-xs font-bold text-slate-500 hover:text-slate-700 transition-all cursor-pointer flex items-center justify-center whitespace-nowrap';
+                        ? 'flex-1 py-1.5 px-2.5 rounded-lg text-xs font-black bg-white text-slate-800 shadow-xs border border-slate-200/60 transition-all cursor-pointer flex items-center justify-center whitespace-nowrap'
+                        : 'flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold text-slate-500 hover:text-slate-700 border border-transparent transition-all cursor-pointer flex items-center justify-center whitespace-nowrap';
                 }
             });
 
@@ -1822,16 +2027,56 @@ const prevScrollTop = bodyEl.scrollTop;
             hint.textContent = `預計發送：${sample}（共 ${slots.length} 次）`;
         };
 
+        window._wecomNewWeekdaysPreset = 'all';
+
+        window._wecomCustomExpandedWeekdays = new Set();
+
+        const getWecomWeekdaysPresetKey = (days) => {
+            const norm = normalizeWeekdays(days);
+            const key = norm.join(',');
+            if (key === '0,1,2,3,4,5,6') return 'all';
+            if (key === '1,2,3,4,5') return 'weekdays';
+            if (key === '0,6') return 'weekend';
+            return 'custom';
+        };
+
+        const buildWecomRepeatPresetOptionsHtml = (selectedPreset) => [
+            { value: 'all', label: '每天' },
+            { value: 'weekdays', label: '平日（一至五）' },
+            { value: 'weekend', label: '週末（六、日）' },
+            { value: 'custom', label: '自訂星期…' }
+        ].map(o => `<option value="${o.value}" ${selectedPreset === o.value ? 'selected' : ''}>${o.label}</option>`).join('');
+
+        window.onWecomNewRepeatPresetChange = (preset) => {
+            window._wecomNewWeekdaysPreset = preset || 'all';
+            if (preset === 'all') window._wecomNewWeekdays = [...ALL_WEEKDAYS];
+            else if (preset === 'weekdays') window._wecomNewWeekdays = [1, 2, 3, 4, 5];
+            else if (preset === 'weekend') window._wecomNewWeekdays = [0, 6];
+            else if (getWecomWeekdaysPresetKey(window._wecomNewWeekdays) !== 'custom') {
+                window._wecomNewWeekdays = [1, 2, 3, 4, 5];
+            }
+            window.renderWecomNewWeekdaysPicker();
+        };
+
         window.renderWecomNewWeekdaysPicker = () => {
             const wrap = document.getElementById('wecomNewWeekdaysWrap');
-            if (!wrap) return;
+            const presetSel = document.getElementById('wecomNewRepeatPreset');
             const selected = normalizeWeekdays(window._wecomNewWeekdays);
+            const preset = window._wecomNewWeekdaysPreset === 'custom' ? 'custom' : getWecomWeekdaysPresetKey(selected);
+            if (presetSel) presetSel.value = preset;
+            if (!wrap) return;
+            if (preset !== 'custom') {
+                wrap.innerHTML = '';
+                wrap.classList.add('hidden');
+                return;
+            }
+            wrap.classList.remove('hidden');
             wrap.innerHTML = `
                 <div class="flex items-center justify-between gap-2 mb-1">
-                    <span class="text-[11px] font-bold text-slate-600">重複星期</span>
-                    <span class="text-[11px] font-black text-purple-700">${window.esc(formatWeekdaysShort(selected))}</span>
+                    <span class="text-[10.5px] font-bold text-slate-500">選擇重複星期</span>
+                    <span class="text-[10.5px] font-black text-purple-700">${window.esc(formatWeekdaysShort(selected))}</span>
                 </div>
-                <div class="flex items-center gap-1 flex-wrap">
+                <div class="flex items-center gap-1.5 flex-wrap">
                     ${CUSTOM_REMINDER_WEEKDAYS.map(w => {
                         const on = selected.includes(w.day);
                         return `<button type="button" onclick="window.toggleWecomNewWeekday(${w.day})" class="w-7 h-7 rounded-full text-[11px] font-black border transition-all cursor-pointer ${on ? 'bg-purple-600 text-white border-purple-600' : 'bg-white text-slate-500 border-slate-300 hover:border-purple-300'}">${w.label}</button>`;
@@ -1850,23 +2095,18 @@ const prevScrollTop = bodyEl.scrollTop;
             } else {
                 window._wecomNewWeekdays = [...cur, day].sort((a, b) => a - b);
             }
+            window._wecomNewWeekdaysPreset = 'custom';
             window.renderWecomNewWeekdaysPicker();
         };
 
         window.setWecomNewMode = (mode) => {
             window._wecomNewMode = (mode === 'once' || mode === 'interval') ? mode : 'daily';
-            CUSTOM_REMINDER_MODES.forEach(m => {
-                const btn = document.getElementById(`wecomNewModeBtn_${m.value}`);
-                const active = m.value === window._wecomNewMode;
-                if (btn) {
-                    btn.className = active
-                        ? 'flex-1 py-1.5 px-2 rounded-lg text-xs font-black bg-purple-600 text-white shadow-xs transition-all cursor-pointer'
-                        : 'flex-1 py-1.5 px-2 rounded-lg text-xs font-bold bg-white text-slate-600 border border-slate-200 hover:border-purple-300 transition-all cursor-pointer';
-                }
-            });
+            const modeSel = document.getElementById('wecomNewModeSelect');
+            if (modeSel) modeSel.value = window._wecomNewMode;
 
             const timeLabel = document.getElementById('wecomNewTimeLabel');
             const onceDateWrap = document.getElementById('wecomNewOnceDateWrap');
+            const repeatColWrap = document.getElementById('wecomNewRepeatColWrap');
             const intervalWrap = document.getElementById('wecomNewIntervalWrap');
             const weekdaysWrap = document.getElementById('wecomNewWeekdaysWrap');
 
@@ -1874,13 +2114,15 @@ const prevScrollTop = bodyEl.scrollTop;
                 timeLabel.textContent = window._wecomNewMode === 'interval' ? '開始時間' : '提醒時間';
             }
             if (onceDateWrap) onceDateWrap.classList.toggle('hidden', window._wecomNewMode !== 'once');
+            if (repeatColWrap) repeatColWrap.classList.toggle('hidden', window._wecomNewMode === 'once');
             if (intervalWrap) intervalWrap.classList.toggle('hidden', window._wecomNewMode !== 'interval');
-            if (weekdaysWrap) weekdaysWrap.classList.toggle('hidden', window._wecomNewMode === 'once');
 
             if (window._wecomNewMode === 'interval') {
                 window.updateWecomNewIntervalPreview();
             }
-            if (window._wecomNewMode !== 'once') {
+            if (window._wecomNewMode === 'once') {
+                if (weekdaysWrap) weekdaysWrap.classList.add('hidden');
+            } else {
                 window.renderWecomNewWeekdaysPicker();
             }
         };
@@ -1968,6 +2210,14 @@ const prevScrollTop = bodyEl.scrollTop;
             } else if (field === 'date') {
                 const normD = normalizeWecomDateStr(value);
                 if (normD) target.date = normD;
+            } else if (field === 'repeatPreset') {
+                if (value === 'all') { target.weekdays = [...ALL_WEEKDAYS]; window._wecomCustomExpandedWeekdays.delete(id); }
+                else if (value === 'weekdays') { target.weekdays = [1, 2, 3, 4, 5]; window._wecomCustomExpandedWeekdays.delete(id); }
+                else if (value === 'weekend') { target.weekdays = [0, 6]; window._wecomCustomExpandedWeekdays.delete(id); }
+                else {
+                    if (getWecomWeekdaysPresetKey(target.weekdays) !== 'custom') target.weekdays = [1, 2, 3, 4, 5];
+                    window._wecomCustomExpandedWeekdays.add(id);
+                }
             } else if (field === 'toggleWeekday') {
                 const day = parseInt(value, 10);
                 const cur = normalizeWeekdays(target.weekdays);
@@ -1980,6 +2230,7 @@ const prevScrollTop = bodyEl.scrollTop;
                 } else {
                     target.weekdays = [...cur, day].sort((a, b) => a - b);
                 }
+                window._wecomCustomExpandedWeekdays.add(id);
             } else if (field === 'loc') {
                 target.loc = value;
                 if (value !== 'custom') target.customLocName = '';
@@ -2033,58 +2284,59 @@ const prevScrollTop = bodyEl.scrollTop;
                 const isCustomLoc = item.loc === 'custom';
                 const showAutoDuty = item.loc !== 'all' && item.loc !== 'custom';
                 const mode = item.mode || 'daily';
-                const cardOpacity = item.enabled ? 'bg-white border-slate-200' : 'bg-slate-50/80 border-slate-200 opacity-65';
-                const modeButtonsHtml = CUSTOM_REMINDER_MODES.map(m => {
-                    const active = mode === m.value;
-                    return `<button type="button" onclick="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'mode', '${m.value}', true)" class="flex-1 py-1 px-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer ${active ? 'bg-purple-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${m.label}</button>`;
-                }).join('');
+                const cardOpacity = item.enabled ? 'bg-white border-[#e5dfd3] shadow-2xs' : 'bg-slate-50/80 border-slate-200 opacity-65';
+                const modeOptsHtml = CUSTOM_REMINDER_MODES.map(m =>
+                    `<option value="${m.value}" ${mode === m.value ? 'selected' : ''}>${m.label}提醒</option>`
+                ).join('');
+                const repeatPreset = window._wecomCustomExpandedWeekdays.has(item.id) ? 'custom' : getWecomWeekdaysPresetKey(item.weekdays);
                 const weekdaysHtml = CUSTOM_REMINDER_WEEKDAYS.map(w => {
                     const on = normalizeWeekdays(item.weekdays).includes(w.day);
                     return `<button type="button" onclick="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'toggleWeekday', ${w.day}, true)" class="w-6 h-6 rounded-full text-[10px] font-black border transition-all cursor-pointer ${on ? 'bg-purple-600 text-white border-purple-600' : 'bg-white text-slate-400 border-slate-300'}">${w.label}</button>`;
                 }).join('');
 
                 return `
-                    <div class="border rounded-xl p-2.5 space-y-2 ${cardOpacity}">
+                    <div class="border rounded-2xl p-3 space-y-2 ${cardOpacity}">
                         <div class="flex items-center justify-between gap-2">
                             <label class="flex items-center gap-1.5 cursor-pointer select-none">
                                 <input type="checkbox" ${item.enabled ? 'checked' : ''} onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'enabled', this.checked, true)" class="rounded border-slate-300 text-purple-600">
-                                <span class="text-[11px] font-black ${item.enabled ? 'text-purple-700' : 'text-slate-400'}">${item.enabled ? '已啟用' : '已停用'}</span>
-                                <span class="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700">${window.esc(window.getWecomCustomModeBadge(mode))}</span>
+                                <span class="text-[11px] font-black ${item.enabled ? 'text-slate-700' : 'text-slate-400'}">${item.enabled ? '已啟用' : '已停用'}</span>
                             </label>
                             <button type="button" onclick="window.deleteWecomCustomReminder('${window.escAttr(item.id)}')" class="px-2 py-0.5 rounded-lg text-[11px] font-bold text-rose-500 hover:bg-rose-50 cursor-pointer">刪除</button>
                         </div>
-                        <div class="flex gap-1">${modeButtonsHtml}</div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                            <select onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'loc', this.value, true)" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-700 bg-white focus:border-purple-500 focus:outline-none">
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <select onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'mode', this.value, true)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-bold text-slate-700 focus:border-purple-500 focus:outline-none">
+                                ${modeOptsHtml}
+                            </select>
+                            <select onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'loc', this.value, true)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-bold text-slate-700 focus:border-purple-500 focus:outline-none">
                                 ${locOpts}
                             </select>
-                            <input type="time" value="${window.escAttr(item.time)}" onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'time', this.value, true)" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-slate-800 bg-white focus:border-purple-500 focus:outline-none">
                         </div>
-                        ${mode === 'once' ? `
-                        <div class="flex items-center gap-2">
-                            <span class="text-[11px] font-bold text-slate-500 shrink-0">指定日期</span>
-                            <input type="date" value="${window.escAttr(item.date || getNowInputStrs().date)}" onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'date', this.value, true)" class="flex-1 border border-slate-300 rounded-lg px-2 py-1 text-xs font-mono font-bold text-slate-800 bg-white focus:border-purple-500 focus:outline-none">
-                        </div>` : ''}
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <input type="time" value="${window.escAttr(item.time)}" onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'time', this.value, true)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-slate-800 focus:border-purple-500 focus:outline-none">
+                            ${mode === 'once'
+                                ? `<input type="date" value="${window.escAttr(item.date || getNowInputStrs().date)}" onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'date', this.value, true)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-slate-800 focus:border-purple-500 focus:outline-none">`
+                                : `<select onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'repeatPreset', this.value, true)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-bold text-slate-700 focus:border-purple-500 focus:outline-none">${buildWecomRepeatPresetOptionsHtml(repeatPreset)}</select>`}
+                        </div>
                         ${mode === 'interval' ? `
                         <div class="grid grid-cols-2 gap-1.5">
                             <div>
-                                <div class="text-[10px] font-bold text-slate-500 mb-0.5">結束時間</div>
-                                <input type="time" value="${window.escAttr(item.endTime || '18:00')}" onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'endTime', this.value, true)" class="w-full border border-slate-300 rounded-lg px-2 py-1 text-xs font-mono font-bold text-slate-800 bg-white focus:border-purple-500 focus:outline-none">
+                                <div class="text-[10px] font-bold text-slate-400 mb-0.5">結束時間</div>
+                                <input type="time" value="${window.escAttr(item.endTime || '18:00')}" onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'endTime', this.value, true)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-slate-800 focus:border-purple-500 focus:outline-none">
                             </div>
                             <div>
-                                <div class="text-[10px] font-bold text-slate-500 mb-0.5">重複間隔</div>
-                                <select onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'intervalMins', this.value, true)" class="w-full border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-700 bg-white focus:border-purple-500 focus:outline-none">
+                                <div class="text-[10px] font-bold text-slate-400 mb-0.5">重複間隔</div>
+                                <select onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'intervalMins', this.value, true)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-bold text-slate-700 focus:border-purple-500 focus:outline-none">
                                     ${intervalOpts}
                                 </select>
                             </div>
                         </div>` : ''}
-                        ${mode !== 'once' ? `
-                        <div class="flex items-center justify-between gap-1 flex-wrap">
+                        ${mode !== 'once' && repeatPreset === 'custom' ? `
+                        <div class="flex items-center justify-between gap-1 flex-wrap pt-0.5">
                             <div class="flex items-center gap-1">${weekdaysHtml}</div>
-                            <span class="text-[10px] font-bold text-slate-500">${window.esc(formatWeekdaysShort(item.weekdays))}</span>
+                            <span class="text-[10px] font-bold text-purple-600">${window.esc(formatWeekdaysShort(item.weekdays))}</span>
                         </div>` : ''}
-                        ${isCustomLoc ? `<input type="text" value="${window.escAttr(item.customLocName || '')}" placeholder="輸入自訂崗位名稱，例如：雪房、收銀處" oninput="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'customLocName', this.value, false)" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:border-purple-500 focus:outline-none">` : ''}
-                        <textarea rows="2" placeholder="輸入要提醒的內容..." oninput="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'message', this.value, false)" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:border-purple-500 focus:outline-none resize-none">${window.esc(item.message || '')}</textarea>
+                        ${isCustomLoc ? `<input type="text" value="${window.escAttr(item.customLocName || '')}" placeholder="輸入自訂崗位名稱，例如：雪房、收銀處" oninput="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'customLocName', this.value, false)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-purple-500 focus:outline-none">` : ''}
+                        <textarea rows="2" placeholder="輸入要提醒的內容..." oninput="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'message', this.value, false)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-purple-500 focus:outline-none resize-none">${window.esc(item.message || '')}</textarea>
                         ${showAutoDuty ? `
                         <label class="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 cursor-pointer select-none">
                             <input type="checkbox" ${item.autoIncludeOnDuty !== false ? 'checked' : ''} onchange="window.updateWecomCustomReminderField('${window.escAttr(item.id)}', 'autoIncludeOnDuty', this.checked, false)" class="rounded border-slate-300 text-purple-600">
@@ -2096,9 +2348,63 @@ const prevScrollTop = bodyEl.scrollTop;
 
         window._wecomPreviewSubTab = 'handover';
         window._wecomPreviewExpandedIds = new Set();
+        window._wecomPreviewEditingIds = new Set();
+
+        window.toggleWecomPreviewEdit = (itemId) => {
+            if (!itemId) return;
+            if (!(window._wecomPreviewEditingIds instanceof Set)) {
+                window._wecomPreviewEditingIds = new Set();
+            }
+            if (window._wecomPreviewEditingIds.has(itemId)) {
+                window._wecomPreviewEditingIds.delete(itemId);
+            } else {
+                window._wecomPreviewEditingIds.add(itemId);
+            }
+            window.refreshWecomFormatPreview(false);
+        };
+
+        window.updateWecomOverrideField = (sentKey, field, value, needRerender = false) => {
+            if (!sentKey) return;
+            const draft = window.collectWecomFormatModalInput();
+            draft.overrides = { ...(draft.overrides || {}) };
+            const cur = { ...(draft.overrides[sentKey] || {}) };
+            if (field === 'disabled') {
+                if (value) cur.disabled = true;
+                else delete cur.disabled;
+            } else if (field === 'triggerTime') {
+                const norm = normalizeWecomTimeStr(value);
+                if (norm) cur.triggerTime = norm;
+                else delete cur.triggerTime;
+            } else if (field === 'customContent') {
+                const text = String(value || '');
+                if (text.trim()) cur.customContent = text;
+                else delete cur.customContent;
+            }
+            if (Object.keys(cur).length > 0) draft.overrides[sentKey] = cur;
+            else delete draft.overrides[sentKey];
+            window._wecomModalDraft = draft;
+            window._wecomModalDirty = true;
+            if (needRerender) {
+                window.refreshWecomFormatPreview(false);
+            }
+        };
+
+        window.resetWecomOverride = (sentKey, itemId = '') => {
+            if (!sentKey) return;
+            const draft = window.collectWecomFormatModalInput();
+            draft.overrides = { ...(draft.overrides || {}) };
+            delete draft.overrides[sentKey];
+            window._wecomModalDraft = draft;
+            window._wecomModalDirty = true;
+            if (itemId && window._wecomPreviewEditingIds instanceof Set) {
+                window._wecomPreviewEditingIds.delete(itemId);
+            }
+            window.showToast?.('已還原為系統預設內容（記得按下方「儲存設定」）');
+            window.refreshWecomFormatPreview(false);
+        };
 
         window.switchWecomPreviewSubTab = (subTab) => {
-            window._wecomPreviewSubTab = subTab === 'custom' ? 'custom' : 'handover';
+            window._wecomPreviewSubTab = (subTab === 'custom' || subTab === 'rest') ? subTab : 'handover';
             window.refreshWecomFormatPreview(true);
         };
 
@@ -2118,7 +2424,9 @@ const prevScrollTop = bodyEl.scrollTop;
         window.toggleAllWecomPreviewItems = () => {
             const cfg = window.collectWecomFormatModalInput?.() || window.getWecomNotifyConfig();
             const dayPlan = window.getTodayWecomHandoverPlans(cfg);
-            const activeList = window._wecomPreviewSubTab === 'custom' ? dayPlan.customItems : dayPlan.handoverItems;
+            const activeList = window._wecomPreviewSubTab === 'custom'
+                ? dayPlan.customItems
+                : (window._wecomPreviewSubTab === 'rest' ? dayPlan.restItems : dayPlan.handoverItems);
             if (!(window._wecomPreviewExpandedIds instanceof Set)) {
                 window._wecomPreviewExpandedIds = new Set();
             }
@@ -2136,114 +2444,258 @@ const prevScrollTop = bodyEl.scrollTop;
             if (!listEl) return;
             const cfg = window.collectWecomFormatModalInput?.() || window.getWecomNotifyConfig();
             const dayPlan = window.getTodayWecomHandoverPlans(cfg);
-            const subTab = window._wecomPreviewSubTab === 'custom' ? 'custom' : 'handover';
+            const subTab = (window._wecomPreviewSubTab === 'custom' || window._wecomPreviewSubTab === 'rest') ? window._wecomPreviewSubTab : 'handover';
             if (!(window._wecomPreviewExpandedIds instanceof Set)) {
                 window._wecomPreviewExpandedIds = new Set();
             }
 
-            // 更新「換崗 / 自訂」子分頁按鈕樣式與數量
+            // 更新「換崗 / 休息 / 自訂」精巧篩選膠囊樣式與數量
             const hoBtn = document.getElementById('wecomPreviewSubBtn_handover');
+            const rsBtn = document.getElementById('wecomPreviewSubBtn_rest');
             const cuBtn = document.getElementById('wecomPreviewSubBtn_custom');
             const hoCountEl = document.getElementById('wecomPreviewSubCount_handover');
+            const rsCountEl = document.getElementById('wecomPreviewSubCount_rest');
             const cuCountEl = document.getElementById('wecomPreviewSubCount_custom');
-            if (hoCountEl) hoCountEl.textContent = String(dayPlan.handoverCount || 0);
-            if (cuCountEl) cuCountEl.textContent = String(dayPlan.customCount || 0);
+            if (hoCountEl) {
+                hoCountEl.textContent = String(dayPlan.handoverCount || 0);
+                hoCountEl.className = subTab === 'handover'
+                    ? 'px-1.5 py-[1px] rounded-full text-[10px] font-black bg-white/25 text-white leading-tight'
+                    : 'px-1.5 py-[1px] rounded-full text-[10px] font-black bg-slate-200/90 text-slate-600 leading-tight';
+            }
+            if (rsCountEl) {
+                rsCountEl.textContent = String(dayPlan.restCount || 0);
+                rsCountEl.className = subTab === 'rest'
+                    ? 'px-1.5 py-[1px] rounded-full text-[10px] font-black bg-white/25 text-white leading-tight'
+                    : 'px-1.5 py-[1px] rounded-full text-[10px] font-black bg-slate-200/90 text-slate-600 leading-tight';
+            }
+            if (cuCountEl) {
+                cuCountEl.textContent = String(dayPlan.customCount || 0);
+                cuCountEl.className = subTab === 'custom'
+                    ? 'px-1.5 py-[1px] rounded-full text-[10px] font-black bg-white/25 text-white leading-tight'
+                    : 'px-1.5 py-[1px] rounded-full text-[10px] font-black bg-slate-200/90 text-slate-600 leading-tight';
+            }
             if (hoBtn) {
                 hoBtn.className = subTab === 'handover'
-                    ? 'flex-1 py-1.5 px-2 rounded-lg text-xs font-black bg-sky-600 text-white shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1'
-                    : 'flex-1 py-1.5 px-2 rounded-lg text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all cursor-pointer flex items-center justify-center gap-1';
+                    ? 'py-1 px-2.5 rounded-full text-[11.5px] font-black bg-sky-600 text-white shadow-xs transition-all cursor-pointer flex items-center gap-1 shrink-0'
+                    : 'py-1 px-2.5 rounded-full text-[11.5px] font-bold bg-white text-slate-600 border border-[#e5dfd3] hover:border-sky-300 transition-all cursor-pointer flex items-center gap-1 shrink-0';
+            }
+            if (rsBtn) {
+                rsBtn.className = subTab === 'rest'
+                    ? 'py-1 px-2.5 rounded-full text-[11.5px] font-black bg-amber-500 text-white shadow-xs transition-all cursor-pointer flex items-center gap-1 shrink-0'
+                    : 'py-1 px-2.5 rounded-full text-[11.5px] font-bold bg-white text-slate-600 border border-[#e5dfd3] hover:border-amber-300 transition-all cursor-pointer flex items-center gap-1 shrink-0';
             }
             if (cuBtn) {
                 cuBtn.className = subTab === 'custom'
-                    ? 'flex-1 py-1.5 px-2 rounded-lg text-xs font-black bg-purple-600 text-white shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1'
-                    : 'flex-1 py-1.5 px-2 rounded-lg text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all cursor-pointer flex items-center justify-center gap-1';
+                    ? 'py-1 px-2.5 rounded-full text-[11.5px] font-black bg-purple-600 text-white shadow-xs transition-all cursor-pointer flex items-center gap-1 shrink-0'
+                    : 'py-1 px-2.5 rounded-full text-[11.5px] font-bold bg-white text-slate-600 border border-[#e5dfd3] hover:border-purple-300 transition-all cursor-pointer flex items-center gap-1 shrink-0';
             }
 
-            const activeList = subTab === 'custom' ? dayPlan.customItems : dayPlan.handoverItems;
+            const activeList = subTab === 'custom'
+                ? dayPlan.customItems
+                : (subTab === 'rest' ? dayPlan.restItems : dayPlan.handoverItems);
 
             const summaryEl = document.getElementById('wecomDaySummary');
             if (summaryEl) {
                 if (subTab === 'custom') {
                     summaryEl.textContent = dayPlan.customSummary;
                     summaryEl.className = dayPlan.customItems.length > 0
-                        ? 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 inline-block'
-                        : 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 inline-block';
+                        ? 'text-[11px] font-bold text-purple-700'
+                        : 'text-[11px] font-bold text-slate-500';
+                } else if (subTab === 'rest') {
+                    summaryEl.textContent = dayPlan.restSummary;
+                    summaryEl.className = dayPlan.restItems.length > 0
+                        ? 'text-[11px] font-bold text-amber-700'
+                        : 'text-[11px] font-bold text-slate-500';
                 } else {
                     summaryEl.textContent = dayPlan.handoverSummary;
                     summaryEl.className = dayPlan.isHandoverSample
-                        ? 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 inline-block'
-                        : 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 inline-block';
+                        ? 'text-[11px] font-bold text-amber-700'
+                        : 'text-[11px] font-bold text-slate-600';
                 }
             }
 
             const toggleAllBtn = document.getElementById('wecomPreviewToggleAllBtn');
             if (toggleAllBtn) {
                 const allExpanded = activeList.length > 0 && activeList.every(it => window._wecomPreviewExpandedIds.has(it.id));
-                toggleAllBtn.textContent = allExpanded ? '全部折疊' : '全部展開';
+                toggleAllBtn.textContent = allExpanded ? '全部收合' : '全部展開';
                 toggleAllBtn.classList.toggle('hidden', activeList.length === 0);
             }
 
             const badgeStyleMap = {
-                next: 'bg-emerald-100 text-emerald-800',
-                upcoming: 'bg-blue-100 text-blue-700',
-                sent: 'bg-slate-200 text-slate-600',
-                missed: 'bg-amber-100 text-amber-800',
-                passed: 'bg-slate-100 text-slate-500',
-                sample: 'bg-amber-100 text-amber-800'
+                next: 'bg-emerald-500 text-white shadow-2xs',
+                upcoming: 'bg-sky-50 text-sky-700 border border-sky-200',
+                sent: 'bg-slate-100 text-slate-500 border border-slate-200',
+                disabled: 'bg-slate-200 text-slate-600 border border-slate-300',
+                missed: 'bg-amber-100 text-amber-800 border border-amber-200',
+                passed: 'bg-slate-100 text-slate-400 border border-slate-200',
+                sample: 'bg-amber-100 text-amber-800 border border-amber-200'
+            };
+
+            const locToneMap = {
+                '花園仔': 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                '魚檔': 'bg-cyan-50 text-cyan-700 border-cyan-200',
+                '整體巡邏': 'bg-violet-50 text-violet-700 border-violet-200',
+                '一樓大清點': 'bg-amber-50 text-amber-700 border-amber-200',
+                '地面層 大清點': 'bg-orange-50 text-orange-700 border-orange-200',
+                '客服室': 'bg-blue-50 text-blue-700 border-blue-200',
+                '休息': 'bg-amber-50 text-amber-800 border-amber-300'
             };
 
             const prevScrollTop = listEl.scrollTop;
             const otherDayHtml = (subTab === 'custom' && dayPlan.otherDayCustomCount > 0)
-                ? `<div class="text-[11px] font-bold text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-center">另有 ${dayPlan.otherDayCustomCount} 則已啟用但非今日發送的自訂提醒（單次指定日或其他星期）</div>`
+                ? `<div class="text-[11px] font-bold text-slate-500 bg-white/70 border border-[#e5dfd3] rounded-xl px-3 py-2 text-center">另有 ${dayPlan.otherDayCustomCount} 則已啟用但非今日發送的自訂提醒</div>`
                 : '';
 
             if (!activeList.length) {
-                listEl.innerHTML = `
-                    <div class="text-xs text-slate-400 text-center py-6 bg-slate-50 border border-dashed border-slate-200 rounded-xl space-y-2">
-                        <div>今日尚無自訂提醒</div>
-                        <button type="button" onclick="window.switchWecomModalTab('custom')" class="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-black cursor-pointer">＋ 前往新增自訂提醒</button>
-                    </div>` + otherDayHtml;
+                if (subTab === 'rest') {
+                    listEl.innerHTML = `
+                        <div class="text-xs text-slate-400 text-center py-8 bg-white border border-dashed border-[#dfd8ca] rounded-2xl space-y-2">
+                            <div class="w-10 h-10 mx-auto rounded-full bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-500">
+                                ${DUTY_COFFEE_SVG}
+                            </div>
+                            <div class="font-bold text-slate-500">今日無排定休息時段</div>
+                        </div>`;
+                } else {
+                    listEl.innerHTML = `
+                        <div class="text-xs text-slate-400 text-center py-8 bg-white border border-dashed border-[#dfd8ca] rounded-2xl space-y-2.5">
+                            <div class="w-10 h-10 mx-auto rounded-full bg-purple-50 border border-purple-100 flex items-center justify-center text-purple-400">
+                                <i data-lucide="bell-plus" class="w-5 h-5"></i>
+                            </div>
+                            <div class="font-bold text-slate-500">今日尚無自訂提醒</div>
+                            <button type="button" onclick="window.switchWecomModalTab('custom')" class="px-3.5 py-1.5 rounded-full bg-purple-600 hover:bg-purple-700 text-white text-xs font-black cursor-pointer shadow-xs active:scale-95 transition-all">＋ 前往新增自訂提醒</button>
+                        </div>` + otherDayHtml;
+                }
+                if (window.lucide) lucide.createIcons({ root: listEl });
                 listEl.scrollTop = 0;
                 return;
             }
 
             listEl.innerHTML = activeList.map((item, idx) => {
                 const isExpanded = window._wecomPreviewExpandedIds.has(item.id);
-                const badgeCls = badgeStyleMap[item.status] || 'bg-slate-100 text-slate-600';
-                const cardCls = item.status === 'next'
-                    ? 'bg-emerald-50/60 border-emerald-300'
-                    : (item.type === 'custom' ? 'bg-purple-50/20 border-purple-200' : 'bg-white border-slate-200');
+                const isEditing = !!(window._wecomPreviewEditingIds instanceof Set && window._wecomPreviewEditingIds.has(item.id));
+                const isNext = item.status === 'next';
+                const isDim = item.status === 'sent' || item.status === 'passed' || item.status === 'disabled';
+                const canEdit = !!item.sentKey && item.status !== 'sample';
+                const badgeCls = badgeStyleMap[item.status] || 'bg-slate-100 text-slate-600 border border-slate-200';
+                const cardCls = isNext
+                    ? 'bg-emerald-50/75 border-emerald-400 ring-1 ring-emerald-200/80 shadow-xs'
+                    : (isDim
+                        ? 'bg-slate-50/80 border-slate-200/80 opacity-70'
+                        : (item.type === 'custom'
+                            ? 'bg-white border-purple-200/90 hover:border-purple-300 shadow-2xs'
+                            : 'bg-white border-[#e5dfd3] hover:border-sky-300 shadow-2xs'));
+
+                const timeColCls = isNext
+                    ? 'bg-emerald-100/75 border-emerald-200/90 text-emerald-800'
+                    : (isDim
+                        ? 'bg-slate-100/80 border-slate-200/70 text-slate-400'
+                        : (item.type === 'custom'
+                            ? 'bg-purple-50/70 border-purple-100 text-purple-800'
+                            : 'bg-[#f6f2ea] border-[#eae3d6] text-slate-800'));
+
+                const coffeeMiniSvg = `<svg class="w-3 h-3 shrink-0 mr-0.5 ${isDim ? 'text-slate-400' : 'text-amber-600'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><path d="M7 2v3M11 2v3M15 2v3"/></svg>`;
+                const locParts = String(item.locSummary || '').split('、').map(s => s.trim()).filter(Boolean);
+                const locsHtml = locParts.map(loc => {
+                    const tone = isDim ? 'bg-slate-100 text-slate-500 border-slate-200' : (locToneMap[loc] || 'bg-slate-100 text-slate-700 border-slate-200');
+                    const icon = loc === '休息' ? coffeeMiniSvg : '';
+                    return `<span class="inline-flex items-center px-1.5 py-[1px] rounded-md border text-[10px] font-black leading-snug ${tone}">${icon}${window.esc(loc)}</span>`;
+                }).join('');
+
+                const rawBrief = String(item.contentSummary || '').replace(/（\d{2}:\d{2}\s*(?:換崗與休息|換崗|休息)(?:範例)?）/g, '').trim();
+                const handoffParts = (item.type === 'handover' || item.type === 'rest')
+                    ? rawBrief.split('、').map(s => s.trim()).filter(Boolean)
+                    : [];
+                const userMiniSvg = `<svg class="w-3 h-3 shrink-0 mr-0.5 ${isNext ? 'text-emerald-600' : (isDim ? 'text-slate-400' : 'text-sky-500')}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>`;
+                const briefHtml = (item.type === 'handover' || item.type === 'rest') && handoffParts.length > 0
+                    ? `<div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] font-bold ${isDim ? 'text-slate-400' : 'text-slate-700'} leading-snug">
+                        ${handoffParts.map(part => {
+                            if (part.startsWith('[休]')) {
+                                const rName = part.slice(3);
+                                return `<span class="inline-flex items-center whitespace-nowrap ${isDim ? 'text-slate-400' : 'text-amber-700'}">${coffeeMiniSvg}<span class="font-black">${window.esc(rName)}</span><span class="ml-0.5 text-[9.5px] font-bold opacity-80">休息</span></span>`;
+                            }
+                            const m = part.match(/^(.+?)接替(.+)$/);
+                            if (m) {
+                                return `<span class="inline-flex items-center whitespace-nowrap">${userMiniSvg}<span class="${isDim ? 'text-slate-500' : 'text-slate-900'} font-black">${window.esc(m[1])}</span><span class="mx-0.5 text-[10px] font-black ${isNext ? 'text-emerald-600' : (isDim ? 'text-slate-400' : 'text-sky-500')}">⇄</span><span>${window.esc(m[2])}</span></span>`;
+                            }
+                            return `<span class="inline-flex items-center whitespace-nowrap">${userMiniSvg}<span>${window.esc(part)}</span></span>`;
+                        }).join('')}
+                       </div>`
+                    : `<div class="text-[11px] font-bold ${isDim ? 'text-slate-400' : 'text-slate-600'} truncate">${window.esc(rawBrief)}</div>`;
+
+                const targetSubHtml = (item.type === 'handover' || item.type === 'rest') && item.startStr
+                    ? `<span class="text-[9.5px] font-mono font-bold ${isNext ? 'text-emerald-700/80' : 'text-slate-400'} leading-none mt-0.5">→ ${window.esc(item.startStr)}</span>`
+                    : `<span class="text-[9px] font-black ${isDim ? 'text-slate-400' : 'text-purple-500'} leading-none mt-0.5">${window.esc(item.typeLabel || '提醒')}</span>`;
 
                 let mentionHtml = '';
                 if (!cfg.showMentionLine) {
-                    mentionHtml = '<div class="text-[11px] font-bold text-slate-500">原生 @：已關閉（不會 @ 任何人）</div>';
+                    mentionHtml = '<div class="inline-flex items-center gap-1 text-[10.5px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full"><span>原生 @ 已關閉</span></div>';
                 } else if (item.built.mentionedList.length) {
-                    mentionHtml = `<div class="text-[11px] font-bold text-blue-700">企微會自動補上藍色 @：${window.esc(item.built.mentionedList.join('、'))}</div>`;
+                    mentionHtml = `<div class="inline-flex items-center flex-wrap gap-1 text-[10.5px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-full"><span>自動 @：${window.esc(item.built.mentionedList.join('、'))}</span></div>`;
                 } else {
-                    mentionHtml = '<div class="text-[11px] font-bold text-amber-700">原生 @：此則提醒沒有對應人員帳號，暫不會觸發藍色 @</div>';
+                    mentionHtml = '<div class="inline-flex items-center gap-1 text-[10.5px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full"><span>此則無對應企微帳號，暫不 @</span></div>';
                 }
 
                 return `
-                    <div data-wecom-preview-idx="${idx}" data-wecom-status="${window.escAttr(item.status)}" class="border rounded-xl overflow-hidden transition-colors ${cardCls}">
-                        <button type="button" onclick="window.toggleWecomPreviewItem('${window.escAttr(item.id)}')" class="w-full text-left px-2.5 py-2 flex items-start justify-between gap-2 hover:bg-slate-900/[0.02] cursor-pointer">
-                            <div class="min-w-0 flex-1 space-y-1">
-                                <div class="flex items-center flex-wrap gap-1.5">
-                                    <span class="text-[11px] font-mono font-black text-slate-800 shrink-0">${window.esc(item.triggerTimeStr)}</span>
-                                    <span class="text-[11px] font-black text-slate-700 truncate">${window.esc(item.locSummary || '')}</span>
-                                    <span class="text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${badgeCls}">${window.esc(item.badgeText)}</span>
-                                </div>
-                                <div class="text-[11px] font-bold text-slate-600 truncate">${window.esc(item.contentSummary || '')}</div>
+                    <div data-wecom-preview-idx="${idx}" data-wecom-status="${window.escAttr(item.status)}" class="border rounded-xl overflow-hidden transition-all ${cardCls}">
+                        <button type="button" onclick="window.toggleWecomPreviewItem('${window.escAttr(item.id)}')" class="w-full text-left flex items-stretch hover:bg-slate-900/[0.015] cursor-pointer">
+                            <div class="w-[62px] shrink-0 border-r flex flex-col items-center justify-center py-2 px-1 ${timeColCls}">
+                                <span class="text-[13px] font-mono font-black leading-none tracking-tight">${window.esc(item.triggerTimeStr)}</span>
+                                ${targetSubHtml}
                             </div>
-                            <span class="text-slate-400 text-xs font-black shrink-0 pt-0.5 select-none">${isExpanded ? '▴' : '▾'}</span>
+                            <div class="flex-1 min-w-0 px-2.5 py-2 flex items-start justify-between gap-2">
+                                <div class="min-w-0 flex-1 space-y-1">
+                                    <div class="flex items-center flex-wrap gap-1">${locsHtml}</div>
+                                    ${briefHtml}
+                                </div>
+                                <div class="flex flex-col items-end justify-between gap-1 shrink-0 self-stretch">
+                                    <div class="flex items-center gap-1">
+                                        ${item.isModified && !item.isDisabled ? '<span class="text-[9px] font-black px-1.5 py-[1px] rounded-full bg-amber-100 text-amber-800 border border-amber-200 leading-tight whitespace-nowrap">已修改</span>' : ''}
+                                        <span class="text-[9.5px] font-black px-1.5 py-[2px] rounded-full leading-tight whitespace-nowrap flex items-center gap-1 ${badgeCls}">
+                                            ${isNext ? '<span class="w-1.5 h-1.5 rounded-full bg-white animate-pulse"></span>' : ''}
+                                            <span>${window.esc(item.badgeText)}</span>
+                                        </span>
+                                    </div>
+                                    <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-slate-400 transition-transform ${isExpanded ? 'rotate-180 text-slate-600' : ''}"></i>
+                                </div>
+                            </div>
                         </button>
                         ${isExpanded ? `
-                        <div class="px-2.5 pb-2.5 pt-1.5 border-t border-slate-200/70 space-y-1.5 bg-white/70">
-                            <div class="text-[10.5px] font-bold text-slate-500">${window.esc(item.statusLabel)}</div>
-                            <pre class="bg-slate-900 text-slate-100 rounded-lg p-2.5 text-[11px] whitespace-pre-wrap break-words leading-relaxed">${window.esc(item.built.content)}</pre>
-                            ${mentionHtml}
+                        <div class="px-3 pb-2.5 pt-2 border-t border-slate-200/70 space-y-2 bg-white/90">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="text-[10.5px] font-bold text-slate-500 min-w-0 truncate">${window.esc(item.statusLabel)}</div>
+                                ${canEdit ? `
+                                <div class="flex items-center gap-1 shrink-0">
+                                    ${item.type === 'custom' ? `<button type="button" onclick="window.switchWecomModalTab('custom')" class="px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 cursor-pointer">編輯規則</button>` : ''}
+                                    <button type="button" onclick="window.toggleWecomPreviewEdit('${window.escAttr(item.id)}')" class="px-2 py-0.5 rounded-lg text-[10.5px] font-black cursor-pointer transition-colors ${isEditing ? 'bg-blue-600 text-white' : 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100'}">${isEditing ? '預覽' : '修改'}</button>
+                                </div>` : ''}
+                            </div>
+                            ${canEdit && isEditing ? `
+                            <div class="space-y-2 bg-[#faf8f4] border border-[#e5dfd3] rounded-xl p-2.5">
+                                <div class="flex items-center justify-between gap-2 flex-wrap">
+                                    <label class="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer select-none">
+                                        <input type="checkbox" ${!item.isDisabled ? 'checked' : ''} onchange="window.updateWecomOverrideField('${window.escAttr(item.sentKey)}', 'disabled', !this.checked, true)" class="rounded border-slate-300 text-blue-600">
+                                        <span>${item.isDisabled ? '目前停用（不發送）' : '啟用發送這則提醒'}</span>
+                                    </label>
+                                    ${item.isModified ? `<button type="button" onclick="window.resetWecomOverride('${window.escAttr(item.sentKey)}', '${window.escAttr(item.id)}')" class="px-2 py-0.5 rounded-lg text-[10.5px] font-bold text-rose-600 bg-rose-50 border border-rose-200 hover:bg-rose-100 cursor-pointer">還原預設</button>` : ''}
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <span class="text-[11px] font-bold text-slate-600 shrink-0">發送時間</span>
+                                    <input type="time" value="${window.escAttr(item.triggerTimeStr)}" onchange="window.updateWecomOverrideField('${window.escAttr(item.sentKey)}', 'triggerTime', this.value, true)" class="flex-1 border border-slate-200 bg-white rounded-lg px-2 py-1 text-xs font-mono font-bold text-slate-800 focus:border-blue-500 focus:outline-none">
+                                    ${item.triggerTimeStr !== item.defaultTriggerTimeStr ? `<span class="text-[10px] font-mono text-slate-400 shrink-0">原 ${window.esc(item.defaultTriggerTimeStr)}</span>` : ''}
+                                </div>
+                                <div>
+                                    <div class="text-[11px] font-bold text-slate-600 mb-1">發送內容</div>
+                                    <textarea rows="5" oninput="window.updateWecomOverrideField('${window.escAttr(item.sentKey)}', 'customContent', this.value, false)" class="w-full border border-slate-200 bg-white rounded-lg px-2.5 py-2 text-[11px] font-mono leading-relaxed text-slate-800 focus:border-blue-500 focus:outline-none resize-y">${window.esc(item.built.content)}</textarea>
+                                </div>
+                                <div class="text-[10px] font-bold text-slate-400">修改後請記得按右下角「儲存設定」才會同步至雲端。</div>
+                            </div>` : `
+                            <pre class="bg-slate-800 text-slate-100 rounded-xl p-2.5 text-[11px] font-mono whitespace-pre-wrap break-words leading-relaxed shadow-inner">${window.esc(item.built.content)}</pre>`}
+                            <div>${mentionHtml}</div>
                         </div>` : ''}
                     </div>`;
             }).join('') + otherDayHtml;
+
+            if (window.lucide) lucide.createIcons({ root: listEl });
 
             if (scrollToNext) {
                 requestAnimationFrame(() => {
@@ -2290,17 +2742,16 @@ const prevScrollTop = bodyEl.scrollTop;
                 titlePrefix: cfg.titlePrefix,
                 customTitlePrefix: cfg.customTitlePrefix,
                 userIds: { ...(cfg.userIds || {}) },
-                customReminders: (cfg.customReminders || []).map(r => ({ ...r }))
+                customReminders: (cfg.customReminders || []).map(r => ({ ...r })),
+                overrides: JSON.parse(JSON.stringify(cfg.overrides || {}))
             };
+            window._wecomPreviewEditingIds = new Set();
             window._wecomModalDirty = false;
             window._wecomModalActiveTab = initialTab || 'preview';
 
-            const todayShifts = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
-            const names = Array.from(new Set([
-                ...(Array.isArray(csMembersStore) ? csMembersStore : []),
-                ...todayShifts.map(s => s.name),
-                ...Object.keys(cfg.userIds || {})
-            ])).filter(Boolean);
+            const names = Array.from(new Set(
+                Array.isArray(csMembersStore) ? csMembersStore : []
+            )).filter(Boolean);
 
             const memberRowsHtml = names.length
                 ? names.map(n => {
@@ -2322,93 +2773,114 @@ const prevScrollTop = bodyEl.scrollTop;
             const todayDateStr = getNowInputStrs().date;
             window._wecomNewMode = 'daily';
             window._wecomNewWeekdays = [...ALL_WEEKDAYS];
+            window._wecomNewWeekdaysPreset = 'all';
             window._wecomPreviewExpandedIds = new Set();
 
             const modalHtml = `
-            <div id="wecomFormatModal" class="fixed inset-0 w-full h-[100dvh] bg-white z-[10500] flex flex-col overflow-hidden">
-                <div class="w-full h-full flex flex-col overflow-hidden">
-                    <div class="px-3.5 sm:px-5 py-3 border-b border-slate-200 bg-slate-50/90 shrink-0">
-                        <div class="max-w-3xl mx-auto w-full flex items-center justify-between gap-2">
-                            <h3 class="text-sm sm:text-base font-black text-slate-800 flex items-center gap-1.5"><i data-lucide="bell-ring" class="w-4 h-4 text-amber-500"></i><span>提醒設定</span></h3>
-                            <button type="button" onclick="window.closeWecomFormatModal()" class="px-2.5 py-1 rounded-full bg-slate-200/70 hover:bg-slate-200 flex items-center gap-1 text-xs font-bold text-slate-600 cursor-pointer"><i data-lucide="x" class="w-3.5 h-3.5"></i><span>關閉</span></button>
+            <div id="wecomFormatModal" class="fixed inset-0 bg-slate-900/45 backdrop-blur-[3px] z-[10500] flex items-end sm:items-center justify-center p-0 sm:p-3" onclick="if(event.target===this) window.closeWecomFormatModal()">
+                <div class="w-full sm:max-w-[460px] h-[95dvh] sm:h-[92dvh] sm:max-h-[920px] bg-[#faf8f4] rounded-t-3xl sm:rounded-2xl shadow-2xl border border-[#e5dfd3] flex flex-col overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <div class="px-4 py-3 border-b border-[#e8e2d6] bg-white flex items-center justify-between gap-2 shrink-0">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <div class="w-8 h-8 rounded-xl bg-amber-50 border border-amber-200/80 flex items-center justify-center text-amber-500 shrink-0">
+                                <i data-lucide="bell-ring" class="w-4 h-4"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <h3 class="text-sm font-black text-slate-800 leading-tight">提醒設定</h3>
+                                <p class="text-[10.5px] font-bold text-slate-400 leading-tight mt-0.5">${window.esc(todayDateStr)} · 提前 15 分鐘自動推送</p>
+                            </div>
                         </div>
+                        <button type="button" onclick="window.closeWecomFormatModal()" class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200/80 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer shrink-0" title="關閉">
+                            <i data-lucide="x" class="w-4 h-4"></i>
+                        </button>
                     </div>
 
-                    <div class="px-3.5 sm:px-5 pt-2.5 pb-2 border-b border-slate-100 bg-white shrink-0">
-                        <div class="max-w-3xl mx-auto w-full flex bg-slate-100 p-1 rounded-xl gap-1">
+                    <div class="px-3.5 pt-2.5 pb-2 bg-white border-b border-[#ebe5d9] shrink-0">
+                        <div class="flex bg-[#f0ebe1] p-1 rounded-xl gap-1 border border-[#e5dfd3]/70">
                             <button id="wecomTabBtn_preview" type="button" onclick="window.switchWecomModalTab('preview')">一整天預覽</button>
-                            <button id="wecomTabBtn_custom" type="button" onclick="window.switchWecomModalTab('custom')"><span>自訂提醒</span><span id="wecomCustomTabCount" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-black bg-slate-200 text-slate-500">0</span></button>
+                            <button id="wecomTabBtn_custom" type="button" onclick="window.switchWecomModalTab('custom')"><span>自訂提醒</span><span id="wecomCustomTabCount" class="ml-1 px-1.5 py-[1px] rounded-full text-[10px] font-black bg-slate-200/80 text-slate-500 leading-tight">0</span></button>
                             <button id="wecomTabBtn_format" type="button" onclick="window.switchWecomModalTab('format')">格式與帳號</button>
                         </div>
                     </div>
 
-                    <div class="px-3.5 sm:px-5 py-3 overflow-y-auto text-xs flex-1 min-h-0 flex flex-col">
-                        <div id="wecomTabPanel_preview" class="max-w-3xl mx-auto w-full flex-1 min-h-0 flex flex-col space-y-2">
-                            <div class="flex gap-1.5 shrink-0">
-                                <button id="wecomPreviewSubBtn_handover" type="button" onclick="window.switchWecomPreviewSubTab('handover')"><span>換崗</span><span id="wecomPreviewSubCount_handover" class="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-black/10">0</span></button>
-                                <button id="wecomPreviewSubBtn_custom" type="button" onclick="window.switchWecomPreviewSubTab('custom')"><span>自訂</span><span id="wecomPreviewSubCount_custom" class="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-black/10">0</span></button>
+                    <div class="px-3.5 py-3 overflow-y-auto text-xs flex-1 min-h-0 flex flex-col scrollbar-hide">
+                        <div id="wecomTabPanel_preview" class="w-full flex-1 min-h-0 flex flex-col space-y-2">
+                            <div class="flex items-center justify-between gap-2 shrink-0">
+                                <div class="flex items-center gap-1.5">
+                                    <button id="wecomPreviewSubBtn_handover" type="button" onclick="window.switchWecomPreviewSubTab('handover')"><span>換崗</span><span id="wecomPreviewSubCount_handover">0</span></button>
+                                    <button id="wecomPreviewSubBtn_rest" type="button" onclick="window.switchWecomPreviewSubTab('rest')"><span>休息</span><span id="wecomPreviewSubCount_rest">0</span></button>
+                                    <button id="wecomPreviewSubBtn_custom" type="button" onclick="window.switchWecomPreviewSubTab('custom')"><span>自訂</span><span id="wecomPreviewSubCount_custom">0</span></button>
+                                </div>
+                                <button id="wecomPreviewToggleAllBtn" type="button" onclick="window.toggleAllWecomPreviewItems()" class="text-[11px] font-bold text-slate-600 bg-white hover:bg-slate-100 border border-[#e5dfd3] px-2.5 py-1 rounded-full transition-colors cursor-pointer shrink-0">全部展開</button>
                             </div>
-                            <div class="flex items-center justify-between gap-2 flex-wrap shrink-0">
-                                <div id="wecomDaySummary" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 inline-block"></div>
-                                <button id="wecomPreviewToggleAllBtn" type="button" onclick="window.toggleAllWecomPreviewItems()" class="text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 px-2 py-0.5 rounded-lg cursor-pointer">全部展開</button>
+                            <div class="px-1 shrink-0">
+                                <div id="wecomDaySummary" class="text-[11px] font-bold text-slate-600"></div>
                             </div>
-                            <div id="wecomFormatPreviewList" class="space-y-1.5 flex-1 min-h-0 overflow-y-auto pr-0.5"></div>
+                            <div id="wecomFormatPreviewList" class="space-y-1.5 flex-1 min-h-0 overflow-y-auto pr-0.5 scrollbar-hide"></div>
                         </div>
 
-                        <div id="wecomTabPanel_custom" class="hidden max-w-3xl mx-auto w-full space-y-3 pb-2">
-                            <div class="bg-purple-50/60 border border-purple-200 rounded-xl p-3 space-y-2">
+                        <div id="wecomTabPanel_custom" class="hidden w-full space-y-3 pb-2">
+                            <div class="bg-white border border-[#e5dfd3] rounded-2xl p-3 space-y-2.5 shadow-2xs">
                                 <div class="flex items-center justify-between gap-2">
-                                    <div class="font-black text-purple-900">新增自訂提醒</div>
-                                    <span class="text-[10px] font-bold text-purple-700">支援 循環 / 1次 / 定時</span>
+                                    <div class="text-xs font-black text-slate-800">新增自訂提醒</div>
+                                    <span class="text-[10px] font-bold text-slate-400">可切換循環／單次／定時</span>
                                 </div>
-                                <div class="flex gap-1.5">
-                                    <button id="wecomNewModeBtn_daily" type="button" onclick="window.setWecomNewMode('daily')">循環</button>
-                                    <button id="wecomNewModeBtn_once" type="button" onclick="window.setWecomNewMode('once')">1次</button>
-                                    <button id="wecomNewModeBtn_interval" type="button" onclick="window.setWecomNewMode('interval')">定時</button>
-                                </div>
-                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                <div class="grid grid-cols-2 gap-1.5">
                                     <div>
-                                        <div class="text-[11px] font-bold text-slate-600 mb-1">提醒崗位</div>
-                                        <select id="wecomNewLoc" onchange="window.onWecomNewLocChange()" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-700 bg-white focus:border-purple-500 focus:outline-none">
-                                            ${newLocOptionsHtml}
+                                        <div class="text-[10.5px] font-bold text-slate-500 mb-1">提醒模式</div>
+                                        <select id="wecomNewModeSelect" onchange="window.setWecomNewMode(this.value)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-bold text-slate-700 focus:border-purple-500 focus:outline-none">
+                                            ${CUSTOM_REMINDER_MODES.map(m => `<option value="${m.value}">${m.label}提醒</option>`).join('')}
                                         </select>
                                     </div>
                                     <div>
-                                        <div id="wecomNewTimeLabel" class="text-[11px] font-bold text-slate-600 mb-1">提醒時間</div>
-                                        <input type="time" id="wecomNewTime" value="10:00" onchange="window.updateWecomNewIntervalPreview()" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-slate-800 bg-white focus:border-purple-500 focus:outline-none">
+                                        <div class="text-[10.5px] font-bold text-slate-500 mb-1">提醒崗位</div>
+                                        <select id="wecomNewLoc" onchange="window.onWecomNewLocChange()" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-bold text-slate-700 focus:border-purple-500 focus:outline-none">
+                                            ${newLocOptionsHtml}
+                                        </select>
                                     </div>
                                 </div>
-                                <div id="wecomNewOnceDateWrap" class="hidden">
-                                    <div class="text-[11px] font-bold text-slate-600 mb-1">指定日期（僅發送這 1 次）</div>
-                                    <input type="date" id="wecomNewDate" value="${window.escAttr(todayDateStr)}" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-slate-800 bg-white focus:border-purple-500 focus:outline-none">
+                                <div class="grid grid-cols-2 gap-1.5">
+                                    <div>
+                                        <div id="wecomNewTimeLabel" class="text-[10.5px] font-bold text-slate-500 mb-1">提醒時間</div>
+                                        <input type="time" id="wecomNewTime" value="10:00" onchange="window.updateWecomNewIntervalPreview()" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-slate-800 focus:border-purple-500 focus:outline-none">
+                                    </div>
+                                    <div id="wecomNewRepeatColWrap">
+                                        <div class="text-[10.5px] font-bold text-slate-500 mb-1">重複週期</div>
+                                        <select id="wecomNewRepeatPreset" onchange="window.onWecomNewRepeatPresetChange(this.value)" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-bold text-slate-700 focus:border-purple-500 focus:outline-none">
+                                            ${buildWecomRepeatPresetOptionsHtml('all')}
+                                        </select>
+                                    </div>
+                                    <div id="wecomNewOnceDateWrap" class="hidden">
+                                        <div class="text-[10.5px] font-bold text-slate-500 mb-1">指定日期</div>
+                                        <input type="date" id="wecomNewDate" value="${window.escAttr(todayDateStr)}" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-slate-800 focus:border-purple-500 focus:outline-none">
+                                    </div>
                                 </div>
                                 <div id="wecomNewIntervalWrap" class="hidden space-y-1.5">
                                     <div class="grid grid-cols-2 gap-1.5">
                                         <div>
-                                            <div class="text-[11px] font-bold text-slate-600 mb-1">結束時間</div>
-                                            <input type="time" id="wecomNewEndTime" value="18:00" onchange="window.updateWecomNewIntervalPreview()" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-slate-800 bg-white focus:border-purple-500 focus:outline-none">
+                                            <div class="text-[10.5px] font-bold text-slate-500 mb-1">結束時間</div>
+                                            <input type="time" id="wecomNewEndTime" value="18:00" onchange="window.updateWecomNewIntervalPreview()" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-slate-800 focus:border-purple-500 focus:outline-none">
                                         </div>
                                         <div>
-                                            <div class="text-[11px] font-bold text-slate-600 mb-1">每隔多久</div>
-                                            <select id="wecomNewIntervalMins" onchange="window.updateWecomNewIntervalPreview()" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-700 bg-white focus:border-purple-500 focus:outline-none">
+                                            <div class="text-[10.5px] font-bold text-slate-500 mb-1">每隔多久</div>
+                                            <select id="wecomNewIntervalMins" onchange="window.updateWecomNewIntervalPreview()" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2 py-1.5 text-xs font-bold text-slate-700 focus:border-purple-500 focus:outline-none">
                                                 ${newIntervalOptionsHtml}
                                             </select>
                                         </div>
                                     </div>
-                                    <div id="wecomNewIntervalHint" class="text-[11px] font-bold text-purple-700 bg-white/80 border border-purple-200 rounded-lg px-2 py-1"></div>
+                                    <div id="wecomNewIntervalHint" class="text-[10.5px] font-bold text-purple-700 bg-purple-50/70 border border-purple-200/80 rounded-xl px-2.5 py-1"></div>
                                 </div>
-                                <div id="wecomNewWeekdaysWrap"></div>
-                                <input type="text" id="wecomNewCustomLoc" placeholder="輸入自訂崗位名稱，例如：雪房、收銀處" class="hidden w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:border-purple-500 focus:outline-none">
+                                <div id="wecomNewWeekdaysWrap" class="hidden"></div>
+                                <input type="text" id="wecomNewCustomLoc" placeholder="輸入自訂崗位名稱，例如：雪房、收銀處" class="hidden w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-purple-500 focus:outline-none">
                                 <div>
-                                    <div class="text-[11px] font-bold text-slate-600 mb-1">提醒內容</div>
-                                    <textarea id="wecomNewMessage" rows="2" placeholder="輸入要提醒什麼，例如：埋欄開燈、巡查地面積水" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:border-purple-500 focus:outline-none resize-none"></textarea>
+                                    <div class="text-[10.5px] font-bold text-slate-500 mb-1">提醒內容</div>
+                                    <textarea id="wecomNewMessage" rows="2" placeholder="輸入要提醒什麼，例如：埋欄開燈、巡查地面積水" class="w-full border border-slate-200 bg-slate-50/70 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-purple-500 focus:outline-none resize-none"></textarea>
                                 </div>
                                 <div class="flex items-center justify-between gap-2 flex-wrap pt-0.5">
-                                    <label id="wecomNewAutoDutyWrap" class="hidden flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer select-none">
+                                    <label id="wecomNewAutoDutyWrap" class="hidden flex items-center gap-1.5 text-[11px] font-bold text-slate-600 cursor-pointer select-none">
                                         <input type="checkbox" id="wecomNewAutoDuty" checked class="rounded border-slate-300 text-purple-600">
                                         <span>自動帶入該時間當值人員</span>
                                     </label>
-                                    <button type="button" onclick="window.addWecomCustomReminderFromForm(false)" class="ml-auto px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-black active:scale-95 transition-all cursor-pointer">＋ 加入提醒</button>
+                                    <button type="button" onclick="window.addWecomCustomReminderFromForm(false)" class="ml-auto px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black shadow-xs active:scale-95 transition-all cursor-pointer">＋ 加入提醒</button>
                                 </div>
                             </div>
 
@@ -2418,35 +2890,38 @@ const prevScrollTop = bodyEl.scrollTop;
                             </div>
                         </div>
 
-                        <div id="wecomTabPanel_format" class="hidden max-w-3xl mx-auto w-full space-y-3 pb-2">
-                            <div>
-                                <div class="font-bold text-slate-600 mb-1">換崗通知標題（系統會自動在後面加上時間）</div>
-                                <input type="text" id="wecomTitlePrefix" value="${window.escAttr(cfg.titlePrefix)}" oninput="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none">
+                        <div id="wecomTabPanel_format" class="hidden w-full space-y-3 pb-2">
+                            <div class="bg-white border border-[#e5dfd3] rounded-2xl p-3 space-y-2.5 shadow-2xs">
+                                <div class="text-xs font-black text-slate-700">通知標題格式</div>
+                                <div>
+                                    <div class="text-[11px] font-bold text-slate-500 mb-1">換崗通知標題（系統會自動加上時間）</div>
+                                    <input type="text" id="wecomTitlePrefix" value="${window.escAttr(cfg.titlePrefix)}" oninput="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="w-full border border-slate-200 bg-slate-50/80 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none">
+                                </div>
+
+                                <div>
+                                    <div class="text-[11px] font-bold text-slate-500 mb-1">自訂提醒標題（系統會自動加上時間）</div>
+                                    <input type="text" id="wecomCustomTitlePrefix" value="${window.escAttr(cfg.customTitlePrefix)}" oninput="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="w-full border border-slate-200 bg-slate-50/80 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none">
+                                </div>
+
+                                <label class="flex items-center gap-2 pt-1 text-[11.5px] font-bold text-slate-700 cursor-pointer select-none">
+                                    <input type="checkbox" id="wecomShowMentionLine" ${cfg.showMentionLine ? 'checked' : ''} onchange="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="rounded border-slate-300 text-blue-600">
+                                    <span>在訊息底部加入原生 @ 提醒</span>
+                                </label>
                             </div>
 
-                            <div>
-                                <div class="font-bold text-slate-600 mb-1">自訂提醒標題（系統會自動在後面加上時間）</div>
-                                <input type="text" id="wecomCustomTitlePrefix" value="${window.escAttr(cfg.customTitlePrefix)}" oninput="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none">
-                            </div>
-
-                            <label class="flex items-center gap-2 font-bold text-slate-700 cursor-pointer select-none">
-                                <input type="checkbox" id="wecomShowMentionLine" ${cfg.showMentionLine ? 'checked' : ''} onchange="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="rounded border-slate-300 text-blue-600">
-                                <span>在底部加入原生 @ 提醒</span>
-                            </label>
-
-                            <div>
-                                <div class="font-bold text-slate-600 mb-1.5">人員企微帳號（用於藍色 @ 提醒）</div>
+                            <div class="bg-white border border-[#e5dfd3] rounded-2xl p-3 space-y-2 shadow-2xs">
+                                <div class="text-xs font-black text-slate-700">人員企微帳號（用於藍色 @ 提醒）</div>
                                 <div class="space-y-1.5 pr-0.5">${memberRowsHtml}</div>
                             </div>
                         </div>
                     </div>
 
-                    <div class="px-3.5 sm:px-5 py-2.5 border-t border-slate-200 bg-slate-50 shrink-0" style="padding-bottom: max(0.625rem, env(safe-area-inset-bottom));">
-                        <div class="max-w-3xl mx-auto w-full flex items-center justify-between gap-2">
-                            <span class="text-[11px] font-bold text-slate-400">儲存後會自動同步至雲端</span>
+                    <div class="px-4 py-2.5 border-t border-[#e8e2d6] bg-white shrink-0" style="padding-bottom: max(0.625rem, env(safe-area-inset-bottom));">
+                        <div class="w-full flex items-center justify-between gap-2">
+                            <span class="text-[10.5px] font-bold text-slate-400">儲存後會自動同步至雲端</span>
                             <div class="flex items-center gap-2">
-                                <button type="button" onclick="window.closeWecomFormatModal()" class="px-3.5 py-1.5 rounded-lg bg-slate-200/80 text-slate-700 text-xs font-bold cursor-pointer">取消</button>
-                                <button type="button" onclick="window.saveWecomFormatFromModal()" class="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-black cursor-pointer">儲存</button>
+                                <button type="button" onclick="window.closeWecomFormatModal()" class="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-bold cursor-pointer transition-colors">取消</button>
+                                <button type="button" onclick="window.saveWecomFormatFromModal()" class="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-xs cursor-pointer transition-colors active:scale-95">儲存設定</button>
                             </div>
                         </div>
                     </div>

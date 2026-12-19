@@ -3859,6 +3859,7 @@ window.splitLeftPaneMode = (() => {
             document.querySelectorAll(`[data-excel-pane="${dStr}"]`).forEach(host => {
                 host.innerHTML = window.buildExcelStyleStationTableHtml(dStr);
             });
+            window.refreshCleanHeadcountUI?.(dStr);
         };
 
         window.buildExcelStyleStationTableHtml = (dStr) => {
@@ -4175,6 +4176,170 @@ const trackCanon = cell?.canon || trSlots._ownerCanon || '';
                     </thead>
                     <tbody>${stationBlocksHtml}</tbody>
                 </table>`;
+        };
+
+        // === 清潔排班夠不夠人提醒（06:30–08:00／19:00–20:00 需 8 人，20:00–22:00 需 6 人，其他時段需 10 人） ===
+        window.getCleanRequiredHeadcount = (startStr) => {
+            const [h, m] = String(startStr || '0:0').split(':').map(Number);
+            const sTot = (h || 0) * 60 + (m || 0);
+            if (sTot >= 390 && sTot < 480) return 8;    // 06:30 - 08:00
+            if (sTot >= 1140 && sTot < 1200) return 8;  // 19:00 - 20:00
+            if (sTot >= 1200 && sTot < 1320) return 6;  // 20:00 - 22:00
+            return 10;                                  // 08:00 - 19:00
+        };
+
+        window.computeCleanDayHeadcountSummary = (dStr) => {
+            const slots = window.getCleanScheduleSlots ? window.getCleanScheduleSlots() : [];
+            const daySchedules = (cleanMultiDaySchedules || {})[dStr] || [];
+            const domVals = window._tempGridValues || {};
+            const baseLocIds = ['pt_8', 'pt_9', 'pt_3', 'pt_4', 'pt_1', 'pt_6', 'pt_7'];
+            const extraLocIds = Object.keys((mapData && mapData.points) || {});
+            const locIds = Array.from(new Set([...baseLocIds, ...extraLocIds]));
+
+            const details = slots.map(slot => {
+                const [sH, sM] = slot.start.split(':').map(Number);
+                const [eH, eM] = slot.end.split(':').map(Number);
+                const sTot = sH * 60 + sM, eTot = eH * 60 + eM;
+                const req = window.getCleanRequiredHeadcount(slot.start);
+                const workSet = new Set();
+                const restSet = new Set();
+
+                locIds.forEach(locId => {
+                    const cKey = `${dStr}_${locId}_${slot.start}_${slot.end}`;
+                    let names = [];
+                    if (domVals[cKey] !== undefined) {
+                        names = String(domVals[cKey] || '').split('\n').map(n => n.trim()).filter(Boolean);
+                    } else {
+                        daySchedules.forEach(s => {
+                            if (s && s.locationId === locId && s.name && s.start && s.end) {
+                                const [sh, sm] = s.start.split(':').map(Number);
+                                const [eh, em] = s.end.split(':').map(Number);
+                                if ((sh * 60 + sm) <= sTot && (eh * 60 + em) >= eTot) {
+                                    names.push(String(s.name).trim());
+                                }
+                            }
+                        });
+                    }
+                    names.forEach(raw => {
+                        const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(raw) : raw;
+                        if (!canon) return;
+                        if (locId === 'pt_7') restSet.add(canon);
+                        else workSet.add(canon);
+                    });
+                });
+
+                const unionSet = new Set([...workSet, ...restSet]);
+                const workCount = workSet.size;
+                const restCount = restSet.size;
+                const totalCount = unionSet.size;
+                const diffWork = workCount - req;
+                const isOk = workCount >= req;
+                const isCoveredByRest = !isOk && totalCount >= req;
+                const isShort = totalCount < req;
+
+                return {
+                    start: slot.start,
+                    end: slot.end,
+                    sTot,
+                    eTot,
+                    req,
+                    workCount,
+                    restCount,
+                    totalCount,
+                    shortWork: Math.max(0, req - workCount),
+                    shortTotal: Math.max(0, req - totalCount),
+                    diffWork,
+                    isOk,
+                    isCoveredByRest,
+                    isShort
+                };
+            });
+
+            const trueShortSlots = details.filter(d => d.isShort);
+            const restGapSlots = details.filter(d => d.isCoveredByRest);
+            const shortSlots = details.filter(d => !d.isOk);
+
+            const mergeRanges = (list) => {
+                const ranges = [];
+                list.forEach(item => {
+                    const last = ranges[ranges.length - 1];
+                    if (last && last.end === item.start && last.shortTotal === item.shortTotal) {
+                        last.end = item.end;
+                    } else {
+                        ranges.push({ ...item });
+                    }
+                });
+                return ranges;
+            };
+
+            return {
+                dStr,
+                details,
+                shortSlots,
+                trueShortSlots,
+                restGapSlots,
+                shortRanges: mergeRanges(trueShortSlots),
+                restGapRanges: mergeRanges(restGapSlots)
+            };
+        };
+
+        window.buildCleanHeadcountBadgeHtml = (dStr) => {
+            const sum = window.computeCleanDayHeadcountSummary(dStr);
+            const ranges = sum.shortRanges;
+
+            if (!ranges.length) {
+                return `<button type="button" data-clean-hc-badge="${dStr}" onclick="window.openCleanHeadcountDetailModal('${dStr}')" title="所有時段人數皆已達標（06:30–08:00／19:00–20:00 需 8 人，20:00–22:00 需 6 人，其餘 10 人）" class="text-[11px] font-black text-emerald-700 hover:underline cursor-pointer whitespace-nowrap">✓ 人數足夠</button>`;
+            }
+            const shortLine = ranges.map(r => `${r.start}-${r.end} 缺${r.shortTotal}`).join(' · ');
+            return `<button type="button" data-clean-hc-badge="${dStr}" onclick="window.openCleanHeadcountDetailModal('${dStr}')" title="點擊查看完整人數明細（06:30–08:00／19:00–20:00 需 8 人，20:00–22:00 需 6 人，其餘 10 人）" class="text-[11px] font-black text-rose-600 hover:underline cursor-pointer truncate max-w-[60vw] text-right">${window.esc(`⚠ 缺人：${shortLine}`)}</button>`;
+        };
+
+        window.refreshCleanHeadcountUI = (dStr) => {
+            if (window.currentMapRole !== 'clean' || !dStr) return;
+            const badgeEl = document.querySelector(`[data-clean-hc-badge="${dStr}"]`);
+            if (badgeEl) {
+                badgeEl.outerHTML = window.buildCleanHeadcountBadgeHtml(dStr);
+            }
+        };
+
+        window.openCleanHeadcountDetailModal = (dStr) => {
+            document.getElementById('cleanHeadcountDetailModal')?.remove();
+            const sum = window.computeCleanDayHeadcountSummary(dStr);
+            const issueRanges = sum.shortRanges;
+            const bodyHtml = issueRanges.length === 0
+                ? `<div class="py-6 text-center space-y-1.5">
+                        <div class="w-10 h-10 mx-auto rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center font-black text-lg">✓</div>
+                        <div class="text-sm font-black text-emerald-700">全日各時段人數皆已足夠</div>
+                        <div class="text-[11px] font-bold text-slate-500">06:30–08:00 與 19:00–20:00 達 8 人，20:00–22:00 達 6 人，其餘達 10 人</div>
+                   </div>`
+                : `<div class="space-y-1.5 max-h-[55dvh] overflow-y-auto pr-0.5 scrollbar-hide">
+                    ${issueRanges.map(item => `
+                        <div class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border bg-rose-50 border-rose-200">
+                            <div>
+                                <div class="font-mono text-xs font-black text-slate-800">${item.start}–${item.end}</div>
+                                <div class="text-[10.5px] font-bold text-slate-500 mt-0.5">總人數 ${item.totalCount} 人（在崗 ${item.workCount}${item.restCount ? ` · 休息 ${item.restCount}` : ''}）</div>
+                            </div>
+                            <div class="text-right shrink-0">
+                                <div class="font-mono text-xs font-black text-rose-700">${item.totalCount}/${item.req}</div>
+                                <div class="text-[10px] font-black text-rose-600">缺 ${item.shortTotal} 人</div>
+                            </div>
+                        </div>`).join('')}
+                   </div>`;
+
+            const modalHtml = `
+            <div id="cleanHeadcountDetailModal" class="fixed inset-0 bg-slate-900/45 backdrop-blur-[2px] z-[10600] flex items-center justify-center p-4" onclick="if(event.target===this) this.remove()">
+                <div class="bg-[#faf8f4] border border-[#e5dfd3] rounded-2xl w-full max-w-[340px] shadow-2xl overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <div class="px-4 py-3 bg-white border-b border-[#e8e2d6] flex items-center justify-between">
+                        <div>
+                            <h3 class="text-sm font-black text-slate-800">清潔人數檢查</h3>
+                            <p class="text-[10.5px] font-bold text-slate-400 mt-0.5">${window.esc(dStr)} · 06:30–08:00／19:00–20:00 8人 · 20:00–22:00 6人 · 其餘 10人</p>
+                        </div>
+                        <button type="button" onclick="document.getElementById('cleanHeadcountDetailModal')?.remove()" class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center font-black cursor-pointer">×</button>
+                    </div>
+                    <div class="p-3.5 space-y-2.5">${bodyHtml}</div>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
         };
 
         window.renderScheduleManager = (skipDomCapture = false) => {
@@ -4542,18 +4707,21 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
                             <span class="text-xs font-mono font-black text-slate-800">${dayInfo.dateStr} (${dayInfo.weekDay})</span>
                             ${isToday ? '<span class="text-[10px] font-black text-blue-700 bg-[#f8f6f0] px-1.5 py-0.2 rounded border border-blue-200">📍 地圖即時生效中</span>' : ''}
                         </div>
-                        ${window.SmartSchedUI?.classicSingleDayMode === false ? `
-                        <div class="flex items-center gap-1.5 flex-wrap">
-                            <div class="relative inline-block">
-                                <button type="button" onclick="window.toggleDayCardActionMenu('${dStr}', event)" class="bg-slate-700 hover:bg-slate-800 text-white font-black text-[10px] px-2.5 py-1 rounded-lg shadow-xs transition-all flex items-center gap-1 active:scale-95" title="導出崗位、導出全表、導出休息、複製昨日、智慧排班、匯入此日">
-                                    <i data-lucide="sliders-horizontal" class="w-3 h-3"></i>
-                                    <span>排班工具</span>
-                                    <i data-lucide="chevron-down" class="w-3 h-3"></i>
-                                </button>
-                            </div>
+                        <div class="flex items-center gap-2 flex-wrap justify-end ml-auto">
+                            ${isCleanRole ? window.buildCleanHeadcountBadgeHtml(dStr) : ''}
+                            ${window.SmartSchedUI?.classicSingleDayMode === false ? `
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                <div class="relative inline-block">
+                                    <button type="button" onclick="window.toggleDayCardActionMenu('${dStr}', event)" class="bg-slate-700 hover:bg-slate-800 text-white font-black text-[10px] px-2.5 py-1 rounded-lg shadow-xs transition-all flex items-center gap-1 active:scale-95" title="導出崗位、導出全表、導出休息、複製昨日、智慧排班、匯入此日">
+                                        <i data-lucide="sliders-horizontal" class="w-3 h-3"></i>
+                                        <span>排班工具</span>
+                                        <i data-lucide="chevron-down" class="w-3 h-3"></i>
+                                    </button>
+                                </div>
 
-                            <button type="button" onclick="window.clearSingleDaySchedule('${dStr}')" class="bg-[#f8f6f0] hover:bg-rose-50 text-rose-600 font-bold text-[10px] px-2 py-1 rounded-lg border border-rose-200 transition-colors flex items-center active:scale-95"><i data-lucide="trash-2" class="w-3 h-3 mr-0.5"></i>清空此日</button>
-                        </div>` : ''}
+                                <button type="button" onclick="window.clearSingleDaySchedule('${dStr}')" class="bg-[#f8f6f0] hover:bg-rose-50 text-rose-600 font-bold text-[10px] px-2 py-1 rounded-lg border border-rose-200 transition-colors flex items-center active:scale-95"><i data-lucide="trash-2" class="w-3 h-3 mr-0.5"></i>清空此日</button>
+                            </div>` : ''}
+                        </div>
                     </div>
 
                     ${layoutMode === 'split' ? `

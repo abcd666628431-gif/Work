@@ -3460,6 +3460,14 @@ if (!csMembersStore.includes(name) && !cleanMembersStore.includes(name) && membe
                         setDoc(cfgDoc('member_avatars'), { avatars: { [name]: deleteField() }, updatedAt: delTs }, { merge: true }).catch(() => {});
                     }
                 }
+                if (!csMembersStore.includes(name) && typeof window.getWecomNotifyConfig === 'function' && typeof window.saveWecomNotifyConfig === 'function') {
+                    const wc = window.getWecomNotifyConfig();
+                    if (wc?.userIds && Object.prototype.hasOwnProperty.call(wc.userIds, name)) {
+                        const nextUserIds = { ...wc.userIds };
+                        delete nextUserIds[name];
+                        window.saveWecomNotifyConfig({ ...wc, userIds: nextUserIds });
+                    }
+                }
                 if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
                     window.renderMemberRosterListsOnly();
                     window.updateRosterHeaderButtonsUI();
