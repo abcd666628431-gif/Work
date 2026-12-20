@@ -733,6 +733,366 @@
             window.showToast('📥 已下載採購紀錄表格檔');
         };
 
+        // === 採購紀錄 Excel / CSV 匯入功能 ===
+        window._prImportState = {
+            workbook: null,
+            sheetNames: [],
+            activeSheet: '',
+            fileName: '',
+            parsedRows: [],
+            skippedRows: [],
+            skipDuplicates: true
+        };
+
+        const _prNormalizeImportDate = (rawVal) => {
+            if (rawVal === null || rawVal === undefined || rawVal === '') return '';
+            if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+                const y = rawVal.getFullYear();
+                const m = String(rawVal.getMonth() + 1).padStart(2, '0');
+                const d = String(rawVal.getDate()).padStart(2, '0');
+                return `${y}-${m}-${d}`;
+            }
+            if (typeof rawVal === 'number' && isFinite(rawVal) && rawVal > 20000 && rawVal < 80000) {
+                if (typeof XLSX !== 'undefined' && XLSX.SSF && XLSX.SSF.parse_date_code) {
+                    const parsed = XLSX.SSF.parse_date_code(rawVal);
+                    if (parsed && parsed.y && parsed.m && parsed.d) {
+                        return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+                    }
+                }
+            }
+            let s = String(rawVal).trim();
+            if (!s || s === '使用中' || s === '-' || s === '—' || s === '無') return '';
+            // YYYY-MM-DD / YYYY/M/D / YYYY.M.D / YYYY年M月D日
+            let m = s.match(/^(\d{4})\s*[-/\.年]\s*(\d{1,2})\s*[-/\.月]\s*(\d{1,2})/);
+            if (m) {
+                const y = m[1];
+                const mo = String(parseInt(m[2], 10)).padStart(2, '0');
+                const d = String(parseInt(m[3], 10)).padStart(2, '0');
+                return `${y}-${mo}-${d}`;
+            }
+            // M/D/YYYY
+            m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+            if (m) {
+                const mo = String(parseInt(m[1], 10)).padStart(2, '0');
+                const d = String(parseInt(m[2], 10)).padStart(2, '0');
+                return `${m[3]}-${mo}-${d}`;
+            }
+            // M/D（自動補上今年）
+            m = s.match(/^(\d{1,2})\s*[/月]\s*(\d{1,2})\s*日?$/);
+            if (m) {
+                const y = (typeof getTodayDateStr === 'function' ? getTodayDateStr() : new Date().toISOString().slice(0, 10)).slice(0, 4);
+                const mo = String(parseInt(m[1], 10)).padStart(2, '0');
+                const d = String(parseInt(m[2], 10)).padStart(2, '0');
+                return `${y}-${mo}-${d}`;
+            }
+            return '';
+        };
+
+        const _prBuildImportDupKey = (buyDate, name, qty, unit) =>
+            `${String(buyDate || '').trim()}|${_prNormKey(name)}|${Number(qty) || 0}|${String(unit || '').trim()}`;
+
+        const _prDetectImportColumns = (headerRow) => {
+            const cols = { buyDate: -1, name: -1, category: -1, qty: -1, unit: -1, usedUpDate: -1, totalPrice: -1, note: -1 };
+            (headerRow || []).forEach((cell, idx) => {
+                const h = String(cell || '').trim().toLowerCase().replace(/\s+/g, '');
+                if (!h) return;
+                if (cols.buyDate < 0 && /^(採購日期|購買日期|進貨日期|入貨日期|日期|buydate|purchasedate|date)$/.test(h)) cols.buyDate = idx;
+                else if (cols.name < 0 && /^(物品名稱|品名|物品|名稱|貨品|耗材名稱|商品|name|item|itemname)$/.test(h)) cols.name = idx;
+                else if (cols.category < 0 && /^(分類|類別|種類|category|type)$/.test(h)) cols.category = idx;
+                else if (cols.qty < 0 && /^(數量|採購數量|購買數量|qty|quantity|count)$/.test(h)) cols.qty = idx;
+                else if (cols.unit < 0 && /^(單位|unit)$/.test(h)) cols.unit = idx;
+                else if (cols.usedUpDate < 0 && /^(用完日期|用盡日期|耗盡日期|完畢日期|結束日期|usedupdate)$/.test(h)) cols.usedUpDate = idx;
+                else if (cols.totalPrice < 0 && /^(總金額|金額|總價|價格|價錢|費用|totalprice|price|amount)$/.test(h)) cols.totalPrice = idx;
+                else if (cols.note < 0 && /^(備註|說明|note|notes|remark|remarks)$/.test(h)) cols.note = idx;
+            });
+            return cols;
+        };
+
+        window.downloadProcurementImportTemplate = async () => {
+            try { await window.ensureXlsxLoaded(); } catch (e) { return window.showToast(e.message, true); }
+            const todayStr = typeof getTodayDateStr === 'function' ? getTodayDateStr() : new Date().toISOString().slice(0, 10);
+            const rows = [
+                ['採購日期', '物品名稱', '分類', '數量', '單位', '用完日期', '總金額', '備註'],
+                [todayStr, '漂白水', '清潔耗材', 2, '桶', '', '', '範例資料（匯入前可刪除或覆蓋）'],
+                [todayStr, '黑色大垃圾袋', '清潔耗材', 5, '包', '', '', '']
+            ];
+            const wb = XLSX.utils.book_new();
+            const ws = XLSX.utils.aoa_to_sheet(rows);
+            ws['!cols'] = [
+                { wch: 13 }, { wch: 18 }, { wch: 12 }, { wch: 8 },
+                { wch: 8 }, { wch: 13 }, { wch: 10 }, { wch: 24 }
+            ];
+            XLSX.utils.book_append_sheet(wb, ws, '採購紀錄匯入範本');
+            XLSX.writeFile(wb, `採購紀錄匯入範本.xlsx`);
+            window.showToast('📥 已下載 Excel 匯入範本');
+        };
+
+        window._prParseImportSheet = (sheetName) => {
+            const st = window._prImportState;
+            if (!st.workbook || !sheetName) return;
+            const ws = st.workbook.Sheets[sheetName];
+            if (!ws) return;
+
+            const matrix = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+            let headerIdx = -1;
+            let cols = null;
+            for (let i = 0; i < Math.min(10, matrix.length); i++) {
+                const detected = _prDetectImportColumns(matrix[i]);
+                if (detected.name >= 0 && (detected.buyDate >= 0 || detected.qty >= 0)) {
+                    headerIdx = i;
+                    cols = detected;
+                    break;
+                }
+            }
+
+            if (headerIdx < 0 || !cols) {
+                st.parsedRows = [];
+                st.skippedRows = ['找不到有效的標題列，請確認第一列包含「採購日期」、「物品名稱」、「數量」、「單位」等欄位'];
+                window._renderProcurementImportPreview();
+                return;
+            }
+
+            const existingDupKeys = new Set(
+                (window.procurementRecords || [])
+                    .filter(r => r && r.buyDate && r.name)
+                    .map(r => _prBuildImportDupKey(r.buyDate, r.name, r.qty, r.unit))
+            );
+            const seenInFile = new Set();
+
+            const parsedRows = [];
+            const skippedRows = [];
+            const todayStr = typeof getTodayDateStr === 'function' ? getTodayDateStr() : new Date().toISOString().slice(0, 10);
+
+            for (let r = headerIdx + 1; r < matrix.length; r++) {
+                const row = matrix[r] || [];
+                if (!row.some(cell => String(cell ?? '').trim() !== '')) continue;
+
+                const name = cols.name >= 0 ? String(row[cols.name] ?? '').trim() : '';
+                if (!name) {
+                    skippedRows.push(`第 ${r + 1} 列：缺少物品名稱`);
+                    continue;
+                }
+
+                const buyDateRaw = cols.buyDate >= 0 ? row[cols.buyDate] : '';
+                const buyDate = _prNormalizeImportDate(buyDateRaw) || todayStr;
+
+                const qtyRaw = cols.qty >= 0 ? String(row[cols.qty] ?? '').trim().replace(/,/g, '') : '';
+                const qty = qtyRaw === '' ? NaN : parseFloat(qtyRaw);
+                if (isNaN(qty) || qty <= 0) {
+                    skippedRows.push(`第 ${r + 1} 列（${name}）：數量無效`);
+                    continue;
+                }
+
+                const unit = (cols.unit >= 0 ? String(row[cols.unit] ?? '').trim() : '') || '個';
+                const catRaw = cols.category >= 0 ? String(row[cols.category] ?? '').trim() : '';
+                const category = PROCUREMENT_CATEGORIES.includes(catRaw) ? catRaw : (catRaw || '清潔耗材');
+
+                let usedUpDate = cols.usedUpDate >= 0 ? _prNormalizeImportDate(row[cols.usedUpDate]) : '';
+                if (usedUpDate && usedUpDate < buyDate) usedUpDate = '';
+
+                let totalPrice = null;
+                if (cols.totalPrice >= 0 && row[cols.totalPrice] !== '' && row[cols.totalPrice] !== null && row[cols.totalPrice] !== undefined) {
+                    const pNum = parseFloat(String(row[cols.totalPrice]).replace(/[$,\s]/g, ''));
+                    if (!isNaN(pNum) && pNum >= 0) totalPrice = pNum;
+                }
+
+                const note = cols.note >= 0 ? String(row[cols.note] ?? '').trim() : '';
+                const dupKey = _prBuildImportDupKey(buyDate, name, qty, unit);
+                const isDuplicate = existingDupKeys.has(dupKey) || seenInFile.has(dupKey);
+                seenInFile.add(dupKey);
+
+                parsedRows.push({
+                    buyDate, name, category, qty, unit, usedUpDate, totalPrice, note, isDuplicate
+                });
+            }
+
+            st.activeSheet = sheetName;
+            st.parsedRows = parsedRows;
+            st.skippedRows = skippedRows;
+            window._renderProcurementImportPreview();
+        };
+
+        window.handleProcurementImportFile = async (input) => {
+            const file = input?.files?.[0];
+            if (!file) return;
+            try {
+                await window.ensureXlsxLoaded();
+                const buf = await file.arrayBuffer();
+                const wb = XLSX.read(buf, { type: 'array', cellDates: false });
+                if (!wb.SheetNames || !wb.SheetNames.length) {
+                    return window.showToast('檔案中沒有可讀取的工作表', true);
+                }
+                window._prImportState.workbook = wb;
+                window._prImportState.sheetNames = wb.SheetNames;
+                window._prImportState.fileName = file.name;
+                window._prParseImportSheet(wb.SheetNames[0]);
+            } catch (err) {
+                console.error('[Procurement Import]', err);
+                window.showToast('⚠️ 讀取檔案失敗，請確認是否為有效的 Excel 或 CSV 檔', true);
+            } finally {
+                input.value = '';
+            }
+        };
+
+        window._renderProcurementImportPreview = () => {
+            const box = document.getElementById('prImportPreviewBox');
+            const btnConfirm = document.getElementById('prImportConfirmBtn');
+            if (!box || !btnConfirm) return;
+            const st = window._prImportState;
+
+            if (!st.fileName) {
+                box.innerHTML = `<div class="text-center text-slate-400 text-xs py-8 bg-white border border-dashed border-slate-300 rounded-xl">請先選擇 <b>.xlsx</b> / <b>.xls</b> / <b>.csv</b> 檔案<br><span class="text-[11px]">支援直接匯入本系統匯出的表格，或下載範本填寫</span></div>`;
+                btnConfirm.disabled = true;
+                btnConfirm.textContent = '確認匯入';
+                btnConfirm.className = 'px-4 py-2 rounded-xl bg-slate-300 text-white text-xs font-black cursor-not-allowed';
+                return;
+            }
+
+            const dupCount = st.parsedRows.filter(r => r.isDuplicate).length;
+            const toImport = st.skipDuplicates ? st.parsedRows.filter(r => !r.isDuplicate) : st.parsedRows;
+
+            const sheetSelectorHtml = st.sheetNames.length > 1
+                ? `<div class="flex items-center gap-2 text-[11px]">
+                    <span class="font-bold text-slate-500 shrink-0">工作表：</span>
+                    <select onchange="window._prParseImportSheet(this.value)" class="flex-1 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-700 focus:outline-none">
+                        ${st.sheetNames.map(n => `<option value="${window.escAttr(n)}" ${n === st.activeSheet ? 'selected' : ''}>${window.esc(n)}</option>`).join('')}
+                    </select>
+                   </div>`
+                : '';
+
+            const tableRowsHtml = toImport.slice(0, 20).map(r => `
+                <tr class="border-t border-slate-100">
+                    <td class="px-2 py-1 font-mono text-[10.5px] whitespace-nowrap">${window.esc(r.buyDate)}</td>
+                    <td class="px-2 py-1 font-bold text-slate-800">${window.esc(r.name)}</td>
+                    <td class="px-2 py-1 font-mono text-teal-700 font-black whitespace-nowrap">${window.esc(_prFmtNum(r.qty, 2))}${window.esc(r.unit)}</td>
+                    <td class="px-2 py-1 text-[10.5px] text-slate-500 whitespace-nowrap">${window.esc(r.category)}</td>
+                </tr>
+            `).join('');
+
+            const skippedHtml = st.skippedRows.length
+                ? `<div class="bg-amber-50 border border-amber-200 rounded-xl p-2 text-[10.5px] font-bold text-amber-800 max-h-20 overflow-y-auto space-y-0.5">
+                    <div>略過 ${st.skippedRows.length} 列無效資料：</div>
+                    ${st.skippedRows.slice(0, 8).map(s => `<div>• ${window.esc(s)}</div>`).join('')}
+                    ${st.skippedRows.length > 8 ? `<div>… 另有 ${st.skippedRows.length - 8} 列</div>` : ''}
+                   </div>`
+                : '';
+
+            box.innerHTML = `
+                <div class="space-y-2">
+                    <div class="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-[11px]">
+                        <span class="font-black text-slate-700 truncate">📄 ${window.esc(st.fileName)}</span>
+                        <span class="font-bold text-teal-700 shrink-0">將匯入 ${toImport.length} 筆</span>
+                    </div>
+                    ${sheetSelectorHtml}
+                    <div class="flex items-center justify-between gap-2 flex-wrap text-[11px] font-bold px-0.5">
+                        <span class="text-slate-600">有效 ${st.parsedRows.length} 筆${dupCount ? ` · 重複 ${dupCount} 筆` : ''}</span>
+                        ${dupCount ? `
+                        <label class="flex items-center gap-1.5 text-slate-700 cursor-pointer select-none">
+                            <input type="checkbox" ${st.skipDuplicates ? 'checked' : ''} onchange="window._prImportState.skipDuplicates=this.checked; window._renderProcurementImportPreview();" class="rounded border-slate-300 text-teal-600">
+                            <span>略過重複紀錄</span>
+                        </label>` : ''}
+                    </div>
+                    ${toImport.length ? `
+                    <div class="bg-white border border-slate-200 rounded-xl overflow-hidden max-h-48 overflow-y-auto">
+                        <table class="w-full text-left text-[11px]">
+                            <thead class="bg-slate-50 text-slate-500 font-black sticky top-0">
+                                <tr>
+                                    <th class="px-2 py-1">日期</th>
+                                    <th class="px-2 py-1">物品名稱</th>
+                                    <th class="px-2 py-1">數量</th>
+                                    <th class="px-2 py-1">分類</th>
+                                </tr>
+                            </thead>
+                            <tbody>${tableRowsHtml}</tbody>
+                        </table>
+                        ${toImport.length > 20 ? `<div class="text-center text-[10.5px] font-bold text-slate-400 py-1.5 bg-slate-50 border-t border-slate-100">僅預覽前 20 筆，實際將匯入全部 ${toImport.length} 筆</div>` : ''}
+                    </div>` : `<div class="text-center text-xs font-bold text-slate-400 py-4 bg-white border border-slate-200 rounded-xl">沒有可新增的紀錄</div>`}
+                    ${skippedHtml}
+                </div>`;
+
+            btnConfirm.disabled = toImport.length === 0;
+            btnConfirm.textContent = toImport.length ? `確認匯入 ${toImport.length} 筆` : '確認匯入';
+            btnConfirm.className = toImport.length
+                ? 'px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-xs active:scale-95 cursor-pointer'
+                : 'px-4 py-2 rounded-xl bg-slate-300 text-white text-xs font-black cursor-not-allowed';
+        };
+
+        window.confirmProcurementImport = () => {
+            const st = window._prImportState;
+            const toImport = st.skipDuplicates ? st.parsedRows.filter(r => !r.isDuplicate) : st.parsedRows;
+            if (!toImport.length) return window.showToast('沒有可匯入的紀錄', true);
+
+            const nowTs = Date.now();
+            toImport.forEach((r, idx) => {
+                window.procurementRecords.push({
+                    id: 'pr_' + (nowTs + idx) + '_' + Math.random().toString(36).slice(2, 6),
+                    name: r.name,
+                    qty: r.qty,
+                    unit: r.unit,
+                    subCount: null,
+                    subUnit: '',
+                    category: r.category,
+                    buyDate: r.buyDate,
+                    usedUpDate: r.usedUpDate || '',
+                    totalPrice: r.totalPrice,
+                    note: r.note || '',
+                    createdAt: nowTs + idx,
+                    updatedAt: nowTs + idx
+                });
+            });
+
+            window.saveProcurementRecords();
+            document.getElementById('procurementImportModal')?.remove();
+            window.renderProcurementPage();
+            window.showToast(`✅ 已成功匯入 ${toImport.length} 筆採購紀錄！`);
+        };
+
+        window.openProcurementImportModal = () => {
+            document.getElementById('procurementImportModal')?.remove();
+            window._prImportState = {
+                workbook: null,
+                sheetNames: [],
+                activeSheet: '',
+                fileName: '',
+                parsedRows: [],
+                skippedRows: [],
+                skipDuplicates: true
+            };
+            const modalHtml = `
+            <div id="procurementImportModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10120] flex items-center justify-center p-3" onclick="if(event.target===this)this.remove()">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[440px] max-h-[90dvh] flex flex-col shadow-2xl border-2 border-[#e5dfd3] overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <header class="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
+                        <h3 class="font-black text-sm text-slate-800 flex items-center gap-1.5">
+                            <i data-lucide="file-spreadsheet" class="w-4 h-4 text-teal-600"></i>
+                            <span>匯入採購紀錄（Excel / CSV）</span>
+                        </h3>
+                        <button type="button" onclick="document.getElementById('procurementImportModal')?.remove()" class="text-slate-400 hover:text-slate-600 p-1">✕</button>
+                    </header>
+                    <div class="p-3.5 flex-1 min-h-0 overflow-y-auto space-y-3">
+                        <div class="flex items-center gap-2">
+                            <label class="flex-1 py-2.5 px-3 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-colors">
+                                <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+                                <span>選擇 Excel / CSV 檔案</span>
+                                <input type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="window.handleProcurementImportFile(this)">
+                            </label>
+                            <button type="button" onclick="window.downloadProcurementImportTemplate()" class="py-2.5 px-3 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-black flex items-center gap-1 shrink-0 active:scale-95 transition-colors">
+                                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                                <span>範本</span>
+                            </button>
+                        </div>
+                        <div id="prImportPreviewBox"></div>
+                    </div>
+                    <footer class="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+                        <button type="button" onclick="document.getElementById('procurementImportModal')?.remove()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold">取消</button>
+                        <button type="button" id="prImportConfirmBtn" disabled onclick="window.confirmProcurementImport()" class="px-4 py-2 rounded-xl bg-slate-300 text-white text-xs font-black cursor-not-allowed">確認匯入</button>
+                    </footer>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
+            if (window.lucide) lucide.createIcons({ root: document.getElementById('procurementImportModal') || undefined });
+            window._renderProcurementImportPreview();
+        };
+
         const _renderDaysSinceBadge = (days) => {
             if (days === null || days === undefined) return '—';
             if (days === 0) return '今天';
@@ -966,6 +1326,9 @@
                             <span class="text-[10.5px] font-bold text-slate-400">${summary.totalItems} 項 · 本月 ${summary.monthCount} 筆</span>
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button" onclick="window.openProcurementImportModal()" title="匯入 Excel / CSV" class="w-8 h-8 rounded-xl bg-white hover:bg-teal-50 text-slate-600 hover:text-teal-700 border border-[#e5dfd3] flex items-center justify-center active:scale-95 transition-colors">
+                                <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+                            </button>
                             <button type="button" onclick="window.openProcurementExportModal()" title="匯出統計與表格" class="w-8 h-8 rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-[#e5dfd3] flex items-center justify-center active:scale-95 transition-colors">
                                 <i data-lucide="share" class="w-3.5 h-3.5"></i>
                             </button>
