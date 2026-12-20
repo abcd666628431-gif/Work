@@ -39,10 +39,12 @@
 
         window.saveProcurementRecords = () => {
             if (!Array.isArray(window.procurementRecords)) window.procurementRecords = [];
+            const nowTs = Date.now();
+            window._prLastSavedUpdatedAt = nowTs;
             safeSetLocal('work_cache_procurement_records', window.procurementRecords);
             syncConfig('procurement_records', {
                 records: window.procurementRecords,
-                updatedAt: Date.now()
+                updatedAt: nowTs
             });
         };
 
@@ -153,8 +155,87 @@
                 unit: String(r.unit || '個').trim() || '個',
                 usedUpDate: String(r.usedUpDate || '').trim(),
                 note: String(r.note || '').trim(),
+                link: String(r.link || '').trim(),
+                image: String(r.image || '').trim(),
                 isPendingArrival: !arrivalDate
             };
+        };
+
+        const _prSafeUrl = (raw) => {
+            const s = String(raw || '').trim();
+            if (!s) return '';
+            if (/^javascript:/i.test(s)) return '';
+            if (/^https?:\/\//i.test(s)) return s;
+            return 'https://' + s;
+        };
+
+        window.openProcurementImagePreview = (src, title = '') => {
+            if (!src) return;
+            document.getElementById('prImagePreviewModal')?.remove();
+            const modalHtml = `
+            <div id="prImagePreviewModal" class="fixed inset-0 bg-black/85 backdrop-blur-xs z-[10160] flex flex-col items-center justify-center p-4" onclick="this.remove()">
+                <div class="w-full max-w-[520px] flex items-center justify-between text-white mb-2 px-1" onclick="event.stopPropagation()">
+                    <span class="text-xs font-bold truncate">${window.esc(title || '採購圖片')}</span>
+                    <button type="button" onclick="document.getElementById('prImagePreviewModal')?.remove()" class="w-7 h-7 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer">✕</button>
+                </div>
+                <img src="${window.escAttr(src)}" class="max-w-full max-h-[80dvh] rounded-xl shadow-2xl object-contain bg-white/5" onclick="event.stopPropagation()">
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
+        };
+
+        window._prEditorImageData = '';
+
+        window._prRenderEditorImagePreview = () => {
+            const box = document.getElementById('prEditImagePreviewWrap');
+            if (!box) return;
+            const imgData = window._prEditorImageData || '';
+            if (!imgData) {
+                box.innerHTML = `<span class="text-[11px] font-bold text-slate-400">未選擇圖片</span>`;
+                return;
+            }
+            box.innerHTML = `
+                <div class="flex items-center gap-2">
+                    <img src="${window.escAttr(imgData)}" onclick="window.openProcurementImagePreview(window._prEditorImageData, document.getElementById('prEditName')?.value || '採購圖片')" class="w-10 h-10 rounded-lg object-cover border border-slate-200 cursor-zoom-in shrink-0">
+                    <button type="button" onclick="window._prClearEditorImage()" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[10.5px] font-bold cursor-pointer">移除圖片</button>
+                </div>`;
+        };
+
+        window._prClearEditorImage = () => {
+            window._prEditorImageData = '';
+            const inp = document.getElementById('prEditImageInput');
+            if (inp) inp.value = '';
+            window._prRenderEditorImagePreview();
+        };
+
+        window._prHandleEditorImageFile = (input) => {
+            const file = input?.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    const maxDim = 720;
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        const scale = Math.min(maxDim / w, maxDim / h);
+                        w = Math.max(1, Math.round(w * scale));
+                        h = Math.max(1, Math.round(h * scale));
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    const ctx = canvas.getContext('2d');
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, w, h);
+                    ctx.drawImage(img, 0, 0, w, h);
+                    window._prEditorImageData = canvas.toDataURL('image/jpeg', 0.72);
+                    window._prRenderEditorImagePreview();
+                };
+                img.onerror = () => window.showToast('圖片讀取失敗', true);
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
         };
 
         const _renderDaysSinceBadge = (days) => {
@@ -356,6 +437,10 @@
                 });
                 remainingQty = Number(remainingQty.toFixed(2));
 
+                const batchesDesc = [...batches].reverse();
+                const latestLink = batchesDesc.find(b => b.link)?.link || '';
+                const latestImage = batchesDesc.find(b => b.image)?.image || '';
+
                 itemSummaries.push({
                     itemKey,
                     name: latest.name,
@@ -365,7 +450,9 @@
                     remainingQty,
                     latest,
                     latestArrived,
-                    batchesDesc: [...batches].reverse(),
+                    latestLink,
+                    latestImage,
+                    batchesDesc,
                     totalBatches: batches.length,
                     pendingCount,
                     totalArrivedQty,
@@ -425,7 +512,7 @@
 
         window.setProcurementStatusFilter = (st) => {
             window._prState.statusFilter = st || 'all';
-            window.renderProcurementPage();
+            window._renderProcurementBodyOnly();
         };
 
         window.setProcurementSearch = (val) => {
@@ -441,17 +528,17 @@
 
         window.setProcurementTablePeriodMode = (mode) => {
             window._prState.tablePeriodMode = (mode === 'year' || mode === 'all') ? mode : 'month';
-            window.renderProcurementPage();
+            window._renderProcurementBodyOnly();
         };
 
         window.setProcurementTableYear = (year) => {
             window._prState.tableYear = String(year || _prGetTodayStr().slice(0, 4));
-            window.renderProcurementPage();
+            window._renderProcurementBodyOnly();
         };
 
         window.setProcurementTableMonth = (month) => {
             window._prState.tableMonth = String(month || '01').padStart(2, '0');
-            window.renderProcurementPage();
+            window._renderProcurementBodyOnly();
         };
 
         window.stepProcurementTablePeriod = (delta) => {
@@ -467,12 +554,12 @@
             }
             st.tableYear = String(y);
             st.tableMonth = String(m).padStart(2, '0');
-            window.renderProcurementPage();
+            window._renderProcurementBodyOnly();
         };
 
         window.setProcurementTableCategory = (cat) => {
             window._prState.tableCategory = (cat === '清潔用品' || cat === '辦公室用品') ? cat : '全部';
-            window.renderProcurementPage();
+            window._renderProcurementBodyOnly();
         };
 
         window.setProcurementTableSearch = (val) => {
@@ -742,6 +829,28 @@
             );
         };
 
+        window.clearAllProcurementRecords = () => {
+            const total = Array.isArray(window.procurementRecords) ? window.procurementRecords.length : 0;
+            if (!total) {
+                window.showToast('目前沒有任何採購紀錄');
+                return;
+            }
+            window.showConfirm(
+                '清空全部採購紀錄',
+                `確定要清空全部 ${total} 筆採購紀錄嗎？清空後會同步更新至雲端且無法復原，建議先匯出備份。`,
+                () => {
+                    window.procurementRecords = [];
+                    window.saveProcurementRecords();
+                    window._prOpenedDetailKey = '';
+                    ['procurementEditModal', 'prItemDetailModal', 'prUsedUpModal', 'prArrivalModal'].forEach(id => {
+                        document.getElementById(id)?.remove();
+                    });
+                    window.renderProcurementPage();
+                    window.showToast(`🧹 已清空全部 ${total} 筆採購紀錄`);
+                }
+            );
+        };
+
         // === 單一物品明細彈窗（從儀表板卡片點入） ===
         window._prOpenedDetailKey = '';
 
@@ -764,41 +873,55 @@
             const safeNameJs = window.jsAttr(it.name);
             const safeCatJs = window.jsAttr(it.category);
 
-            const batchesHtml = it.batchesDesc.map(b => {
+            const latestHref = _prSafeUrl(it.latestLink);
+            const mediaBarHtml = (it.latestImage || latestHref)
+                ? `<div class="px-4 py-2 bg-[#faf8f4] border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
+                    <div class="flex items-center gap-2 min-w-0">
+                        ${it.latestImage ? `<img src="${window.escAttr(it.latestImage)}" onclick="window.openProcurementImagePreview(this.src, '${safeNameJs}')" class="w-10 h-10 rounded-lg object-cover border border-slate-200 cursor-zoom-in shrink-0" title="點擊放大檢視">` : ''}
+                        ${latestHref ? `<a href="${window.escAttr(latestHref)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold truncate"><i data-lucide="external-link" class="w-3 h-3 shrink-0"></i><span class="truncate">開啟購買連結</span></a>` : ''}
+                    </div>
+                   </div>`
+                : '';
+
+            const batchesRowsHtml = it.batchesDesc.map((b, idx) => {
                 const bIdJs = window.jsAttr(b.id);
-                const statusTag = b.isPendingArrival
-                    ? `<span class="px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-200 text-[10px] font-black">待到貨</span>`
-                    : `<span class="font-mono text-[10.5px] font-bold text-slate-500">到貨 ${window.esc(b.arrivalDate)}</span>`;
+                const qtyText = b.qty > 0 ? _prFmtNum(b.qty, 2) : '—';
+                const unitText = b.unit || '—';
+                const bHref = _prSafeUrl(b.link);
+                const arrCellHtml = b.isPendingArrival
+                    ? `<button type="button" onclick="window.openProcurementArrivalPicker('${bIdJs}')" class="px-1.5 py-[1px] rounded-full bg-purple-100 hover:bg-purple-200 text-purple-700 text-[10px] font-black leading-tight cursor-pointer">待到貨</button>`
+                    : `<span class="font-mono text-[11px] font-bold text-slate-600 leading-none">${window.esc(b.arrivalDate)}</span>`;
 
                 return `
-                <div class="bg-[#faf8f3] rounded-xl p-2.5 border border-[#e5dfd3] space-y-1 text-[11px]">
-                    <div class="flex items-center justify-between gap-2">
-                        <div class="flex items-center gap-2 flex-wrap min-w-0">
-                            ${statusTag}
-                            <span class="font-mono font-black text-xs text-teal-700">${window.esc(_prFormatQtyWithSub(b))}</span>
+                <tr class="border-t border-[#e5dfd3] odd:bg-white even:bg-[#faf8f3] hover:bg-teal-50/40 transition-colors">
+                    <td class="px-1.5 py-1 text-center font-mono text-[11px] font-bold text-slate-400 whitespace-nowrap align-middle leading-tight border-r border-[#e5dfd3]">${idx + 1}</td>
+                    <td class="px-2 py-1 font-mono text-[12px] font-bold text-slate-800 whitespace-nowrap text-center align-middle leading-tight border-r border-[#e5dfd3]">${window.esc(qtyText)}</td>
+                    <td class="px-1.5 py-1 text-[11.5px] font-bold text-slate-600 whitespace-nowrap text-center align-middle leading-tight border-r border-[#e5dfd3]">${window.esc(unitText)}</td>
+                    <td class="px-2 py-1 text-center whitespace-nowrap align-middle leading-tight border-r border-[#e5dfd3]">${arrCellHtml}</td>
+                    <td class="px-1.5 py-1 whitespace-nowrap text-center align-middle leading-tight">
+                        <div class="inline-flex items-center gap-1">
+                            ${b.image ? `<button type="button" onclick="const rec=(window.procurementRecords||[]).find(x=>x.id==='${bIdJs}'); if(rec&&rec.image) window.openProcurementImagePreview(rec.image, '${safeNameJs}');" class="p-0.5 rounded bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 cursor-pointer" title="查看圖片"><i data-lucide="image" class="w-3 h-3"></i></button>` : ''}
+                            ${bHref ? `<a href="${window.escAttr(bHref)}" target="_blank" rel="noopener noreferrer" class="p-0.5 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200" title="開啟連結"><i data-lucide="link" class="w-3 h-3"></i></a>` : ''}
+                            <button type="button" onclick="window.openProcurementEditor('${bIdJs}')" class="px-1.5 py-[1px] rounded-md bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-600 border border-slate-300 text-[10px] font-bold leading-tight cursor-pointer">改</button>
+                            <button type="button" onclick="window.deleteProcurementRecord('${bIdJs}')" class="px-1.5 py-[1px] rounded-md bg-white hover:bg-rose-50 text-rose-500 hover:text-rose-600 border border-rose-200 text-[10px] font-bold leading-tight cursor-pointer">刪</button>
                         </div>
-                        <div class="flex items-center gap-1 shrink-0">
-                            ${b.isPendingArrival ? `<button type="button" onclick="window.openProcurementArrivalPicker('${bIdJs}')" class="px-2 py-0.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-[10px] font-black">標到貨</button>` : ''}
-                            <button type="button" onclick="window.openProcurementEditor('${bIdJs}')" class="px-2 py-0.5 rounded-lg bg-white hover:bg-blue-50 text-slate-600 hover:text-blue-600 border border-slate-200 text-[10px] font-bold">改</button>
-                            <button type="button" onclick="window.deleteProcurementRecord('${bIdJs}')" class="px-2 py-0.5 rounded-lg bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200 text-[10px] font-bold">刪</button>
-                        </div>
-                    </div>
-                    ${b.note ? `<div class="text-[10.5px] font-bold text-slate-500">備註：${window.esc(b.note)}</div>` : ''}
-                </div>`;
+                    </td>
+                </tr>`;
             }).join('');
 
             const modalHtml = `
             <div id="prItemDetailModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10110] flex items-center justify-center p-2.5 sm:p-4" onclick="if(event.target===this)window.closeProcurementItemDetailModal()">
                 <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[420px] max-h-[90dvh] flex flex-col shadow-2xl border-2 border-[#e5dfd3] overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
-                    <header class="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-                        <div class="flex items-center gap-2 min-w-0">
+                    <header class="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+                        <div class="flex items-center gap-1.5 min-w-0">
                             <button type="button" onclick="window.toggleProcurementItemCategory('${safeKeyJs}')" title="點擊切換為${isClean ? '辦公室用品' : '清潔用品'}" class="px-2 py-0.5 rounded-full text-[10px] font-black border shrink-0 cursor-pointer active:scale-95 transition-colors ${isClean ? 'bg-[#ecf9fb] hover:bg-[#dff4f8] text-[#257282] border-[#7ccbd8]' : 'bg-[#f4f2fb] hover:bg-[#eae6f8] text-[#5f598f] border-[#b5aed8]'}">${window.esc(it.category)} ⇄</button>
                             <h3 class="font-black text-sm text-slate-800 truncate">${window.esc(it.name)}</h3>
+                            <span class="text-[9.5px] font-bold px-1.5 py-[1px] rounded-full bg-amber-50 text-amber-700 border border-amber-200 leading-none shrink-0">${it.totalBatches}次</span>
                         </div>
-                        <button type="button" onclick="window.closeProcurementItemDetailModal()" class="p-1 text-slate-400 hover:text-slate-600 rounded-lg">✕</button>
+                        <button type="button" onclick="window.closeProcurementItemDetailModal()" class="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer">✕</button>
                     </header>
 
-                    <div class="px-4 py-3 bg-white border-b border-slate-100 shrink-0 space-y-2">
+                    <div class="px-4 py-2.5 bg-white border-b border-slate-100 shrink-0">
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-xs font-black text-slate-600">目前剩餘數量</span>
                             <div class="flex items-center gap-1.5">
@@ -812,14 +935,28 @@
                         </div>
                     </div>
 
-                    <div class="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 scrollbar-hide">
-                        <div class="text-[11px] font-black text-slate-500 px-0.5">到貨紀錄（共 ${it.totalBatches} 筆）</div>
-                        ${batchesHtml}
+                    ${mediaBarHtml}
+
+                    <div class="flex-1 min-h-0 overflow-y-auto p-3 scrollbar-hide">
+                        <div class="bg-white rounded-xl border border-[#dcd5c7] overflow-hidden shadow-2xs">
+                            <table class="w-full text-left border-collapse">
+                                <thead class="bg-[#f3eee3] text-slate-600 text-[11px] font-black border-b border-[#dfd8ca]">
+                                    <tr>
+                                        <th class="px-1.5 py-1 whitespace-nowrap text-center w-[36px] border-r border-[#dfd8ca]">序號</th>
+                                        <th class="px-2 py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">數量</th>
+                                        <th class="px-1.5 py-1 whitespace-nowrap text-center w-[44px] border-r border-[#dfd8ca]">單位</th>
+                                        <th class="px-2 py-1 whitespace-nowrap text-center w-[92px] border-r border-[#dfd8ca]">到貨日期</th>
+                                        <th class="px-1.5 py-1 whitespace-nowrap text-center w-[68px]">操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody>${batchesRowsHtml}</tbody>
+                            </table>
+                        </div>
                     </div>
 
                     <footer class="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
-                        <button type="button" onclick="window.closeProcurementItemDetailModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold">關閉</button>
-                        <button type="button" onclick="window.openProcurementEditor(null, '${safeNameJs}', '${safeCatJs}')" class="flex-1 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black flex items-center justify-center gap-1 shadow-xs active:scale-95">
+                        <button type="button" onclick="window.closeProcurementItemDetailModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold cursor-pointer">關閉</button>
+                        <button type="button" onclick="window.openProcurementEditor(null, '${safeNameJs}', '${safeCatJs}')" class="flex-1 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black flex items-center justify-center gap-1 shadow-xs active:scale-95 cursor-pointer">
                             <i data-lucide="plus" class="w-3.5 h-3.5"></i><span>新增到貨「${window.esc(it.name)}」</span>
                         </button>
                     </footer>
@@ -916,7 +1053,9 @@
             const initRemainQty = existing && existing.remainQty !== null && existing.remainQty !== undefined ? existing.remainQty : '';
             const initUnit = existing ? existing.unit : (template ? template.unit : (initCat === '辦公室用品' ? '包' : '箱'));
             const initArrivalDate = existing ? existing.arrivalDate : todayStr;
-            const initNote = existing ? (existing.note || '') : '';
+            const initLink = existing ? (existing.link || '') : (template ? (template.link || '') : '');
+            const initImage = existing ? (existing.image || '') : (template ? (template.image || '') : '');
+            window._prEditorImageData = initImage;
 
             // 歷史物品名稱清單（同分類排前面）
             const seenNames = new Map();
@@ -936,105 +1075,100 @@
             const recentItems = Array.from(seenNames.values());
 
             const datalistHtml = recentItems.map(item => `<option value="${window.escAttr(item.name)}"></option>`).join('');
-            const quickNameChips = (!existing && recentItems.length > 0)
-                ? `<div class="flex items-center gap-1 overflow-x-auto scrollbar-hide pb-0.5 pt-1">
-                    <span class="text-[10px] font-bold text-slate-400 shrink-0">常用：</span>
-                    ${recentItems.slice(0, 12).map(item => `
-                        <button type="button" onclick="window._prQuickFillFromItem('${window.jsAttr(item.name)}', '${window.jsAttr(item.category)}')" class="px-2 py-0.5 rounded-full bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-700 border border-slate-200 text-[10.5px] font-bold shrink-0 active:scale-95 transition-colors">${window.esc(item.name)}</button>
-                    `).join('')}
-                   </div>`
-                : '';
 
             const unitPresetsHtml = PROCUREMENT_UNIT_PRESETS.map(u => `
                 <button type="button" onclick="const el=document.getElementById('prEditUnit'); if(el){ el.value='${u}'; window._prCheckUnitConsistencyHint(); }"
-                    class="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-700 border border-slate-200 text-[11px] font-bold active:scale-95 transition-colors">${u}</button>
+                    class="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-teal-50 text-slate-600 hover:text-teal-700 text-[11px] font-bold shrink-0 active:scale-95 transition-colors cursor-pointer">${u}</button>
             `).join('');
 
             const modalHtml = `
-            <div id="procurementEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10120] flex items-center justify-center p-2.5 sm:p-4" onclick="if(event.target===this)this.remove()">
-                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[410px] max-h-[92dvh] flex flex-col shadow-2xl border-2 border-[#e5dfd3] overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
-                    <header class="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
-                        <div class="flex items-center gap-2">
-                            <span class="w-7 h-7 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0">
-                                <i data-lucide="${existing ? 'edit-3' : 'shopping-cart'}" class="w-4 h-4"></i>
-                            </span>
-                            <h3 class="font-black text-sm text-slate-800">${existing ? '修改採購紀錄' : (template ? '再記一批採購' : '新增採購紀錄')}</h3>
-                        </div>
-                        <button type="button" onclick="document.getElementById('procurementEditModal')?.remove()" class="p-1 text-slate-400 hover:text-slate-600 rounded-lg">✕</button>
+            <div id="procurementEditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10120] flex items-center justify-center p-3" onclick="if(event.target===this)this.remove()">
+                <div class="bg-white rounded-2xl w-full max-w-[360px] max-h-[90dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <header class="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
+                        <h3 class="font-black text-[15px] text-slate-800">${existing ? '修改採購紀錄' : (template ? '再記一批' : '新增採購')}</h3>
+                        <button type="button" onclick="document.getElementById('procurementEditModal')?.remove()" class="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center cursor-pointer">✕</button>
                     </header>
 
-                    <div class="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs scrollbar-hide">
-                        <div>
-                            <label class="text-[11px] font-black text-slate-600 block mb-1">物品類型 <span class="text-rose-500">*</span></label>
-                            <input type="hidden" id="prEditCategory" value="${window.escAttr(initCat)}">
-                            <div class="flex gap-2">
-                                <button id="prEditCatBtn_clean" type="button" onclick="window._prSelectEditorCategory('清潔用品')">🧴 清潔用品</button>
-                                <button id="prEditCatBtn_office" type="button" onclick="window._prSelectEditorCategory('辦公室用品')">📎 辦公室用品</button>
-                            </div>
+                    <div class="flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5 text-xs scrollbar-hide">
+                        <input type="hidden" id="prEditCategory" value="${window.escAttr(initCat)}">
+                        <div class="flex gap-2">
+                            <button id="prEditCatBtn_clean" type="button" onclick="window._prSelectEditorCategory('清潔用品')">清潔用品</button>
+                            <button id="prEditCatBtn_office" type="button" onclick="window._prSelectEditorCategory('辦公室用品')">辦公室用品</button>
                         </div>
 
                         <div>
-                            <label class="text-[11px] font-black text-slate-600 block mb-1">物品名 <span class="text-rose-500">*</span></label>
+                            <label class="text-[11px] font-bold text-slate-500 block mb-1">物品名稱</label>
                             <input type="text" id="prEditName" list="prItemNameDatalist" value="${window.escAttr(initName)}"
                                 oninput="window._prCheckUnitConsistencyHint()"
-                                placeholder="例：漂白水、黑色大垃圾袋、A4 影印紙"
-                                class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-bold text-slate-800 focus:border-teal-500 focus:outline-none">
+                                placeholder="輸入或選擇物品名稱"
+                                class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm font-bold text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
                             <datalist id="prItemNameDatalist">${datalistHtml}</datalist>
-                            ${quickNameChips}
                         </div>
 
-                        <div class="grid grid-cols-2 gap-2">
-                            <div>
-                                <label class="text-[11px] font-black text-slate-600 block mb-1">到貨數量 <span class="text-rose-500">*</span></label>
-                                <input type="number" id="prEditQty" step="any" min="0" inputmode="decimal" value="${window.escAttr(initQty)}"
-                                    placeholder="例：2"
-                                    class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono font-black text-center text-slate-800 focus:border-teal-500 focus:outline-none">
+                        <div class="space-y-1.5">
+                            <div class="grid grid-cols-2 gap-2.5">
+                                <div>
+                                    <label class="text-[11px] font-bold text-slate-500 block mb-1">數量</label>
+                                    <input type="number" id="prEditQty" step="any" min="0" inputmode="decimal" value="${window.escAttr(initQty)}"
+                                        placeholder="0"
+                                        class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm font-mono font-black text-center text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
+                                </div>
+                                <div>
+                                    <label class="text-[11px] font-bold text-slate-500 block mb-1">單位</label>
+                                    <input type="text" id="prEditUnit" value="${window.escAttr(initUnit)}"
+                                        oninput="window._prCheckUnitConsistencyHint()"
+                                        placeholder="箱 / 包 / 支"
+                                        class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm font-bold text-center text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
+                                </div>
                             </div>
-                            <div>
-                                <label class="text-[11px] font-black text-slate-600 block mb-1">單位 <span class="text-rose-500">*</span></label>
-                                <input type="text" id="prEditUnit" value="${window.escAttr(initUnit)}"
-                                    oninput="window._prCheckUnitConsistencyHint()"
-                                    placeholder="箱 / 瓶 / 包..."
-                                    class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-bold text-center text-slate-800 focus:border-teal-500 focus:outline-none">
-                            </div>
+                            <div class="flex items-center gap-1 overflow-x-auto scrollbar-hide pt-0.5">${unitPresetsHtml}</div>
+                            <div id="prUnitMismatchHint" class="hidden text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5"></div>
                         </div>
 
-                        <div class="flex flex-wrap gap-1">${unitPresetsHtml}</div>
-                        <div id="prUnitMismatchHint" class="hidden text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5"></div>
-
-                        <div class="bg-white border border-[#e5dfd3] rounded-xl p-2.5 space-y-2.5">
+                        <div class="grid grid-cols-2 gap-2.5">
                             <div>
                                 <div class="flex items-center justify-between mb-1">
-                                    <label class="text-[11px] font-black text-slate-600">到貨日期（留空＝待到貨）</label>
-                                    <div class="flex items-center gap-2">
-                                        <button type="button" onclick="const el=document.getElementById('prEditArrivalDate'); if(el) el.value='${window.escAttr(todayStr)}';" class="text-[10.5px] font-black text-teal-600 hover:underline">填今日</button>
-                                        <button type="button" onclick="const el=document.getElementById('prEditArrivalDate'); if(el) el.value='';" class="text-[10.5px] font-bold text-slate-400 hover:text-purple-600">待到貨</button>
+                                    <label class="text-[11px] font-bold text-slate-500">到貨日期</label>
+                                    <div class="flex items-center gap-1.5">
+                                        <button type="button" onclick="const el=document.getElementById('prEditArrivalDate'); if(el) el.value='${window.escAttr(todayStr)}';" class="text-[10px] font-bold text-teal-600 hover:underline cursor-pointer">今日</button>
+                                        <button type="button" onclick="const el=document.getElementById('prEditArrivalDate'); if(el) el.value='';" class="text-[10px] font-bold text-slate-400 hover:text-purple-600 cursor-pointer">待到貨</button>
                                     </div>
                                 </div>
                                 <input type="date" id="prEditArrivalDate" value="${window.escAttr(initArrivalDate)}"
-                                    class="w-full bg-[#faf8f4] border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-800 focus:border-teal-500 focus:outline-none">
+                                    class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-2 py-2 text-xs font-mono font-bold text-center text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
                             </div>
-
                             <div>
-                                <label class="text-[11px] font-black text-slate-600 block mb-1">剩餘數量（選填，留空＝等於到貨數量）</label>
+                                <label class="text-[11px] font-bold text-slate-500 block mb-1">剩餘數量</label>
                                 <input type="number" id="prEditRemainQty" step="any" min="0" inputmode="decimal" value="${window.escAttr(initRemainQty)}"
-                                    placeholder="留空自動帶入到貨數量"
-                                    class="w-full bg-[#faf8f4] border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-mono font-black text-center text-slate-800 focus:border-teal-500 focus:outline-none">
+                                    placeholder="預設同數量"
+                                    class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-black text-center text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
                             </div>
                         </div>
 
                         <div>
-                            <label class="text-[11px] font-black text-slate-600 block mb-1">備註（選填）</label>
-                            <input type="text" id="prEditNote" value="${window.escAttr(initNote)}" placeholder="例：廠商名稱、規格說明..."
-                                class="w-full bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-teal-500 focus:outline-none">
+                            <label class="text-[11px] font-bold text-slate-500 block mb-1">連結</label>
+                            <input type="url" id="prEditLink" value="${window.escAttr(initLink)}"
+                                placeholder="貼上購買連結（選填）"
+                                class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
+                        </div>
+
+                        <div>
+                            <label class="text-[11px] font-bold text-slate-500 block mb-1">圖片</label>
+                            <div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
+                                <div id="prEditImagePreviewWrap" class="min-w-0"></div>
+                                <label class="px-2.5 py-1 rounded-lg bg-white hover:bg-teal-50 text-teal-700 border border-teal-200 text-[11px] font-black shrink-0 cursor-pointer active:scale-95 transition-colors">
+                                    <span>選擇圖片</span>
+                                    <input type="file" id="prEditImageInput" accept="image/*" class="hidden" onchange="window._prHandleEditorImageFile(this)">
+                                </label>
+                            </div>
                         </div>
                     </div>
 
-                    <footer class="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
-                        ${existing ? `<button type="button" onclick="window.deleteProcurementRecord('${window.jsAttr(existing.id)}')" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-black">刪除</button>` : '<div></div>'}
+                    <footer class="px-4 py-2.5 bg-slate-50/70 border-t border-slate-100 flex items-center justify-between gap-2 shrink-0">
+                        ${existing ? `<button type="button" onclick="window.deleteProcurementRecord('${window.jsAttr(existing.id)}')" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-black cursor-pointer">刪除</button>` : '<div></div>'}
                         <div class="flex items-center gap-1.5">
-                            <button type="button" onclick="document.getElementById('procurementEditModal')?.remove()" class="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold">取消</button>
-                            <button type="button" onclick="window.saveProcurementEditor('${existing ? window.jsAttr(existing.id) : ''}')" class="px-4 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-xs active:scale-95">儲存</button>
+                            <button type="button" onclick="document.getElementById('procurementEditModal')?.remove()" class="px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-bold cursor-pointer">取消</button>
+                            <button type="button" onclick="window.saveProcurementEditor('${existing ? window.jsAttr(existing.id) : ''}')" class="px-4 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-2xs active:scale-95 cursor-pointer">儲存</button>
                         </div>
                     </footer>
                 </div>
@@ -1043,6 +1177,7 @@
             if (window.lucide) lucide.createIcons({ root: document.getElementById('procurementEditModal') || undefined });
             window._prSelectEditorCategory(initCat);
             window._prCheckUnitConsistencyHint();
+            window._prRenderEditorImagePreview();
             if (!existing && !initName) {
                 setTimeout(() => $('prEditName')?.focus(), 60);
             }
@@ -1057,7 +1192,8 @@
             const unit = ($('prEditUnit')?.value || '').trim() || '個';
             const arrivalDate = ($('prEditArrivalDate')?.value || '').trim();
             const category = _prNormalizeCategory($('prEditCategory')?.value || '清潔用品', name);
-            const note = ($('prEditNote')?.value || '').trim();
+            const link = ($('prEditLink')?.value || '').trim();
+            const image = window._prEditorImageData || '';
 
             if (!name) return window.showToast('請輸入物品名', true);
             if (arrivalDate && (isNaN(qty) || qty <= 0)) return window.showToast('已填到貨日期時，到貨數量需大於 0', true);
@@ -1076,7 +1212,9 @@
                         name, qty, unit, category,
                         arrivalDate, buyDate,
                         remainQty: arrivalDate ? (remainQtyVal !== null ? remainQtyVal : (prev.remainQty ?? qty)) : null,
-                        note,
+                        note: prev.note || '',
+                        link,
+                        image,
                         updatedAt: nowTs
                     };
                 }
@@ -1102,7 +1240,9 @@
                     arrivalDate, buyDate,
                     usedUpDate: '',
                     totalPrice: null,
-                    note,
+                    note: '',
+                    link,
+                    image,
                     createdAt: nowTs,
                     updatedAt: nowTs
                 });
@@ -1681,11 +1821,19 @@
                     ? 'text-rose-600'
                     : (it.category === '清潔用品' ? 'text-teal-700' : 'text-indigo-700');
 
+                const orderCount = Number(it.totalBatches) || 0;
+                const nameLen = String(it.name || '').length;
+                const nameSizeCls = nameLen <= 4
+                    ? 'text-[10.5px] sm:text-[11.5px]'
+                    : (nameLen <= 6
+                        ? 'text-[9px] sm:text-[10px]'
+                        : (nameLen <= 9 ? 'text-[8px] sm:text-[9px]' : 'text-[7.5px] sm:text-[8.5px]'));
                 return `
-                <div onclick="window.openProcurementItemDetailModal('${safeKeyJs}')" style="font-family: 'Noto Sans TC', 'Inter', system-ui, sans-serif;" class="doodle-tile ${defaultTileCls} px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 text-center cursor-pointer">
-                    <div class="font-bold text-[12.5px] text-slate-900 leading-snug truncate w-full" title="${window.escAttr(it.name)}">${window.esc(it.name)}</div>
-                    <div class="font-bold text-[14px] ${qtyColorCls} leading-tight w-full text-center">
-                        <span>${window.esc(_prFmtNum(it.remainingQty, 2))}</span><span class="text-[11.5px] font-bold ${qtyColorCls} ml-0.5">${window.esc(it.primaryUnit)}</span>
+                <div onclick="window.openProcurementItemDetailModal('${safeKeyJs}')" style="font-family: 'Noto Sans TC', 'Inter', system-ui, sans-serif;" class="doodle-tile ${defaultTileCls} relative min-w-0 px-1 sm:px-1.5 pt-3 sm:pt-3.5 pb-1.5 sm:pb-2 flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer">
+                    <span class="absolute top-0.5 right-1 text-[7.5px] sm:text-[8.5px] font-bold px-1 py-0 rounded-full bg-amber-50 text-amber-700 border border-amber-200 leading-tight pointer-events-none" title="已訂購 ${orderCount} 次">${orderCount}次</span>
+                    <div class="font-bold ${nameSizeCls} text-slate-900 leading-[1.15] break-all w-full" title="${window.escAttr(it.name)}">${window.esc(it.name)}</div>
+                    <div class="font-bold text-[10.5px] sm:text-[12px] ${qtyColorCls} leading-tight w-full text-center">
+                        <span>${window.esc(_prFmtNum(it.remainingQty, 2))}</span><span class="text-[9px] sm:text-[10px] font-bold ${qtyColorCls} ml-0.5">${window.esc(it.primaryUnit)}</span>
                     </div>
                 </div>`;
             };
@@ -1694,7 +1842,7 @@
                 const { id, num, numCls, headingCls, iconSvg, title, items, totalAllInCat, tileCls, emptyText } = opts;
                 const safeCatJs = window.jsAttr(title);
                 const gridHtml = items.length
-                    ? `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${items.map(it => renderItemTile(it, tileCls)).join('')}</div>`
+                    ? `<div class="grid grid-cols-5 gap-1 sm:gap-1.5">${items.map(it => renderItemTile(it, tileCls)).join('')}</div>`
                     : `<div class="rounded-xl bg-white/80 border border-dashed border-slate-300 py-5 px-3 text-center text-[11px] font-bold text-slate-400">
                         ${totalAllInCat > 0 ? '找不到符合的物品' : emptyText}
                        </div>`;
@@ -1774,38 +1922,62 @@
                 ? `${st.tableYear}年${parseInt(st.tableMonth, 10)}月`
                 : (st.tablePeriodMode === 'year' ? `${st.tableYear}年` : '全部期間');
 
+            const orderCountMap = new Map();
+            (data.itemSummaries || []).forEach(it => {
+                orderCountMap.set(it.itemKey, Number(it.totalBatches) || 0);
+            });
+
             const rowsHtml = filtered.length
                 ? filtered.map((r, idx) => {
                     const safeId = window.jsAttr(r.id);
                     const isClean = r.category === '清潔用品';
                     const qtyText = r.qty > 0 ? _prFmtNum(r.qty, 2) : '—';
                     const unitText = r.unit || '—';
-                    const arrCellHtml = r.arrivalDate
-                        ? `<span class="font-mono text-[11.5px] font-bold text-slate-600">${window.esc(r.arrivalDate)}</span>`
-                        : `<button type="button" onclick="event.stopPropagation(); window.openProcurementArrivalPicker('${safeId}');" class="px-2 py-0.5 rounded-full bg-purple-100 hover:bg-purple-200 text-purple-700 text-[10px] font-black cursor-pointer">待到貨</button>`;
-
-                    const subMetaHtml = (showCatTag || r.note)
-                        ? `<div class="flex items-center gap-1 mt-0.5 flex-wrap">
-                            ${showCatTag ? `<span class="text-[9px] font-black px-1.5 py-0.5 rounded-full border ${isClean ? 'bg-[#ecf9fb] text-[#257282] border-[#8bd0dc]' : 'bg-[#f4f2fb] text-[#534d82] border-[#b5aed8]'}">${isClean ? '清潔用品' : '辦公室用品'}</span>` : ''}
-                            ${r.note ? `<span class="text-[10px] font-bold text-slate-400 truncate max-w-[140px]" title="${window.escAttr(r.note)}">${window.esc(r.note)}</span>` : ''}
-                           </div>`
+                    const orderCount = orderCountMap.get(r.itemKey) || 1;
+                    const displayDate = r.arrivalDate
+                        ? (editMode ? String(r.arrivalDate).slice(5) : r.arrivalDate)
                         : '';
+                    const arrCellHtml = r.arrivalDate
+                        ? `<span class="font-mono ${editMode ? 'text-[10.5px]' : 'text-[11.5px]'} font-bold text-slate-600 leading-none" title="${window.escAttr(r.arrivalDate)}">${window.esc(displayDate)}</span>`
+                        : `<button type="button" onclick="event.stopPropagation(); window.openProcurementArrivalPicker('${safeId}');" class="px-1.5 py-[1px] rounded-full bg-purple-100 hover:bg-purple-200 text-purple-700 text-[10px] font-black leading-tight cursor-pointer">待到貨</button>`;
+
+                    const orderCountTagHtml = `<button type="button" onclick="event.stopPropagation(); window.openProcurementItemDetailModal('${window.jsAttr(r.itemKey)}');" class="text-[9px] font-bold px-1 py-[1px] rounded-full bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 leading-none shrink-0 cursor-pointer active:scale-95 transition-colors" title="點擊查看「${window.escAttr(r.name)}」全部 ${orderCount} 次訂購明細">${orderCount}次</button>`;
+                    const rHref = _prSafeUrl(r.link);
+                    const rowImgBtnHtml = r.image
+                        ? `<button type="button" onclick="event.stopPropagation(); const rec=(window.procurementRecords||[]).find(x=>x.id==='${safeId}'); if(rec&&rec.image) window.openProcurementImagePreview(rec.image, '${window.jsAttr(r.name)}');" class="p-[2px] rounded bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 leading-none shrink-0 cursor-pointer" title="查看圖片"><i data-lucide="image" class="w-2.5 h-2.5"></i></button>`
+                        : '';
+                    const rowLinkBtnHtml = rHref
+                        ? `<a href="${window.escAttr(rHref)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();" class="p-[2px] rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 leading-none shrink-0" title="開啟連結"><i data-lucide="link" class="w-2.5 h-2.5"></i></a>`
+                        : '';
+                    const catTagHtml = (showCatTag && !editMode)
+                        ? `<span class="text-[9px] font-black px-1.5 py-[1px] rounded-full border leading-tight shrink-0 ${isClean ? 'bg-[#ecf9fb] text-[#257282] border-[#8bd0dc]' : 'bg-[#f4f2fb] text-[#534d82] border-[#b5aed8]'}">${isClean ? '清潔用品' : '辦公室用品'}</span>`
+                        : '';
+                    const noteHtml = r.note
+                        ? `<div class="text-[10px] font-bold text-slate-400 truncate max-w-[160px] leading-tight" title="${window.escAttr(r.note)}">${window.esc(r.note)}</div>`
+                        : '';
+                    const rowBgCls = idx % 2 === 0 ? 'bg-white' : 'bg-[#faf8f3]';
 
                     return `
-                    <tr class="border-t border-[#e5dfd3] odd:bg-white even:bg-[#faf8f3] hover:bg-teal-50/40 transition-colors">
-                        <td class="px-2 py-2.5 text-center font-mono text-[11px] font-bold text-slate-400 whitespace-nowrap align-middle border-r border-[#e5dfd3]">${idx + 1}</td>
-                        <td class="px-2.5 py-2.5 align-middle border-r border-[#e5dfd3]">
-                            <div class="font-bold text-[12.5px] text-slate-900 leading-snug">${window.esc(r.name)}</div>
-                            ${subMetaHtml}
+                    <tr class="border-t border-[#e5dfd3] ${rowBgCls} hover:bg-teal-50/40 transition-colors">
+                        <td class="${editMode ? 'px-1 text-[10.5px]' : 'px-1.5 text-[11px]'} py-[2px] text-center font-mono font-bold text-slate-400 whitespace-nowrap align-middle leading-tight border-r border-[#e5dfd3]">${idx + 1}</td>
+                        <td class="${editMode ? 'px-1.5' : 'px-2'} py-[2px] align-middle border-r border-[#e5dfd3]">
+                            <div class="flex items-center justify-between gap-1 min-w-0">
+                                <div class="flex items-center gap-1 min-w-0">
+                                    <span class="font-bold text-[12px] text-slate-900 leading-tight truncate">${window.esc(r.name)}</span>
+                                    ${orderCountTagHtml}${rowImgBtnHtml}${rowLinkBtnHtml}
+                                </div>
+                                ${catTagHtml}
+                            </div>
+                            ${noteHtml}
                         </td>
-                        <td class="px-2 py-2.5 font-mono text-[12px] font-bold text-slate-800 whitespace-nowrap text-center align-middle border-r border-[#e5dfd3]">${window.esc(qtyText)}</td>
-                        <td class="px-2 py-2.5 text-[11.5px] font-bold text-slate-600 whitespace-nowrap text-center align-middle border-r border-[#e5dfd3]">${window.esc(unitText)}</td>
-                        <td class="px-2.5 py-2.5 text-center whitespace-nowrap align-middle ${editMode ? 'border-r border-[#e5dfd3]' : ''}">${arrCellHtml}</td>
-                        ${editMode ? `<td class="px-2 py-2.5 whitespace-nowrap text-center align-middle">
-                            <div class="inline-flex items-center gap-1">
-                                <button type="button" onclick="window.toggleProcurementRecordCategory('${safeId}')" title="切換為${isClean ? '辦公室用品' : '清潔用品'}" class="px-2 py-0.5 rounded-lg border text-[10.5px] font-bold cursor-pointer active:scale-95 transition-colors ${isClean ? 'bg-[#f4f2fb] hover:bg-[#eae6f8] text-[#534d82] border-[#b5aed8]' : 'bg-[#ecf9fb] hover:bg-[#dff4f8] text-[#257282] border-[#8bd0dc]'}">${isClean ? '→辦公' : '→清潔'}</button>
-                                <button type="button" onclick="window.openProcurementEditor('${safeId}')" class="px-2 py-0.5 rounded-lg bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-600 border border-slate-300 text-[10.5px] font-bold cursor-pointer">改</button>
-                                <button type="button" onclick="window.deleteProcurementRecord('${safeId}')" class="px-2 py-0.5 rounded-lg bg-white hover:bg-rose-50 text-rose-500 hover:text-rose-600 border border-rose-200 text-[10.5px] font-bold cursor-pointer">刪</button>
+                        <td class="${editMode ? 'px-1 text-[11px]' : 'px-1.5 text-[12px]'} py-[2px] font-mono font-bold text-slate-800 whitespace-nowrap text-center align-middle leading-tight border-r border-[#e5dfd3]">${window.esc(qtyText)}</td>
+                        <td class="${editMode ? 'px-1 text-[10.5px]' : 'px-1.5 text-[11.5px]'} py-[2px] font-bold text-slate-600 whitespace-nowrap text-center align-middle leading-tight border-r border-[#e5dfd3]">${window.esc(unitText)}</td>
+                        <td class="${editMode ? 'px-1' : 'px-2'} py-[2px] text-center whitespace-nowrap align-middle leading-tight ${editMode ? 'border-r border-[#e5dfd3]' : ''}">${arrCellHtml}</td>
+                        ${editMode ? `<td class="px-1 py-[2px] whitespace-nowrap text-center align-middle leading-tight sticky right-0 z-10 ${rowBgCls} shadow-[-3px_0_5px_-3px_rgba(0,0,0,0.12)]">
+                            <div class="inline-flex items-center gap-0.5">
+                                <button type="button" onclick="window.toggleProcurementRecordCategory('${safeId}')" title="切換為${isClean ? '辦公室用品' : '清潔用品'}" class="px-1 py-[1px] rounded-md border text-[10px] font-bold leading-tight cursor-pointer active:scale-95 transition-colors ${isClean ? 'bg-[#f4f2fb] hover:bg-[#eae6f8] text-[#534d82] border-[#b5aed8]' : 'bg-[#ecf9fb] hover:bg-[#dff4f8] text-[#257282] border-[#8bd0dc]'}">${isClean ? '→辦公' : '→清潔'}</button>
+                                <button type="button" onclick="window.openProcurementEditor('${safeId}')" class="px-1 py-[1px] rounded-md bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-600 border border-slate-300 text-[10px] font-bold leading-tight cursor-pointer">改</button>
+                                <button type="button" onclick="window.deleteProcurementRecord('${safeId}')" class="px-1 py-[1px] rounded-md bg-white hover:bg-rose-50 text-rose-500 hover:text-rose-600 border border-rose-200 text-[10px] font-bold leading-tight cursor-pointer">刪</button>
                             </div>
                         </td>` : ''}
                     </tr>`;
@@ -1869,12 +2041,12 @@
                         <table class="w-full text-left border-collapse">
                             <thead class="bg-[#f3eee3] text-slate-600 text-[11px] font-black border-b border-[#dfd8ca]">
                                 <tr>
-                                    <th class="px-2 py-2.5 whitespace-nowrap text-center w-[44px] border-r border-[#dfd8ca]">序號</th>
-                                    <th class="px-2.5 py-2.5 whitespace-nowrap border-r border-[#dfd8ca]">物品名稱</th>
-                                    <th class="px-2 py-2.5 whitespace-nowrap text-center w-[58px] border-r border-[#dfd8ca]">數量</th>
-                                    <th class="px-2 py-2.5 whitespace-nowrap text-center w-[52px] border-r border-[#dfd8ca]">單位</th>
-                                    <th class="px-2.5 py-2.5 whitespace-nowrap text-center w-[98px] ${editMode ? 'border-r border-[#dfd8ca]' : ''}">到貨日期</th>
-                                    ${editMode ? '<th class="px-2 py-2.5 whitespace-nowrap text-center w-[132px]">操作</th>' : ''}
+                                    <th class="${editMode ? 'px-1 w-[28px]' : 'px-1.5 w-[40px]'} py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">序號</th>
+                                    <th class="${editMode ? 'px-1.5' : 'px-2'} py-1 whitespace-nowrap border-r border-[#dfd8ca]">物品名稱</th>
+                                    <th class="${editMode ? 'px-1 w-[38px]' : 'px-1.5 w-[54px]'} py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">數量</th>
+                                    <th class="${editMode ? 'px-1 w-[34px]' : 'px-1.5 w-[48px]'} py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">單位</th>
+                                    <th class="${editMode ? 'px-1 w-[56px]' : 'px-2 w-[92px]'} py-1 whitespace-nowrap text-center ${editMode ? 'border-r border-[#dfd8ca]' : ''}">${editMode ? '到貨日' : '到貨日期'}</th>
+                                    ${editMode ? '<th class="px-1 py-1 whitespace-nowrap text-center w-[94px] sticky right-0 z-10 bg-[#f3eee3] shadow-[-3px_0_5px_-3px_rgba(0,0,0,0.12)]">操作</th>' : ''}
                                 </tr>
                             </thead>
                             <tbody>${rowsHtml}</tbody>
@@ -1887,10 +2059,13 @@
         window._renderProcurementBodyOnly = () => {
             const bodyEl = document.getElementById('prBodyContainer');
             if (!bodyEl) return window.renderProcurementPage();
+            const wrap = document.getElementById('prScrollWrap');
+            const prevScroll = wrap ? wrap.scrollTop : 0;
             const data = window.computeProcurementAnalytics();
             bodyEl.innerHTML = window._prState.pageTab === 'table'
                 ? _buildProcurementTableHtml(data)
                 : _buildProcurementDashboardHtml(data);
+            if (wrap) wrap.scrollTop = prevScroll;
             if (window.lucide) lucide.createIcons({ root: bodyEl });
         };
 
@@ -1903,6 +2078,7 @@
             const { summary } = data;
 
             const prevListScroll = document.getElementById('prScrollWrap')?.scrollTop || 0;
+            const totalCount = Array.isArray(window.procurementRecords) ? window.procurementRecords.length : 0;
             const searchVal = st.pageTab === 'table' ? (st.tableSearch || '') : (st.searchQuery || '');
             const searchHandler = st.pageTab === 'table'
                 ? 'window.setProcurementTableSearch(this.value)'
@@ -1912,18 +2088,21 @@
                 <div class="px-3 pt-2.5 pb-2 bg-[#fdfbf7] border-b border-[#e5dfd3] shrink-0 space-y-2">
                     <div class="max-w-[680px] mx-auto w-full space-y-2">
                         <div class="flex items-center justify-between gap-2">
-                            <div class="flex items-center gap-2 min-w-0">
-                                <h2 class="text-[15px] font-black text-slate-800 tracking-wide truncate">採購紀錄</h2>
-                                <span class="text-[10.5px] font-bold text-slate-400 shrink-0">${summary.totalItems} 種 · 本月 ${summary.monthCount} 筆</span>
+                            <div class="flex flex-col sm:flex-row sm:items-center sm:gap-2 min-w-0">
+                                <h2 class="text-[15px] font-black text-slate-800 tracking-wide leading-tight shrink-0">採購紀錄</h2>
+                                <span class="text-[10px] sm:text-[10.5px] font-bold text-slate-400 leading-tight truncate">${summary.totalItems} 種 · 本月 ${summary.monthCount} 筆</span>
                             </div>
-                            <div class="flex items-center gap-1.5 shrink-0">
+                            <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                                <button type="button" onclick="window.clearAllProcurementRecords()" title="清空全部採購紀錄" class="px-2 h-8 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[11px] font-black flex items-center gap-1 active:scale-95 transition-colors cursor-pointer ${totalCount ? '' : 'opacity-50'}">
+                                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i><span>清空</span>
+                                </button>
                                 <button type="button" onclick="window.openProcurementImportModal()" title="匯入 Excel / CSV" class="w-8 h-8 rounded-xl bg-white hover:bg-teal-50 text-slate-600 hover:text-teal-700 border border-[#e5dfd3] flex items-center justify-center active:scale-95 transition-colors cursor-pointer">
                                     <i data-lucide="upload" class="w-3.5 h-3.5"></i>
                                 </button>
                                 <button type="button" onclick="window.openProcurementExportModal()" title="匯出統計與 Excel" class="w-8 h-8 rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-[#e5dfd3] flex items-center justify-center active:scale-95 transition-colors cursor-pointer">
-                                    <i data-lucide="share" class="w-3.5 h-3.5"></i>
+                                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
                                 </button>
-                                <button type="button" onclick="window.openProcurementEditor()" class="px-3 h-8 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black flex items-center gap-1 shadow-2xs active:scale-95 transition-colors cursor-pointer">
+                                <button type="button" onclick="window.openProcurementEditor()" class="px-2.5 sm:px-3 h-8 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black flex items-center gap-1 shadow-2xs active:scale-95 transition-colors cursor-pointer">
                                     <i data-lucide="plus" class="w-3.5 h-3.5"></i><span>記一筆</span>
                                 </button>
                             </div>

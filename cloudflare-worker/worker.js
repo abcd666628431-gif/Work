@@ -8,7 +8,9 @@
 
 const KV_SNAPSHOT_KEY = 'reminder_snapshot_v1';
 const KV_SENT_KEY = 'sent_log_v1';
+const KV_SENT_PREFIX = 'sent_v2:';
 const SENT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+const SENT_KEEP_SEC = 7 * 24 * 60 * 60;
 
 const LOC_NAMES = {
     pt_1: '客服室',
@@ -29,6 +31,7 @@ const CORS_HEADERS = {
 // 記憶體快取（減少重複寫入與同實例防重）
 let _lastSyncSig = '';
 let _memSentMap = {};
+const _inFlightKeys = new Set();
 
 export default {
     async fetch(request, env) {
@@ -74,20 +77,31 @@ export default {
                 return await handleSyncReminders(env, body);
             }
 
-            // 2. 直接發送訊息（供「測試發送」或網頁備援發送使用，支援 dedupeKey 防重複）
+            // 2. 直接發送訊息（若已啟用 REMINDER_KV 雲端排程，只允許「手動測試」，全面攔截任何舊版網頁自動發送）
             const content = String(body?.content || '').trim();
             const mentioned = Array.isArray(body?.mentioned_list)
                 ? body.mentioned_list.map(v => String(v || '').trim()).filter(Boolean)
                 : [];
             const dedupeKey = String(body?.dedupeKey || '').trim();
+            const isManualTest = body?.manualTest === true || content.startsWith('🔔【測試提醒】');
 
             if (!content) {
                 return jsonResponse({ errcode: -1, errmsg: 'empty content' }, 400);
             }
 
+            if (env.REMINDER_KV && !isManualTest) {
+                // 回傳 errcode: 0 讓未刷新的舊版分頁和平標記完成、不再重試，同時完全不轉發到企業微信
+                return jsonResponse({
+                    errcode: 0,
+                    errmsg: 'handled_by_cloud_cron',
+                    blockedLegacyClient: true
+                }, 200);
+            }
+
             if (dedupeKey) {
                 const sentMap = await readSentMap(env);
-                if (sentMap[dedupeKey] || _memSentMap[dedupeKey]) {
+                const claimed = await claimSentLock(env, dedupeKey, sentMap);
+                if (!claimed) {
                     return jsonResponse({ errcode: 0, errmsg: 'already_sent', duplicate: true }, 200);
                 }
                 const res = await sendToWecom(env, content, mentioned);
@@ -96,7 +110,10 @@ export default {
                     _memSentMap[dedupeKey] = ts;
                     sentMap[dedupeKey] = ts;
                     await writeSentMap(env, sentMap);
+                } else {
+                    await releaseSentLock(env, dedupeKey);
                 }
+                _inFlightKeys.delete(dedupeKey);
                 return jsonResponse(res.data, res.status);
             }
 
@@ -154,6 +171,59 @@ async function writeSentMap(env, map) {
         console.warn('[WeCom KV] 寫入已發送紀錄失敗：', err);
         return false;
     }
+}
+
+async function isKeyAlreadySent(env, key, sentMap = null) {
+    if (!key) return false;
+    if (_inFlightKeys.has(key) || _memSentMap[key] || (sentMap && sentMap[key])) return true;
+    if (!env.REMINDER_KV) return false;
+    try {
+        const single = await env.REMINDER_KV.get(KV_SENT_PREFIX + key);
+        if (single) {
+            _memSentMap[key] = Number(single) || Date.now();
+            return true;
+        }
+    } catch (err) {
+        console.warn('[WeCom KV] 讀取單鍵鎖定失敗：', err);
+    }
+    return false;
+}
+
+// 發送前先搶佔獨立 KV 鍵與記憶體鎖，防止並發雙發或整包 JSON 讀寫互蓋
+async function claimSentLock(env, key, sentMap = null) {
+    if (!key) return false;
+    if (await isKeyAlreadySent(env, key, sentMap)) return false;
+    const ts = Date.now();
+    _inFlightKeys.add(key);
+    _memSentMap[key] = ts;
+    if (env.REMINDER_KV) {
+        try {
+            await env.REMINDER_KV.put(KV_SENT_PREFIX + key, String(ts), { expirationTtl: SENT_KEEP_SEC });
+        } catch (err) {
+            console.warn('[WeCom KV] 寫入單鍵鎖定失敗：', err);
+        }
+    }
+    return true;
+}
+
+async function releaseSentLock(env, key) {
+    if (!key) return;
+    _inFlightKeys.delete(key);
+    delete _memSentMap[key];
+    if (env.REMINDER_KV) {
+        try {
+            await env.REMINDER_KV.delete(KV_SENT_PREFIX + key);
+        } catch (err) {
+            console.warn('[WeCom KV] 解除單鍵鎖定失敗：', err);
+        }
+    }
+}
+
+// 精準觸發視窗：只在觸發當分鐘(0)發送，第 1 分鐘冷卻等待 KV 跨節點同步(>60s)，僅於第 2 / 4 分鐘補漏
+function isDueCronMinute(curMins, targetMins) {
+    if (targetMins < 0) return false;
+    const elapsed = curMins - targetMins;
+    return elapsed === 0 || elapsed === 2 || elapsed === 4;
 }
 
 function pruneSentMap(map) {
@@ -309,20 +379,15 @@ async function runCloudReminders(env, opts = {}) {
             diag.upcomingNext.handover.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${s.name})`);
         }
         if (ov?.disabled) return;
-        if (ov?.triggerTime) {
-            const tm = parseTimeToMins(ov.triggerTime);
-            if (tm < 0 || curMins < tm || curMins > tm + 5) return;
-        } else {
-            const diff = s.sM - curMins;
-            if (diff < 5 || diff > 15) return;
-        }
+        if (!isDueCronMinute(curMins, triggerMins)) return;
         if (!handoverByStart.has(s.start)) handoverByStart.set(s.start, []);
         handoverByStart.get(s.start).push(s);
     });
     for (const [startStr, list] of handoverByStart.entries()) {
         const sentKey = `${today}|${startStr}`;
-        diag.dueNow.handover.push({ sentKey, alreadySent: !!sentMap[sentKey], count: list.length });
-        if (!sentMap[sentKey]) {
+        const alreadySent = await isKeyAlreadySent(env, sentKey, sentMap);
+        diag.dueNow.handover.push({ sentKey, alreadySent, count: list.length });
+        if (!alreadySent) {
             const ov = overrides[sentKey];
             const built = buildHandoverPayload(startStr, list, fieldShifts, cfg);
             toSend.push({
@@ -343,20 +408,15 @@ async function runCloudReminders(env, opts = {}) {
             diag.upcomingNext.rest.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${s.name})`);
         }
         if (ov?.disabled) return;
-        if (ov?.triggerTime) {
-            const tm = parseTimeToMins(ov.triggerTime);
-            if (tm < 0 || curMins < tm || curMins > tm + 5) return;
-        } else {
-            const diff = s.sM - curMins;
-            if (diff < 5 || diff > 15) return;
-        }
+        if (!isDueCronMinute(curMins, triggerMins)) return;
         if (!restByStart.has(s.start)) restByStart.set(s.start, []);
         restByStart.get(s.start).push(s);
     });
     for (const [startStr, list] of restByStart.entries()) {
         const sentKey = `${today}|rest|${startStr}`;
-        diag.dueNow.rest.push({ sentKey, alreadySent: !!sentMap[sentKey], count: list.length });
-        if (!sentMap[sentKey]) {
+        const alreadySent = await isKeyAlreadySent(env, sentKey, sentMap);
+        diag.dueNow.rest.push({ sentKey, alreadySent, count: list.length });
+        if (!alreadySent) {
             const ov = overrides[sentKey];
             const built = buildHandoverPayload(startStr, list, fieldShifts, cfg);
             toSend.push({
@@ -378,9 +438,11 @@ async function runCloudReminders(env, opts = {}) {
             if (!sentMap[sentKey] && !ov?.disabled && tm >= curMins - 5) {
                 diag.upcomingNext.custom.push(`${activeTime} (${String(cr.message || '').slice(0, 16)})`);
             }
-            if (sentMap[sentKey] || ov?.disabled) continue;
-            if (tm < 0 || curMins < tm || curMins > tm + 5) continue;
-            diag.dueNow.custom.push({ sentKey, alreadySent: !!sentMap[sentKey], activeTime });
+            if (ov?.disabled) continue;
+            if (!isDueCronMinute(curMins, tm)) continue;
+            const alreadySent = await isKeyAlreadySent(env, sentKey, sentMap);
+            diag.dueNow.custom.push({ sentKey, alreadySent, activeTime });
+            if (alreadySent) continue;
             const built = buildCustomPayload(cr, allShifts, cfg, timeStr);
             toSend.push({
                 sentKey,
@@ -390,11 +452,12 @@ async function runCloudReminders(env, opts = {}) {
         }
     }
 
-    // 真正發送並寫入 KV 已發送紀錄
+    // 真正發送：先佔獨立鍵鎖定再發送，並寫入彙整紀錄供網頁顯示
     if (!dryRun && toSend.length > 0) {
         let dirty = false;
         for (const job of toSend) {
-            if (sentMap[job.sentKey] || _memSentMap[job.sentKey]) continue;
+            const claimed = await claimSentLock(env, job.sentKey, sentMap);
+            if (!claimed) continue;
             const res = await sendToWecom(env, job.content, job.mentionedList);
             diag.sentResults.push({ sentKey: job.sentKey, ok: res.ok, status: res.status, data: res.data });
             if (res.ok) {
@@ -402,10 +465,14 @@ async function runCloudReminders(env, opts = {}) {
                 sentMap[job.sentKey] = ts;
                 _memSentMap[job.sentKey] = ts;
                 dirty = true;
+            } else {
+                await releaseSentLock(env, job.sentKey);
             }
+            _inFlightKeys.delete(job.sentKey);
         }
         if (dirty) {
-            await writeSentMap(env, sentMap);
+            const latestMap = await readSentMap(env);
+            await writeSentMap(env, { ...latestMap, ...sentMap });
         }
     }
 
@@ -561,24 +628,41 @@ function buildHandoverPayload(startStr, list, allFieldShifts, cfg) {
         if (uid) mentionIds.add(uid);
     };
 
+    const locGroups = new Map();
+    const restBlocks = [];
+
     list.forEach(s => {
         if (s.loc === 'pt_7') {
             hasRest = true;
             addUid(s.name);
-            blocks.push(`👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
+            restBlocks.push(`👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
             return;
         }
         hasHandover = true;
         const locName = LOC_NAMES[s.loc] || s.loc;
         const prev = allFieldShifts.find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
         addUid(s.name);
+        let personLine = `👤 ${s.name}`;
         if (prev) {
             addUid(prev.name);
-            blocks.push(`📍 ${locName}\n👤 ${s.name} 接替→ ${prev.name}\n🕒 ${s.start}–${s.end}`);
+            personLine = `👤 ${s.name} 接替→ ${prev.name}`;
+        }
+        const timeRange = `${s.start}–${s.end}`;
+        if (!locGroups.has(locName)) locGroups.set(locName, []);
+        locGroups.get(locName).push({ personLine, timeRange });
+    });
+
+    locGroups.forEach((entries, locName) => {
+        const uniqueTimes = new Set(entries.map(e => e.timeRange));
+        if (uniqueTimes.size === 1) {
+            const personLines = entries.map(e => e.personLine).join('\n');
+            blocks.push(`📍 ${locName}\n${personLines}\n🕒 ${entries[0].timeRange}`);
         } else {
-            blocks.push(`📍 ${locName}\n👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
+            const detailLines = entries.map(e => `${e.personLine}\n🕒 ${e.timeRange}`).join('\n');
+            blocks.push(`📍 ${locName}\n${detailLines}`);
         }
     });
+    restBlocks.forEach(b => blocks.push(b));
 
     const slotTime = formatSlotTime(startStr);
     const uids = Array.from(mentionIds);

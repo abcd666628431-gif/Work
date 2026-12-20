@@ -721,13 +721,20 @@ window.setMyDutyViewer = (name) => {
                 name: window.resolveMemberIdentity ? window.resolveMemberIdentity(s.name || '') : s.name
             })).filter(s => s && s.name && s.locationId && s.start && s.end);
             const groups = new Map();
+            const normPadTime = (t) => {
+                const m = String(t || '').trim().match(/^(\d{1,2}):(\d{1,2})$/);
+                if (!m) return String(t || '').trim();
+                return `${String(parseInt(m[1], 10)).padStart(2, '0')}:${String(parseInt(m[2], 10)).padStart(2, '0')}`;
+            };
             raw.forEach(s => {
-                const sM = toM(s.start);
-                let eM = toM(s.end);
+                const sNorm = normPadTime(s.start);
+                const eNorm = normPadTime(s.end);
+                const sM = toM(sNorm);
+                let eM = toM(eNorm);
                 if (eM <= sM) eM += 1440;
                 const k = `${s.name}||${s.locationId}`;
                 if (!groups.has(k)) groups.set(k, []);
-                groups.get(k).push({ name: s.name, loc: s.locationId, sM, eM, start: s.start, end: s.end });
+                groups.get(k).push({ name: s.name, loc: s.locationId, sM, eM, start: sNorm, end: eNorm });
             });
             const merged = [];
             groups.forEach(list => {
@@ -1574,6 +1581,10 @@ const prevScrollTop = bodyEl.scrollTop;
                     })
                 });
                 const data = await res.json().catch(() => ({}));
+                if (typeof data?.hasKv === 'boolean') {
+                    window._cfCloudSchedulerActive = data.hasKv;
+                    try { localStorage.setItem('work_cf_cloud_scheduler_active', data.hasKv ? '1' : '0'); } catch (_) {}
+                }
                 if (data?.sent && typeof data.sent === 'object') {
                     const prevLocal = getLocal('work_cache_wecom_handover_sent', {});
                     const mergedSent = { ...(prevLocal || {}), ...(window._wecomHandoverSentMap || {}), ...data.sent };
@@ -1594,6 +1605,36 @@ const prevScrollTop = bodyEl.scrollTop;
                 return false;
             } finally {
                 window._cfReminderSyncInFlight = false;
+            }
+        };
+
+        window.refreshWecomCloudSentStatus = async (force = false) => {
+            const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
+            if (!url || !navigator.onLine) return null;
+            const now = Date.now();
+            if (!force && window._lastCfSentPollAt && (now - window._lastCfSentPollAt) < 45000) {
+                return window._cfCloudSchedulerActive;
+            }
+            window._lastCfSentPollAt = now;
+            try {
+                const res = await fetch(`${url.replace(/\/+$/, '')}/sent-status`, { method: 'GET' });
+                const data = await res.json().catch(() => ({}));
+                if (typeof data?.hasKv === 'boolean') {
+                    window._cfCloudSchedulerActive = data.hasKv;
+                    try { localStorage.setItem('work_cf_cloud_scheduler_active', data.hasKv ? '1' : '0'); } catch (_) {}
+                }
+                if (data?.sent && typeof data.sent === 'object') {
+                    const prevLocal = getLocal('work_cache_wecom_handover_sent', {});
+                    const mergedSent = { ...(prevLocal || {}), ...(window._wecomHandoverSentMap || {}), ...data.sent };
+                    window._wecomHandoverSentMap = mergedSent;
+                    safeSetLocal('work_cache_wecom_handover_sent', mergedSent);
+                    if (document.getElementById('wecomFormatModal') && typeof window.refreshWecomFormatPreview === 'function') {
+                        window.refreshWecomFormatPreview();
+                    }
+                }
+                return typeof data?.hasKv === 'boolean' ? data.hasKv : null;
+            } catch (_) {
+                return null;
             }
         };
 
@@ -1658,24 +1699,41 @@ const prevScrollTop = bodyEl.scrollTop;
                 if (uid) mentionUserIds.add(uid);
             };
 
+            const locGroups = new Map();
+            const restBlocks = [];
+
             (list || []).forEach(s => {
                 if (s.loc === 'pt_7') {
                     hasRest = true;
                     addMember(s.name);
-                    blocks.push(`👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
+                    restBlocks.push(`👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
                     return;
                 }
                 hasHandover = true;
                 const locName = DUTY_LOC_STYLE[s.loc]?.name || s.loc;
                 const prev = (allFieldShifts || []).find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
                 addMember(s.name);
+                let personLine = `👤 ${s.name}`;
                 if (prev) {
                     addMember(prev.name);
-                    blocks.push(`📍 ${locName}\n👤 ${s.name} 接替→ ${prev.name}\n🕒 ${s.start}–${s.end}`);
+                    personLine = `👤 ${s.name} 接替→ ${prev.name}`;
+                }
+                const timeRange = `${s.start}–${s.end}`;
+                if (!locGroups.has(locName)) locGroups.set(locName, []);
+                locGroups.get(locName).push({ personLine, timeRange });
+            });
+
+            locGroups.forEach((entries, locName) => {
+                const uniqueTimes = new Set(entries.map(e => e.timeRange));
+                if (uniqueTimes.size === 1) {
+                    const personLines = entries.map(e => e.personLine).join('\n');
+                    blocks.push(`📍 ${locName}\n${personLines}\n🕒 ${entries[0].timeRange}`);
                 } else {
-                    blocks.push(`📍 ${locName}\n👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
+                    const detailLines = entries.map(e => `${e.personLine}\n🕒 ${e.timeRange}`).join('\n');
+                    blocks.push(`📍 ${locName}\n${detailLines}`);
                 }
             });
+            restBlocks.forEach(b => blocks.push(b));
 
             const slotTime = window._formatWecomSlotTime(startStr);
             const uids = Array.from(mentionUserIds);
@@ -2023,7 +2081,7 @@ const prevScrollTop = bodyEl.scrollTop;
             };
         };
 
-        window.sendWecomNotification = async (content, mentionedList = [], dedupeKey = '') => {
+        window.sendWecomNotification = async (content, mentionedList = [], dedupeKey = '', opts = {}) => {
             const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
             if (!url) return false;
             try {
@@ -2033,6 +2091,7 @@ const prevScrollTop = bodyEl.scrollTop;
                     mentioned_list: users
                 };
                 if (dedupeKey) payload.dedupeKey = String(dedupeKey);
+                if (opts && opts.manualTest === true) payload.manualTest = true;
                 const res = await fetch(url, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -2075,6 +2134,23 @@ const prevScrollTop = bodyEl.scrollTop;
             try {
                 if (typeof isFastForwarding !== 'undefined' && isFastForwarding) return false;
                 if (typeof timeOffset !== 'undefined' && timeOffset !== 0) return false;
+
+                // 單一主控防重複：若 Cloudflare Worker 雲端排程（KV）已啟用，由雲端單一負責自動發送，
+                // 網頁端僅同步最新班表與「已發送」狀態，絕不與雲端同時搶發造成雙重通知
+                let cfActive = typeof window._cfCloudSchedulerActive === 'boolean' ? window._cfCloudSchedulerActive : null;
+                if (cfActive === null) {
+                    const cachedFlag = (() => { try { return localStorage.getItem('work_cf_cloud_scheduler_active'); } catch (_) { return null; } })();
+                    if (cachedFlag === '1') cfActive = true;
+                    else if (cachedFlag === '0') cfActive = false;
+                }
+                if (cfActive === null || cfActive === true) {
+                    const probed = await window.refreshWecomCloudSentStatus?.(cfActive === null);
+                    if (typeof probed === 'boolean') cfActive = probed;
+                }
+                if (cfActive !== false) {
+                    // 只要雲端已啟用（或尚未確認雲端停用），網頁端就不自動搶發，杜絕雙重通知
+                    return false;
+                }
 
                 const all = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
                 const today = getNowInputStrs().date;
@@ -3035,7 +3111,7 @@ const prevScrollTop = bodyEl.scrollTop;
                 const mm = String(now.getMinutes()).padStart(2, '0');
                 const ss = String(now.getSeconds()).padStart(2, '0');
                 const testText = `🔔【測試提醒】\n✅ 企業微信提醒通道連線正常！\n🕒 測試時間：${hh}:${mm}:${ss}\n（此為手動測試訊息，不影響正式排程）`;
-                const ok = await window.sendWecomNotification(testText, []);
+                const ok = await window.sendWecomNotification(testText, [], '', { manualTest: true });
                 if (ok) {
                     window.showToast?.('✅ 測試訊息已送出，請查看企業微信群組！');
                 }
@@ -3275,18 +3351,21 @@ const prevScrollTop = bodyEl.scrollTop;
             window._wecomHandoverTimer = setInterval(() => {
                 window.checkCsWecomHandoverReminders();
             }, 30000);
-            setTimeout(() => {
-                window.syncRemindersToCloudflare?.(false);
+            setTimeout(async () => {
+                await window.syncRemindersToCloudflare?.(false);
+                await window.refreshWecomCloudSentStatus?.(true);
                 window.checkCsWecomHandoverReminders?.();
             }, 2500);
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'visible') {
                     window.scheduleCloudflareReminderSync?.(false);
+                    window.refreshWecomCloudSentStatus?.(false);
                     window.checkCsWecomHandoverReminders?.();
                 }
             });
             window.addEventListener('focus', () => {
                 window.scheduleCloudflareReminderSync?.(false);
+                window.refreshWecomCloudSentStatus?.(false);
                 window.checkCsWecomHandoverReminders?.();
             });
         }

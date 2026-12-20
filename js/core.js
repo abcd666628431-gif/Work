@@ -6772,9 +6772,10 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
 
             bindSync('procurement_records', 'work_cache_procurement_records', d => {
                 if (Array.isArray(d.records)) {
+                    const isSelfEcho = d.updatedAt && window._prLastSavedUpdatedAt && d.updatedAt === window._prLastSavedUpdatedAt;
                     window.procurementRecords = d.records;
                     safeSetLocal('work_cache_procurement_records', window.procurementRecords);
-                    if ($('procurementPage') && !$('procurementPage').classList.contains('hidden')) {
+                    if (!isSelfEcho && $('procurementPage') && !$('procurementPage').classList.contains('hidden')) {
                         window.renderProcurementPage?.();
                     }
                 }
