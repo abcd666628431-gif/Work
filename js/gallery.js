@@ -3377,8 +3377,8 @@ const bar = $('gallerySelectionBar');
                 const btn = $(`btn-prefix-${tempId}-${pKey}`);
                 if (btn) {
                     btn.className = (item.prefix === pKey)
-                        ? "w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all bg-emerald-600 text-white border-emerald-600 shadow-xs"
-                        : "w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all bg-white hover:bg-slate-100 text-slate-700 border-slate-200";
+                        ? "upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                        : "upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all bg-white hover:bg-slate-100 text-slate-700 border-slate-200";
                 }
             });
 
@@ -4336,8 +4336,8 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
                 const btn = $(`merged-prefix-${pKey}`);
                 if (btn) {
                     btn.className = (window.mergedBatchForm.prefix === pKey)
-                        ? "w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all bg-emerald-600 text-white border-emerald-600 shadow-xs"
-                        : "w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all bg-white text-slate-700 border-slate-200 hover:bg-slate-100";
+                        ? "upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                        : "upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all bg-white text-slate-700 border-slate-200 hover:bg-slate-100";
                 }
             });
 
@@ -4572,7 +4572,7 @@ if (window.keypadStore[targetId] === undefined) {
                     }
                     return `
                     <button type="button" onclick="window.onKeypadPress('${k}', '${ownerId}')" 
-                        class="h-[32px] sm:h-[34px] rounded-lg font-mono border flex items-center justify-center p-0 leading-none active:scale-90 active:bg-blue-100 active:shadow-inner transition-all ${style}">
+                        class="upload-keypad-btn h-[32px] sm:h-[34px] rounded-lg font-mono border flex items-center justify-center p-0 leading-none active:scale-90 active:bg-blue-100 active:shadow-inner transition-all ${style}">
                         ${label}
                     </button>`;
                 }).join('')}
@@ -4623,20 +4623,20 @@ ${window.pendingUploadImages.slice(0, 5).map((img) => `
                         </div>
 
                         <div class="flex items-center gap-1.5">
-                            <div class="flex items-center justify-center bg-white border border-slate-300 rounded-xl px-2 h-[42px] shadow-inner shrink-0 focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-400">
+                            <div class="upload-time-box flex items-center justify-center bg-white border border-slate-300 rounded-xl px-2 h-[42px] shadow-inner shrink-0 focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-400">
                                 <input type="text" value="${curTimeStr}" maxlength="5" placeholder="HH:MM"
                                     oninput="window.updateMergedTimeDirect(this, false)"
                                     onblur="window.updateMergedTimeDirect(this, true)"
                                     class="w-[54px] bg-transparent font-mono font-black text-[16px] text-slate-800 text-center focus:outline-none">
                             </div>
 
-                            <div class="w-14 flex flex-col space-y-1 shrink-0">
-                                <button type="button" id="merged-prefix-1-" onclick="window.setMergedPrefix('1-')" class="w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${window.mergedBatchForm.prefix === '1-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">一樓</button>
-                                <button type="button" id="merged-prefix-R-" onclick="window.setMergedPrefix('R-')" class="w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${window.mergedBatchForm.prefix === 'R-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">魚檔</button>
-                                <button type="button" id="merged-prefix-J-" onclick="window.setMergedPrefix('J-')" class="w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${window.mergedBatchForm.prefix === 'J-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">雞檔</button>
+                            <div class="upload-prefix-col w-14 flex flex-col space-y-1 shrink-0">
+                                <button type="button" id="merged-prefix-1-" onclick="window.setMergedPrefix('1-')" class="upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${window.mergedBatchForm.prefix === '1-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">一樓</button>
+                                <button type="button" id="merged-prefix-R-" onclick="window.setMergedPrefix('R-')" class="upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${window.mergedBatchForm.prefix === 'R-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">魚檔</button>
+                                <button type="button" id="merged-prefix-J-" onclick="window.setMergedPrefix('J-')" class="upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${window.mergedBatchForm.prefix === 'J-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">雞檔</button>
                             </div>
 
-                            <div class="flex-1 h-[42px] bg-blue-50/80 border-2 border-blue-400 rounded-xl px-2 flex items-center justify-center font-mono font-black text-[23px] text-blue-700 tracking-widest shadow-inner cursor-default select-none" id="keypadDisplay-merged">
+                            <div class="upload-code-box flex-1 h-[42px] bg-blue-50/80 border-2 border-blue-400 rounded-xl px-2 flex items-center justify-center font-mono font-black text-[23px] text-blue-700 tracking-widest shadow-inner cursor-default select-none" id="keypadDisplay-merged">
                                 ${window.keypadStore['merged'] || '---'}
                             </div>
                         </div>
@@ -4650,15 +4650,15 @@ ${window.pendingUploadImages.slice(0, 5).map((img) => `
                     const curTimeStr = item.time || '12:00';
                     const curDigits = window.keypadStore[item.tempId] || '';
                     return `
-                    <div class="bg-slate-50 border border-slate-200 rounded-xl p-1.5 flex flex-col h-full flex-1 min-h-0 justify-between gap-1 shadow-xs overflow-hidden">
-                        <div class="relative w-full rounded-lg overflow-hidden cursor-zoom-in group border border-slate-300 shadow-xs bg-slate-100 flex items-center justify-center flex-1 min-h-[60px] max-h-[175px]" data-temp-id="${item.tempId}" onclick="window.openPendingFullscreen(this.dataset.tempId)">
+                    <div class="upload-batch-card bg-slate-50 border border-slate-200 rounded-xl p-1 sm:p-1.5 flex flex-col gap-1 shadow-xs">
+                        <div class="upload-preview-box relative w-full rounded-lg overflow-hidden cursor-zoom-in group border border-slate-300 shadow-xs bg-slate-100 flex items-center justify-center shrink-0" data-temp-id="${item.tempId}" onclick="window.openPendingFullscreen(this.dataset.tempId)">
                             <img data-temp-id="${item.tempId}" class="w-full h-full object-contain block">
                             
-                            <button type="button" onclick="window.rotatePendingUploadItem('${item.tempId}', -90, event)" class="absolute left-12 bottom-2 text-slate-700 hover:text-blue-600 p-1.5 rounded-full bg-white/95 shadow-md active:scale-90 transition-all z-20" title="向左轉 90°">
+                            <button type="button" onclick="window.rotatePendingUploadItem('${item.tempId}', -90, event)" class="upload-rotate-btn absolute left-12 bottom-2 text-slate-700 hover:text-blue-600 p-1.5 rounded-full bg-white/95 shadow-md active:scale-90 transition-all z-20" title="向左轉 90°">
                                 <i data-lucide="rotate-ccw" class="w-4 h-4 pointer-events-none"></i>
                             </button>
 
-                            <button type="button" onclick="window.rotatePendingUploadItem('${item.tempId}', 90, event)" class="absolute right-12 bottom-2 text-slate-700 hover:text-blue-600 p-1.5 rounded-full bg-white/95 shadow-md active:scale-90 transition-all z-20" title="向右轉 90°">
+                            <button type="button" onclick="window.rotatePendingUploadItem('${item.tempId}', 90, event)" class="upload-rotate-btn absolute right-12 bottom-2 text-slate-700 hover:text-blue-600 p-1.5 rounded-full bg-white/95 shadow-md active:scale-90 transition-all z-20" title="向右轉 90°">
                                 <i data-lucide="rotate-cw" class="w-4 h-4 pointer-events-none"></i>
                             </button>
 
@@ -4672,27 +4672,27 @@ ${window.pendingUploadImages.slice(0, 5).map((img) => `
                         <div class="flex items-center gap-1 w-full shrink-0">
                             ${catList.map(cat => `
                                 <button type="button" id="btn-cat-${item.tempId}-${cat}" onclick="window.setPendingItemCategory('${item.tempId}', '${cat}', true)" 
-                                    class="flex-1 py-[5px] rounded-lg text-[13px] font-bold border transition-all active:scale-95 ${item.category === cat ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}">
+                                    class="upload-cat-btn flex-1 py-[5px] rounded-lg text-[13px] font-bold border transition-all active:scale-95 ${item.category === cat ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}">
                                     ${cat}
                                 </button>
                             `).join('')}
                         </div>
 
                         <div class="flex items-center space-x-1.5 shrink-0">
-                            <div class="flex items-center justify-center bg-white border border-slate-300 rounded-lg px-2 shadow-inner shrink-0 h-[38px] focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-400">
+                            <div class="upload-time-box flex items-center justify-center bg-white border border-slate-300 rounded-lg px-2 shadow-inner shrink-0 h-[38px] focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-400">
                                 <input type="text" value="${curTimeStr}" maxlength="5" placeholder="HH:MM"
                                     oninput="window.updateTimeDirect('${item.tempId}', this, false)"
                                     onblur="window.updateTimeDirect('${item.tempId}', this, true)"
                                     class="w-[54px] bg-transparent font-mono font-black text-[15px] text-slate-800 text-center focus:outline-none">
                             </div>
 
-                            <div class="w-14 flex flex-col space-y-1 shrink-0">
-                                <button type="button" id="btn-prefix-${item.tempId}-1-" onclick="window.selectPrefixOption('${item.tempId}', '1-')" class="w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${item.prefix === '1-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">一樓</button>
-                                <button type="button" id="btn-prefix-${item.tempId}-R-" onclick="window.selectPrefixOption('${item.tempId}', 'R-')" class="w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${item.prefix === 'R-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">魚檔</button>
-                                <button type="button" id="btn-prefix-${item.tempId}-J-" onclick="window.selectPrefixOption('${item.tempId}', 'J-')" class="w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${item.prefix === 'J-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">雞檔</button>
+                            <div class="upload-prefix-col w-14 flex flex-col space-y-1 shrink-0">
+                                <button type="button" id="btn-prefix-${item.tempId}-1-" onclick="window.selectPrefixOption('${item.tempId}', '1-')" class="upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${item.prefix === '1-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">一樓</button>
+                                <button type="button" id="btn-prefix-${item.tempId}-R-" onclick="window.selectPrefixOption('${item.tempId}', 'R-')" class="upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${item.prefix === 'R-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">魚檔</button>
+                                <button type="button" id="btn-prefix-${item.tempId}-J-" onclick="window.selectPrefixOption('${item.tempId}', 'J-')" class="upload-prefix-btn w-full h-[24px] rounded-lg text-[12.5px] font-black border flex items-center justify-center p-0 leading-none transition-all ${item.prefix === 'J-' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}">雞檔</button>
                             </div>
 
-                            <div onclick="window.setKeypadTarget('${item.tempId}')" class="flex-1 h-[38px] bg-white border-2 border-blue-300 rounded-xl px-2 flex items-center justify-center font-mono font-black text-[23px] text-blue-600 tracking-widest shadow-inner cursor-pointer select-none" id="keypadDisplay-${item.tempId}">
+                            <div onclick="window.setKeypadTarget('${item.tempId}')" class="upload-code-box flex-1 h-[38px] bg-white border-2 border-blue-300 rounded-xl px-2 flex items-center justify-center font-mono font-black text-[23px] text-blue-600 tracking-widest shadow-inner cursor-pointer select-none" id="keypadDisplay-${item.tempId}">
                                 ${curDigits || '---'}
                             </div>
                         </div>
