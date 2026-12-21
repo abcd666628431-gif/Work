@@ -561,21 +561,35 @@ window.updateStallOwner = (index, val) => {
             const tbody = $('dbTableBody');
             if (!tbody) return;
 
+            const formatHoursLinesHtml = (rawHours) => {
+                const parts = String(rawHours || '').split(/[、,，\/;；\n]+/).map(s => s.trim()).filter(Boolean);
+                if (!parts.length) return '<span class="text-slate-300">—</span>';
+                return parts.map(p => `<div class="whitespace-nowrap leading-tight">${window.esc(p)}</div>`).join('');
+            };
+
             tbody.innerHTML = (window.stallList || []).map((item, index) => {
                 const ownerVal = item.owner || window.getStallOwnerName(item.floor, item.code) || '';
+                const g = String(item.gender || '').trim();
+                const gCls = g === '男'
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : (g === '女' ? 'bg-rose-500 text-white border-rose-500' : 'bg-slate-100 text-slate-400 border-slate-200');
                 return `
                 <tr class="border-b border-slate-100 text-[11px] hover:bg-slate-50">
                     <td class="p-1.5 font-bold text-slate-700 whitespace-nowrap">${window.esc(item.floor)}</td>
                     <td class="p-1.5 font-mono font-bold whitespace-nowrap">${window.esc(item.code)}</td>
-                    <td class="p-1">
-                        <input type="text" value="${window.escAttr(ownerVal)}" placeholder="未填"
-                            onchange="window.updateStallOwner(${index}, this.value)"
-                            class="w-16 bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-indigo-400 rounded px-1 py-0.5 text-[11px] font-bold text-slate-800 focus:outline-none">
+                    <td class="p-1.5 whitespace-nowrap">
+                        <div class="flex items-center gap-1">
+                            <span class="font-bold text-slate-800">${ownerVal ? window.esc(ownerVal) : '<span class="text-slate-300">未填</span>'}</span>
+                            ${g ? `<span class="px-1.5 py-[1px] rounded text-[10px] font-black border leading-tight shrink-0 ${gCls}">${g}</span>` : ''}
+                        </div>
                     </td>
                     <td class="p-1.5 font-bold text-slate-800">${item.name ? window.esc(item.name) : '<span class="text-slate-300">無</span>'}</td>
-                    <td class="p-1.5 font-mono text-[10px] text-slate-600">${window.esc(item.hours)}</td>
-                    <td class="p-1.5 text-right">
-                        <button type="button" onclick="window.deleteStall(${index})" class="text-red-400 hover:text-red-600 p-0.5"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                    <td class="p-1.5 font-mono text-[10px] text-slate-600">${formatHoursLinesHtml(item.hours)}</td>
+                    <td class="p-1.5 text-right whitespace-nowrap">
+                        <div class="inline-flex items-center justify-end gap-1">
+                            <button type="button" onclick="window.openEditStallModal(${index})" title="修改攤位" class="text-indigo-500 hover:text-indigo-700 p-0.5 cursor-pointer"><i data-lucide="edit-3" class="w-3.5 h-3.5"></i></button>
+                            <button type="button" onclick="window.deleteStall(${index})" title="刪除攤位" class="text-red-400 hover:text-red-600 p-0.5 cursor-pointer"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                        </div>
                     </td>
                 </tr>`;
             }).join('');
@@ -622,6 +636,135 @@ window.updateStallOwner = (index, val) => {
             if ($('newName')) $('newName').value = '';
             if ($('newHours')) $('newHours').value = '';
             window.showToast('已新增攤位');
+        };
+
+        window.toggleStallGender = (index) => {
+            const item = (window.stallList || [])[index];
+            if (!item) return;
+            const cur = String(item.gender || '').trim();
+            const next = cur === '男' ? '女' : (cur === '女' ? '' : '男');
+            window.stallList[index] = { ...item, gender: next };
+            saveStallDatabase(true);
+            renderDatabaseTable();
+            window.showToast(`✅ ${item.code} 性別已切換為「${next || '未設'}」`);
+        };
+
+        window._selectEditStallGender = (g) => {
+            const val = (g === '男' || g === '女') ? g : '';
+            const inp = $('editStallGender');
+            if (inp) inp.value = val;
+            [
+                { id: 'editStallGenderBtn_M', key: '男', activeCls: 'bg-blue-600 text-white border-blue-600' },
+                { id: 'editStallGenderBtn_F', key: '女', activeCls: 'bg-rose-500 text-white border-rose-500' },
+                { id: 'editStallGenderBtn_N', key: '', activeCls: 'bg-slate-700 text-white border-slate-700' }
+            ].forEach(b => {
+                const el = document.getElementById(b.id);
+                if (!el) return;
+                el.className = `flex-1 py-1.5 rounded-xl text-xs font-black border transition-colors cursor-pointer ${val === b.key ? b.activeCls : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'}`;
+            });
+        };
+
+        window.openEditStallModal = (index) => {
+            const item = (window.stallList || [])[index];
+            if (!item) return;
+            document.getElementById('editStallModal')?.remove();
+            const ownerVal = item.owner || window.getStallOwnerName(item.floor, item.code) || '';
+            const initGender = String(item.gender || '').trim();
+            const modalHtml = `
+            <div id="editStallModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10120] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
+                <div class="bg-white rounded-2xl w-full max-w-[340px] shadow-2xl border border-slate-200 overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <header class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                        <h3 class="font-black text-sm text-slate-800 flex items-center gap-1.5">
+                            <i data-lucide="edit-3" class="w-4 h-4 text-indigo-500"></i>
+                            <span>修改攤位資料</span>
+                        </h3>
+                        <button type="button" onclick="document.getElementById('editStallModal')?.remove()" class="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center cursor-pointer">✕</button>
+                    </header>
+                    <div class="p-4 space-y-2.5 text-xs">
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <label class="text-[11px] font-bold text-slate-500 block mb-1">樓層</label>
+                                <input type="text" id="editStallFloor" value="${window.escAttr(item.floor || '')}" class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
+                            </div>
+                            <div>
+                                <label class="text-[11px] font-bold text-slate-500 block mb-1">檔號</label>
+                                <input type="text" id="editStallCode" value="${window.escAttr(item.code || '')}" class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-mono font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <label class="text-[11px] font-bold text-slate-500 block mb-1">檔主姓名</label>
+                                <input type="text" id="editStallOwner" value="${window.escAttr(ownerVal)}" class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
+                            </div>
+                            <div>
+                                <label class="text-[11px] font-bold text-slate-500 block mb-1">寶號</label>
+                                <input type="text" id="editStallName" value="${window.escAttr(item.name || '')}" class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-bold text-slate-500 block mb-1">性別</label>
+                            <input type="hidden" id="editStallGender" value="${window.escAttr(initGender)}">
+                            <div class="flex gap-1.5">
+                                <button type="button" id="editStallGenderBtn_M" onclick="window._selectEditStallGender('男')">男</button>
+                                <button type="button" id="editStallGenderBtn_F" onclick="window._selectEditStallGender('女')">女</button>
+                                <button type="button" id="editStallGenderBtn_N" onclick="window._selectEditStallGender('')">未設</button>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="text-[11px] font-bold text-slate-500 block mb-1">營業時間（多段可用「、」分隔）</label>
+                            <input type="text" id="editStallHours" value="${window.escAttr(item.hours || '')}" placeholder="例：08:00-12:30、15:00-18:30" class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-mono font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
+                        </div>
+                    </div>
+                    <footer class="px-4 py-2.5 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">
+                        <button type="button" onclick="document.getElementById('editStallModal')?.remove()" class="px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-bold cursor-pointer">取消</button>
+                        <button type="button" onclick="window.saveEditStallModal(${index})" class="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-2xs active:scale-95 cursor-pointer">儲存</button>
+                    </footer>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
+            window._selectEditStallGender(initGender);
+            if (window.lucide) lucide.createIcons({ root: document.getElementById('editStallModal') || undefined });
+        };
+
+        window.saveEditStallModal = (index) => {
+            const item = (window.stallList || [])[index];
+            if (!item) return;
+            const floor = $('editStallFloor')?.value.trim();
+            const code = $('editStallCode')?.value.trim().replace(/^#/, '');
+            const owner = $('editStallOwner')?.value.trim() || '';
+            const name = $('editStallName')?.value.trim() || '';
+            const gender = ($('editStallGender')?.value || '').trim();
+            const hours = $('editStallHours')?.value.trim();
+
+            if (!floor || !code || !hours) {
+                return window.showToast('請填寫完整樓層、檔號與營業時間！', true);
+            }
+
+            const _strippedCode = code.replace(/^(?:1-|[RJ]-?)/i, '');
+            const normCode = /^\d+$/.test(_strippedCode)
+                ? String(parseInt(_strippedCode, 10)).padStart(3, '0')
+                : code;
+            const canonicalId = window.getStallOwnerKey(floor, normCode).toUpperCase();
+            const isDup = (window.stallList || []).some((s, i) => i !== index && (s.id || window.getStallOwnerKey(s.floor, s.code)).toUpperCase() === canonicalId);
+            if (isDup) {
+                return window.showToast(`⚠️ 攤位 ${canonicalId} 已存在，請勿重複`, true);
+            }
+
+            window.stallList[index] = {
+                ...item,
+                id: canonicalId,
+                floor,
+                code: normCode,
+                owner,
+                name,
+                gender,
+                hours,
+                type: item.type || _defaultStallTypeByFloor(floor)
+            };
+            saveStallDatabase(true);
+            document.getElementById('editStallModal')?.remove();
+            renderDatabaseTable();
+            window.showToast(`✅ 已更新攤位 ${normCode}`);
         };
 
         window.deleteStall = (index) => {
