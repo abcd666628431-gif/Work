@@ -6111,18 +6111,13 @@
                         }
                     });
                     gridAreaEl.addEventListener('wheel', (e) => {
-                        if (e.ctrlKey || e.metaKey) return;
+                        if (e.ctrlKey || e.metaKey || !e.shiftKey) return;
                         const hScroller = e.target.closest?.('.overflow-x-auto');
                         if (!hScroller || hScroller.scrollWidth <= hScroller.clientWidth + 2) return;
-                        const overTimeHeader = !!e.target.closest?.('thead');
-                        const noRealVerticalScroll = gridAreaEl.scrollHeight <= gridAreaEl.clientHeight + 80;
-                        const isCompactSingleStation = window.SmartSchedUI?.classicSingleDayMode !== false && (window.scheduleViewLayout === 'station' || window.scheduleViewLayout === 'excel');
-                        if (overTimeHeader || noRealVerticalScroll || isCompactSingleStation || e.shiftKey) {
-                            const rawDelta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-                            if (rawDelta !== 0) {
-                                e.preventDefault();
-                                hScroller.scrollLeft += rawDelta * 1.45;
-                            }
+                        const rawDelta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+                        if (rawDelta !== 0) {
+                            e.preventDefault();
+                            hScroller.scrollLeft += rawDelta * 1.45;
                         }
                     }, { passive: false });
                 }
