@@ -178,6 +178,13 @@ window.updateMapSimulation = () => {
             });
 
             let locGroups = {}; Object.entries(activeMembers).forEach(([n, loc]) => { (locGroups[loc] = locGroups[loc] || []).push(n); });
+            window._liveMapSimSnapshot = {
+                curMins,
+                isCleanRole,
+                mergedSchedules,
+                activeMembers,
+                locGroups
+            };
 
             const usedIncomingByLoc = {};
             const getCountdownAndIncomingHtml = (personName, locId, personIdx) => {
@@ -259,7 +266,10 @@ window.updateMapSimulation = () => {
 
                     let nextBoxHtml = '';
                     if (!isCleanRole) {
-                        names.forEach((n, idx) => { nextBoxHtml += `<div class="flex flex-col items-center justify-center m-0.5"><div class="flex flex-col items-center -space-y-[1px] mb-1">${getCountdownAndIncomingHtml(n, locId, idx)}<div class="bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded-md shadow-sm whitespace-nowrap tracking-wider border border-white/80 flex items-center"><i data-lucide="user" class="w-3 h-3 mr-1 text-white"></i>${window.esc(n)}</div></div><div class="w-5 h-5 bg-blue-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center"><i data-lucide="user" class="w-3 h-3 text-white"></i></div></div>`; });
+                        names.forEach((n, idx) => {
+                            const safeN = window.jsAttr(n);
+                            nextBoxHtml += `<div data-map-person="${window.escAttr(n)}" data-map-loc="${locId}" onmouseenter="window.showMapMemberRoute('${safeN}', false)" onmouseleave="window.hideMapMemberRoute(false)" onclick="event.stopPropagation(); window.toggleMapMemberRoutePin('${safeN}')" class="map-ext-person-chip flex flex-col items-center justify-center m-0.5 cursor-pointer select-none"><div class="flex flex-col items-center -space-y-[1px] mb-1">${getCountdownAndIncomingHtml(n, locId, idx)}<div class="bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded-md shadow-sm whitespace-nowrap tracking-wider border border-white/80 flex items-center"><i data-lucide="user" class="w-3 h-3 mr-1 text-white"></i>${window.esc(n)}</div></div><div class="w-5 h-5 bg-blue-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center"><i data-lucide="user" class="w-3 h-3 text-white"></i></div></div>`;
+                        });
                         if (names.length === 0) {
                             incoming.forEach(n => { nextBoxHtml += `<div class="flex flex-col items-center justify-center m-0.5"><div class="bg-white border-2 border-orange-500 text-orange-500 text-xs font-black px-2 py-0.5 rounded-md shadow-sm whitespace-nowrap mb-1 tracking-wider">頂-${window.esc(n)}</div><div class="w-5 h-5 bg-amber-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center"><i data-lucide="user" class="w-3 h-3 text-white"></i></div></div>`; });
                         }
@@ -267,9 +277,10 @@ window.updateMapSimulation = () => {
                         names.forEach((n, idx) => {
                             const profile = window.getMemberProfile(n);
                             const hasUniqueId = profile.id && profile.id.trim() !== '' && profile.id.trim().toUpperCase() !== n.trim().toUpperCase();
+                            const safeN = window.jsAttr(n);
 
                             nextBoxHtml += `
-                                <div onclick="window.openMemberProfilePopup('${window.jsAttr(n)}', '外圍站點')" class="flex flex-col items-center justify-center m-0.5 cursor-pointer active:scale-95 transition-transform group max-w-full">
+                                <div data-map-person="${window.escAttr(n)}" data-map-loc="${locId}" onmouseenter="window.showMapMemberRoute('${safeN}', false)" onmouseleave="window.hideMapMemberRoute(false)" onclick="event.stopPropagation(); window.handleCleanMapMemberTap('${safeN}', '外圍站點')" class="map-ext-person-chip flex flex-col items-center justify-center m-0.5 cursor-pointer active:scale-95 transition-transform group max-w-full">
                                     <div class="flex flex-col items-center -space-y-[1px] mb-0.5">
                                         ${getCountdownAndIncomingHtml(n, locId, idx)}
                                         <div class="bg-slate-900/90 text-white px-1.5 py-0.5 rounded-md shadow-md max-w-full tracking-wider border border-white/80 flex flex-col items-center justify-center text-center">
@@ -415,13 +426,16 @@ memberDutyList.sort((a, b) => a.rank - b.rank || a.subSort - b.subSort || a.name
                         const hasId = prof.id && prof.id.trim() !== '' && prof.id.trim().toUpperCase() !== item.name.trim().toUpperCase();
                         const safeNameAttr = window.jsAttr(item.name);
                         return `
-                        <div onclick="window.openMemberProfilePopup('${safeNameAttr}', '今日排班人員')" class="bg-white border border-slate-200/80 rounded-lg p-1.5 px-2.5 flex items-center justify-between shadow-xs hover:border-blue-300 cursor-pointer active:scale-[0.99] transition-all">
+                        <div data-staff-row="${window.escAttr(item.name)}" onmouseenter="window.showMapMemberRoute('${safeNameAttr}', false)" onmouseleave="window.hideMapMemberRoute(false)" onclick="window.openMemberProfilePopup('${safeNameAttr}', '今日排班人員')" class="bg-white border border-slate-200/80 rounded-lg p-1.5 px-2.5 flex items-center justify-between shadow-xs hover:border-blue-300 cursor-pointer active:scale-[0.99] transition-all">
                             <div class="flex items-center min-w-0 pr-2 gap-1.5">
                                 ${isCleanRole ? window.buildMapAvatarHtml(item.name, 'sm') : (prof.avatar ? `<img src="${prof.avatar}" class="w-4 h-4 rounded-full object-cover shrink-0 border border-slate-200">` : `<div class="w-2 h-2 rounded-full ${item.col.activeBg} shrink-0"></div>`)}
                                 <span class="font-black text-[11px] text-slate-800 tracking-wide truncate">${window.esc(item.name)}</span>
                                 ${hasId ? `<span class="text-[9px] font-mono font-bold text-slate-500 bg-slate-100 px-1 py-0.2 rounded shrink-0">${window.esc(prof.id.trim())}</span>` : ''}
                             </div>
-                            <div class="shrink-0">${item.statusBadge}</div>
+                            <div class="flex items-center gap-1 shrink-0">
+                                <button type="button" onclick="event.stopPropagation(); window.toggleMapMemberRoutePin('${safeNameAttr}')" title="查看下一崗位與接替人員" class="px-1.5 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200/80 text-[9.5px] font-black leading-none active:scale-95 transition-colors">動線</button>
+                                ${item.statusBadge}
+                            </div>
                         </div>`;
                     }).join('');
                     if (staffStatusListEl.dataset.renderSig !== nextStaffHtml) {
@@ -459,9 +473,16 @@ if (!isCleanRole) {
                         const off = names.length > 1 ? (idx - (names.length - 1) / 2) * 75 : 0;
                         marker.style.left = `calc(${loc.x}% + ${off}px - 20px)`;
                         marker.style.top = locId === 'pt_1' ? `calc(${loc.y}% + 22px)` : `calc(${loc.y}% - 6px)`;
-                        marker.className = `member-dynamic-marker absolute flex flex-col items-center justify-end transform -translate-x-1/2 -translate-y-full pointer-events-none z-40 drop-shadow-xl`;
+                        marker.className = `member-dynamic-marker absolute flex flex-col items-center justify-end transform -translate-x-1/2 -translate-y-full pointer-events-auto cursor-pointer z-40 drop-shadow-xl select-none`;
                         marker.style.animationDelay = '0s';
-                        marker.onclick = null;
+                        marker.dataset.mapPerson = name;
+                        marker.dataset.mapLoc = locId;
+                        marker.onmouseenter = () => window.showMapMemberRoute?.(name, false);
+                        marker.onmouseleave = () => window.hideMapMemberRoute?.(false);
+                        marker.onclick = (e) => {
+                            e.stopPropagation();
+                            window.toggleMapMemberRoutePin?.(name);
+                        };
                     } else {
                         const profile = window.getMemberProfile(name);
                         const hasUniqueId = profile.id && profile.id.trim() !== '' && profile.id.trim().toUpperCase() !== name.trim().toUpperCase();
@@ -489,9 +510,13 @@ if (!isCleanRole) {
                         marker.style.top = locId === 'pt_1' ? `calc(${loc.y}% + 22px)` : `calc(${loc.y}% + 8px)`;
                         marker.className = `member-dynamic-marker absolute flex flex-col items-center justify-end transform -translate-x-1/2 -translate-y-full pointer-events-auto cursor-pointer z-40 drop-shadow-md transition-transform active:scale-95 group`;
                         marker.style.animationDelay = '0s';
+                        marker.dataset.mapPerson = name;
+                        marker.dataset.mapLoc = locId;
+                        marker.onmouseenter = () => window.showMapMemberRoute?.(name, false);
+                        marker.onmouseleave = () => window.hideMapMemberRoute?.(false);
                         marker.onclick = (e) => {
                             e.stopPropagation();
-                            window.openMemberProfilePopup(name, loc.name);
+                            window.handleCleanMapMemberTap?.(name, loc.name);
                         };
                     }
 
@@ -538,5 +563,394 @@ if (!isCleanRole) {
                 }
             });
             document.querySelectorAll('.member-dynamic-marker[data-active="false"]').forEach(el => el.remove());
+            if (window._mapRouteActivePerson) {
+                window.renderMapMemberRouteOverlay?.(window._mapRouteActivePerson);
+            }
         };
+
+        // === 地圖分頁：人員下一崗位＋接替人員可視化動線 ===
+        window._mapRouteActivePerson = '';
+        window._mapRoutePinned = false;
+
+        const _mapGetLocDisplayName = (locId, isCleanRole) => {
+            if (!locId) return '';
+            if (locId === 'pt_7') return '休息';
+            if (isCleanRole) {
+                const cleanMap = {
+                    pt_1: '一樓+廁所',
+                    pt_2: '一樓大清點',
+                    pt_3: '花園仔',
+                    pt_4: '魚檔',
+                    pt_6: '機動',
+                    pt_8: '花園仔(男廁)',
+                    pt_9: '花園仔(女廁)'
+                };
+                if (cleanMap[locId]) return cleanMap[locId];
+            }
+            if (mapData?.points?.[locId]?.name) return mapData.points[locId].name;
+            const fallback = {
+                pt_1: '客服室',
+                pt_2: '一樓大清點',
+                pt_3: '花園仔',
+                pt_4: '魚檔',
+                pt_5: '整體巡邏',
+                pt_6: '地面層大清點',
+                pt_7: '休息',
+                pt_8: '男廁',
+                pt_9: '女廁'
+            };
+            return fallback[locId] || locId;
+        };
+
+        const _mapFormatRemainShort = (mins) => {
+            const m = Math.max(0, Math.round(mins || 0));
+            if (m <= 0) return '即將';
+            const h = Math.floor(m / 60);
+            const r = m % 60;
+            if (h > 0 && r > 0) return `${h}小時${r}分後`;
+            if (h > 0) return `${h}小時後`;
+            return `${r}分鐘後`;
+        };
+
+        window.computeMapMemberNextRoute = (name) => {
+            const snap = window._liveMapSimSnapshot;
+            if (!snap || !name) return null;
+            const { curMins, isCleanRole, mergedSchedules, activeMembers } = snap;
+            const myShifts = (mergedSchedules || []).filter(s => s.name === name).sort((a, b) => a.sM - b.sM);
+            if (!myShifts.length) return null;
+
+            const activeLocId = activeMembers[name] || '';
+            let curSched = myShifts.find(s => curMins >= s.sM && curMins < s.eM && (!activeLocId || s.locationId === activeLocId))
+                || myShifts.find(s => curMins >= s.sM && curMins < s.eM)
+                || null;
+
+            const refMins = curSched ? curSched.eM : curMins;
+            const nextSched = myShifts.find(s => s.sM >= refMins && (!curSched || s !== curSched)) || null;
+
+            // 查找誰會來接替此人目前所在的崗位
+            const replacements = [];
+            if (curSched && curSched.locationId !== 'pt_7' && (!nextSched || nextSched.locationId !== curSched.locationId)) {
+                const seenRep = new Set();
+                (mergedSchedules || []).forEach(ns => {
+                    if (ns.locationId !== curSched.locationId) return;
+                    if (ns.name === name || seenRep.has(ns.name)) return;
+                    if (Math.abs(ns.sM - curSched.eM) > 1) return;
+                    if (activeMembers[ns.name] === curSched.locationId) return;
+                    seenRep.add(ns.name);
+                    const repCurLoc = activeMembers[ns.name] || '';
+                    replacements.push({
+                        name: ns.name,
+                        curLocId: repCurLoc,
+                        curLocName: repCurLoc ? _mapGetLocDisplayName(repCurLoc, isCleanRole) : '',
+                        start: ns.start,
+                        end: ns.end
+                    });
+                });
+            }
+
+            return {
+                name,
+                isCleanRole,
+                curMins,
+                curSched,
+                curLocId: curSched ? curSched.locationId : '',
+                curLocName: curSched ? _mapGetLocDisplayName(curSched.locationId, isCleanRole) : '',
+                nextSched,
+                nextLocId: nextSched ? nextSched.locationId : '',
+                nextLocName: nextSched ? _mapGetLocDisplayName(nextSched.locationId, isCleanRole) : '',
+                isSameLoc: !!(curSched && nextSched && curSched.locationId === nextSched.locationId),
+                replacements
+            };
+        };
+
+        const _getMapWorkspaceOverlayHost = () => {
+            const pts = $('mapPointsContainer');
+            if (!pts) return null;
+            const mapBox = pts.parentElement;
+            const leftCol = mapBox?.parentElement;
+            const rowHost = leftCol?.parentElement;
+            if (!rowHost) return null;
+            if (getComputedStyle(rowHost).position === 'static') {
+                rowHost.style.position = 'relative';
+            }
+            return { rowHost, mapBox };
+        };
+
+        const _getAnchorPointInHost = (hostRect, mapRect, personName, locId) => {
+            // 優先找該人員目前的實際頭像元素位置
+            if (personName) {
+                const safeSelVal = personName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+                const el = document.querySelector(`#mapPage [data-map-person="${safeSelVal}"]`);
+                if (el) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) {
+                        return {
+                            x: (r.left + r.width / 2) - hostRect.left,
+                            y: (r.top + r.height * 0.65) - hostRect.top,
+                            isExternal: ['pt_2', 'pt_6', 'pt_7'].includes(locId)
+                        };
+                    }
+                }
+            }
+            if (!locId) return null;
+            if (['pt_2', 'pt_6', 'pt_7'].includes(locId)) {
+                const card = $(`station-${locId}`);
+                if (card) {
+                    const r = card.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) {
+                        return {
+                            x: (r.left + r.width / 2) - hostRect.left,
+                            y: (r.top + r.height / 2) - hostRect.top,
+                            isExternal: true
+                        };
+                    }
+                }
+            }
+            const pt = mapData?.points?.[locId];
+            if (pt && mapRect.width > 0 && mapRect.height > 0) {
+                return {
+                    x: (mapRect.left - hostRect.left) + (Number(pt.x) / 100) * mapRect.width,
+                    y: (mapRect.top - hostRect.top) + (Number(pt.y) / 100) * mapRect.height,
+                    isExternal: false
+                };
+            }
+            return null;
+        };
+
+        const _buildCurvedArrowPath = (p1, p2, curveSign = 1) => {
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const dist = Math.hypot(dx, dy) || 1;
+            const bend = Math.min(48, Math.max(18, dist * 0.24)) * curveSign;
+            const nx = -dy / dist;
+            const ny = dx / dist;
+            const cx = (p1.x + p2.x) / 2 + nx * bend;
+            const cy = (p1.y + p2.y) / 2 + ny * bend;
+            return {
+                d: `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`,
+                midX: 0.25 * p1.x + 0.5 * cx + 0.25 * p2.x,
+                midY: 0.25 * p1.y + 0.5 * cy + 0.25 * p2.y
+            };
+        };
+
+        window.clearMapRouteOverlayDom = () => {
+            document.getElementById('mapRouteVizOverlay')?.remove();
+            document.querySelectorAll('#mapPage .map-marker-dimmed, #mapPage .map-marker-focused, #mapPage .map-marker-rep-focused').forEach(el => {
+                el.classList.remove('map-marker-dimmed', 'map-marker-focused', 'map-marker-rep-focused');
+            });
+            ['pt_2', 'pt_6', 'pt_7'].forEach(id => {
+                const card = $(`station-${id}`);
+                if (card) card.classList.remove('map-route-station-glow', 'map-route-station-rep-glow');
+            });
+        };
+
+        window.renderMapMemberRouteOverlay = (name) => {
+            window.clearMapRouteOverlayDom();
+            const info = window.computeMapMemberNextRoute(name);
+            const hostWrap = _getMapWorkspaceOverlayHost();
+            if (!info || !hostWrap) return;
+
+            const { rowHost, mapBox } = hostWrap;
+            const hostRect = rowHost.getBoundingClientRect();
+            const mapRect = mapBox.getBoundingClientRect();
+            if (hostRect.width <= 0 || hostRect.height <= 0) return;
+
+            // 標記聚焦與淡化其他無關人員
+            const repNames = new Set(info.replacements.map(r => r.name));
+            document.querySelectorAll('#mapPage [data-map-person]').forEach(el => {
+                const p = el.dataset.mapPerson;
+                if (p === name) el.classList.add('map-marker-focused');
+                else if (repNames.has(p)) el.classList.add('map-marker-rep-focused');
+                else el.classList.add('map-marker-dimmed');
+            });
+
+            const overlay = document.createElement('div');
+            overlay.id = 'mapRouteVizOverlay';
+            overlay.className = 'absolute inset-0 pointer-events-none z-[60] overflow-visible';
+
+            const svgParts = [];
+            const extraHtml = [];
+
+            const startPt = _getAnchorPointInHost(hostRect, mapRect, name, info.curLocId);
+            const nextPt = (info.nextLocId && !info.isSameLoc)
+                ? _getAnchorPointInHost(hostRect, mapRect, '', info.nextLocId)
+                : null;
+
+            // 1. 畫出「該人員 -> 下一個崗位」的藍色流光虛線箭頭
+            if (startPt && nextPt && Math.hypot(nextPt.x - startPt.x, nextPt.y - startPt.y) > 14) {
+                const curve = _buildCurvedArrowPath(startPt, nextPt, 1);
+                svgParts.push(`<path d="${curve.d}" class="map-route-path-next" marker-end="url(#mapArrowBlue)" />`);
+                if (['pt_2', 'pt_6', 'pt_7'].includes(info.nextLocId)) {
+                    $(`station-${info.nextLocId}`)?.classList.add('map-route-station-glow');
+                } else {
+                    extraHtml.push(`<div class="map-route-target-dot" style="left:${nextPt.x.toFixed(1)}px;top:${nextPt.y.toFixed(1)}px;"></div>`);
+                }
+            } else if (!startPt && nextPt) {
+                if (['pt_2', 'pt_6', 'pt_7'].includes(info.nextLocId)) {
+                    $(`station-${info.nextLocId}`)?.classList.add('map-route-station-glow');
+                } else {
+                    extraHtml.push(`<div class="map-route-target-dot" style="left:${nextPt.x.toFixed(1)}px;top:${nextPt.y.toFixed(1)}px;"></div>`);
+                }
+            }
+
+            // 2. 畫出「接替人員 -> 目前崗位」的橘色流光虛線箭頭
+            if (startPt && info.replacements.length > 0) {
+                info.replacements.forEach((rep, idx) => {
+                    if (!rep.curLocId) return;
+                    const repPt = _getAnchorPointInHost(hostRect, mapRect, rep.name, rep.curLocId);
+                    if (!repPt || Math.hypot(startPt.x - repPt.x, startPt.y - repPt.y) <= 14) return;
+                    const curve = _buildCurvedArrowPath(repPt, startPt, idx % 2 === 0 ? -1 : 1);
+                    svgParts.push(`<path d="${curve.d}" class="map-route-path-rep" marker-end="url(#mapArrowOrange)" />`);
+                    if (['pt_2', 'pt_6', 'pt_7'].includes(rep.curLocId)) {
+                        $(`station-${rep.curLocId}`)?.classList.add('map-route-station-rep-glow');
+                    }
+                });
+            }
+
+            // 3. 組合上方精簡懸浮資訊卡（嚴格遵守咖啡杯內嵌 SVG 規範，不用 Emoji）
+            const coffeeSvg = `<svg class="w-3 h-3 text-amber-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/></svg>`;
+            let nextLineHtml = '';
+            if (info.nextSched) {
+                const remainTxt = _mapFormatRemainShort(info.nextSched.sM - info.curMins);
+                const isRest = info.nextLocId === 'pt_7';
+                const locLabel = isRest
+                    ? `<span class="inline-flex items-center gap-0.5 text-amber-700 font-black">${coffeeSvg}<span>休息</span></span>`
+                    : `<span class="text-blue-700 font-black">${window.esc(info.nextLocName)}</span>`;
+                const verb = info.curSched ? (info.isSameLoc ? '續留' : '下一站') : '下一班';
+                nextLineHtml = `
+                    <div class="flex items-center gap-1 flex-wrap text-[11px] leading-snug">
+                        <span class="w-2 h-2 rounded-full bg-blue-600 shrink-0"></span>
+                        <span class="text-slate-500 font-bold">${verb}：</span>
+                        ${locLabel}
+                        <span class="font-mono text-[10.5px] font-bold text-slate-700">${window.esc(info.nextSched.start)}–${window.esc(info.nextSched.end)}</span>
+                        <span class="text-[9.5px] font-bold px-1.5 py-[1px] rounded-full bg-blue-50 text-blue-700 border border-blue-200">${window.esc(remainTxt)}</span>
+                    </div>`;
+            } else if (info.curSched) {
+                const remainTxt = _mapFormatRemainShort(info.curSched.eM - info.curMins);
+                nextLineHtml = `
+                    <div class="flex items-center gap-1 flex-wrap text-[11px] leading-snug">
+                        <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+                        <span class="text-slate-500 font-bold">之後：</span>
+                        <span class="text-emerald-700 font-black">${window.esc(info.curSched.end)} 下班</span>
+                        <span class="text-[9.5px] font-bold px-1.5 py-[1px] rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">${window.esc(remainTxt)}</span>
+                    </div>`;
+            } else {
+                nextLineHtml = `<div class="text-[11px] font-bold text-slate-500">今日已無後續班次</div>`;
+            }
+
+            let repLineHtml = '';
+            if (info.replacements.length > 0) {
+                const repText = info.replacements.map(r => {
+                    const fromTxt = r.curLocName ? `（目前：${r.curLocName}）` : '（即將上班）';
+                    return `<span class="text-orange-600 font-black">${window.esc(r.name)}</span><span class="text-[10px] text-slate-500 font-bold">${window.esc(fromTxt)}</span>`;
+                }).join('、');
+                repLineHtml = `
+                    <div class="flex items-center gap-1 flex-wrap text-[11px] leading-snug pt-0.5 border-t border-slate-100">
+                        <span class="w-2 h-2 rounded-full bg-orange-500 shrink-0"></span>
+                        <span class="text-slate-500 font-bold">接替本崗：</span>
+                        <span>${repText}</span>
+                    </div>`;
+            } else if (info.curSched && info.curLocId !== 'pt_7' && (!info.nextSched || !info.isSameLoc)) {
+                repLineHtml = `
+                    <div class="flex items-center gap-1 text-[10.5px] leading-snug pt-0.5 border-t border-slate-100 text-slate-400 font-bold">
+                        <span class="w-2 h-2 rounded-full bg-slate-300 shrink-0"></span>
+                        <span>本崗位交接後無指定接替人員</span>
+                    </div>`;
+            }
+
+            const cardTop = Math.max(6, (mapRect.top - hostRect.top) + 6);
+            const cardLeft = Math.max(6, (mapRect.left - hostRect.left) + 6);
+            const cardMaxW = Math.max(180, Math.min(285, mapRect.width - 12));
+            const safePersonJs = window.jsAttr(name);
+            const safeLocJs = window.jsAttr(info.curLocName || '地圖');
+
+            const cardHtml = `
+                <div class="pointer-events-auto absolute bg-white/95 backdrop-blur-md border border-slate-300/90 rounded-xl shadow-lg px-2.5 py-1.5 space-y-1 animate-pop-in"
+                     style="top:${cardTop.toFixed(1)}px; left:${cardLeft.toFixed(1)}px; max-width:${cardMaxW.toFixed(0)}px;"
+                     onclick="event.stopPropagation()">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                            <span class="font-black text-xs text-slate-900 truncate">${window.esc(name)}</span>
+                            ${info.curLocName ? `<span class="text-[9.5px] font-bold px-1.5 py-[1px] rounded-md bg-slate-100 text-slate-600 shrink-0">現：${window.esc(info.curLocName)}</span>` : ''}
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                            ${window._mapRoutePinned ? `<button type="button" onclick="window.hideMapMemberRoute(true); window.openMemberProfilePopup('${safePersonJs}', '${safeLocJs}');" class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[9.5px] font-bold cursor-pointer">資料</button>` : ''}
+                            ${window._mapRoutePinned ? `<button type="button" onclick="window.hideMapMemberRoute(true)" class="w-4 h-4 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 text-[10px] font-black flex items-center justify-center cursor-pointer">✕</button>` : ''}
+                        </div>
+                    </div>
+                    ${nextLineHtml}
+                    ${repLineHtml}
+                </div>`;
+
+            overlay.innerHTML = `
+                <svg class="absolute inset-0 w-full h-full overflow-visible pointer-events-none" viewBox="0 0 ${hostRect.width.toFixed(1)} ${hostRect.height.toFixed(1)}">
+                    <defs>
+                        <marker id="mapArrowBlue" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                            <path d="M 0 1.2 L 8.5 5 L 0 8.8 z" fill="#2563eb" />
+                        </marker>
+                        <marker id="mapArrowOrange" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                            <path d="M 0 1.2 L 8.5 5 L 0 8.8 z" fill="#f97316" />
+                        </marker>
+                    </defs>
+                    ${svgParts.join('')}
+                </svg>
+                ${extraHtml.join('')}
+                ${cardHtml}`;
+
+            rowHost.appendChild(overlay);
+        };
+
+        window.showMapMemberRoute = (name, pinned = false) => {
+            if (!name) return;
+            if (!pinned && window._mapRoutePinned && window._mapRouteActivePerson && window._mapRouteActivePerson !== name) {
+                return;
+            }
+            window._mapRouteActivePerson = name;
+            if (pinned) window._mapRoutePinned = true;
+            window.renderMapMemberRouteOverlay(name);
+        };
+
+        window.hideMapMemberRoute = (force = false) => {
+            if (!force && window._mapRoutePinned) return;
+            window._mapRouteActivePerson = '';
+            window._mapRoutePinned = false;
+            window.clearMapRouteOverlayDom();
+        };
+
+        window.toggleMapMemberRoutePin = (name) => {
+            if (!name) return;
+            if (window._mapRoutePinned && window._mapRouteActivePerson === name) {
+                window.hideMapMemberRoute(true);
+            } else {
+                window.showMapMemberRoute(name, true);
+            }
+        };
+
+        window.handleCleanMapMemberTap = (name, locName) => {
+            const isTouch = window.matchMedia && window.matchMedia('(hover: none)').matches;
+            if (isTouch) {
+                if (window._mapRoutePinned && window._mapRouteActivePerson === name) {
+                    window.hideMapMemberRoute(true);
+                    window.openMemberProfilePopup(name, locName);
+                } else {
+                    window.showMapMemberRoute(name, true);
+                }
+            } else {
+                window.openMemberProfilePopup(name, locName);
+            }
+        };
+
+        if (!window._mapRouteBackdropBound) {
+            window._mapRouteBackdropBound = true;
+            document.addEventListener('click', (e) => {
+                if (!window._mapRoutePinned) return;
+                if (e.target && e.target.closest && (e.target.closest('#mapRouteVizOverlay') || e.target.closest('[data-map-person]') || e.target.closest('[data-staff-row]'))) {
+                    return;
+                }
+                if (e.target && e.target.closest && (e.target.closest('#mapCsLayer') || e.target.closest('#mapCleanLayer'))) {
+                    e.stopPropagation();
+                }
+                window.hideMapMemberRoute(true);
+            }, true);
+        }
 

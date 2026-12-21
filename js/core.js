@@ -5886,6 +5886,7 @@ okBtn.onclick = () => {
             };
             const _cModal = $('customConfirmModal');
             if (_cModal) {
+                if (_cModal.parentElement !== document.body) document.body.appendChild(_cModal);
                 if (window.safeCreateIcons) window.safeCreateIcons({ root: _cModal });
                 else if (window.lucide) lucide.createIcons({ root: _cModal });
                 _cModal.classList.remove('hidden');
