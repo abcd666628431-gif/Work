@@ -1885,6 +1885,168 @@ window.markSyncError = (key, data, merge, err) => {
         };
 window.syncConfig = syncConfig; // 👈 必備：開放給 iframe 雲端同步使用
 
+        // 成員排班：每分頁獨立客戶端識別碼 + Firestore 原子交易逐格合併（多台電腦同時互點互不覆蓋）
+        window._schedCollabClientId = window._schedCollabClientId
+            || ('cli_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7));
+
+        window.commitScheduleCellPatches = async (isClean, cellPatches = []) => {
+            if (!Array.isArray(cellPatches) || !cellPatches.length) return { ok: true, skipped: true };
+            if (!navigator.onLine || !currentUser || !db || typeof runTransaction !== 'function') {
+                return { ok: false, reason: 'offline_or_not_ready' };
+            }
+
+            const docKey = isClean ? 'clean_member_schedules' : 'member_schedules';
+            const ref = cfgDoc(docKey);
+            const toMins = (t) => {
+                const m = String(t || '').trim().match(/^(\d{1,2}):(\d{1,2})$/);
+                if (!m) return -1;
+                return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+            };
+            const toHHMM = (mins) => {
+                const safe = ((Math.round(mins) % 1440) + 1440) % 1440;
+                return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
+            };
+
+            const nowTs = Date.now();
+            const todayStr = getNowInputStrs().date;
+            const actorName = String(window._currentAccessUserName || window._myDutyViewer || '').trim();
+            const touchedCellKeys = cellPatches.map(p => `${p.dateStr}_${p.locId}_${p.start}_${p.end}`);
+
+            try {
+                const txResult = await runTransaction(db, async (tx) => {
+                    const snap = await tx.get(ref);
+                    const fallbackMulti = isClean ? (cleanMultiDaySchedules || {}) : (csMultiDaySchedules || {});
+                    let multiDay = {};
+                    if (snap.exists() && snap.data()?.multiDay && typeof snap.data().multiDay === 'object') {
+                        multiDay = JSON.parse(JSON.stringify(snap.data().multiDay));
+                    } else {
+                        multiDay = JSON.parse(JSON.stringify(fallbackMulti));
+                    }
+
+                    const touchedDates = new Set();
+                    cellPatches.forEach(patch => {
+                        const { dateStr, locId, start, end, names } = patch;
+                        if (!dateStr || !locId || !start || !end) return;
+                        const pS = toMins(start);
+                        let pE = toMins(end);
+                        if (pS < 0 || pE < 0) return;
+                        if (pE <= pS) pE += 1440;
+                        touchedDates.add(dateStr);
+
+                        const rawDay = Array.isArray(multiDay[dateStr]) ? multiDay[dateStr] : [];
+                        const nextDay = [];
+                        rawDay.forEach(s => {
+                            if (!s || !s.name || !s.locationId || !s.start || !s.end) return;
+                            if (s.locationId !== locId) {
+                                nextDay.push(s);
+                                return;
+                            }
+                            const sS = toMins(s.start);
+                            let sE = toMins(s.end);
+                            if (sS < 0 || sE < 0) return;
+                            if (sE <= sS) sE += 1440;
+                            if (sE <= pS || sS >= pE) {
+                                nextDay.push(s);
+                                return;
+                            }
+                            if (sS < pS) {
+                                nextDay.push({ ...s, start: toHHMM(sS), end: toHHMM(pS) });
+                            }
+                            if (sE > pE) {
+                                nextDay.push({ ...s, id: 'sch_sp_' + nowTs + '_' + Math.random().toString(36).slice(2, 6), start: toHHMM(pE), end: toHHMM(sE) });
+                            }
+                        });
+
+                        const cleanNames = Array.from(new Set((Array.isArray(names) ? names : []).map(n => String(n || '').trim()).filter(Boolean)));
+                        cleanNames.forEach(nm => {
+                            nextDay.push({
+                                id: 'sch_live_' + nowTs + '_' + Math.random().toString(36).slice(2, 6),
+                                name: nm,
+                                locationId: locId,
+                                start: toHHMM(pS),
+                                end: toHHMM(pE)
+                            });
+                        });
+
+                        multiDay[dateStr] = nextDay;
+                    });
+
+                    // 重新合併受影響日期中同一崗位同一人員的相鄰連續時段
+                    touchedDates.forEach(dStr => {
+                        const dayArr = Array.isArray(multiDay[dStr]) ? multiDay[dStr] : [];
+                        const groups = new Map();
+                        dayArr.forEach(s => {
+                            const k = `${s.locationId}||${s.name}`;
+                            if (!groups.has(k)) groups.set(k, []);
+                            groups.get(k).push(s);
+                        });
+                        const merged = [];
+                        groups.forEach(list => {
+                            list.sort((a, b) => toMins(a.start) - toMins(b.start));
+                            let cur = null;
+                            list.forEach(item => {
+                                const iS = toMins(item.start);
+                                let iE = toMins(item.end);
+                                if (iE <= iS) iE += 1440;
+                                if (!cur) {
+                                    cur = { ...item, _sM: iS, _eM: iE };
+                                } else if (cur._eM >= iS) {
+                                    if (iE > cur._eM) {
+                                        cur._eM = iE;
+                                        cur.end = item.end;
+                                    }
+                                } else {
+                                    const { _sM, _eM, ...cleanCur } = cur;
+                                    merged.push(cleanCur);
+                                    cur = { ...item, _sM: iS, _eM: iE };
+                                }
+                            });
+                            if (cur) {
+                                const { _sM, _eM, ...cleanCur } = cur;
+                                merged.push(cleanCur);
+                            }
+                        });
+                        multiDay[dStr] = merged;
+                    });
+
+                    window.pruneDateMapInPlace(multiDay, CLOUD_HISTORY_KEEP_DAYS);
+                    const todaySchedules = multiDay[todayStr] || [];
+                    const lastCellEdit = {
+                        clientId: window._schedCollabClientId,
+                        actor: actorName,
+                        cells: touchedCellKeys,
+                        ts: nowTs
+                    };
+                    tx.set(ref, {
+                        schedules: todaySchedules,
+                        multiDay,
+                        date: todayStr,
+                        lastCellEdit
+                    }, { merge: true });
+                    return { multiDay, todaySchedules, lastCellEdit };
+                });
+
+                window._lastCloudSyncAt = Date.now();
+                if (isClean) {
+                    cleanMultiDaySchedules = txResult.multiDay;
+                    cleanSchedulesStore = txResult.todaySchedules;
+                    safeSetLocal('work_cache_clean_multiday_schedules', cleanMultiDaySchedules);
+                    safeSetLocal('work_cache_clean_schedules', cleanSchedulesStore);
+                } else {
+                    csMultiDaySchedules = txResult.multiDay;
+                    csSchedulesStore = txResult.todaySchedules;
+                    safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
+                    safeSetLocal('work_cache_member_schedules', csSchedulesStore);
+                    window.scheduleCloudflareReminderSync?.(false);
+                }
+                window.syncActiveTodaySchedule?.();
+                return { ok: true, ...txResult };
+            } catch (err) {
+                console.warn('[SchedCollab] 逐格即時交易同步失敗：', err);
+                return { ok: false, reason: 'tx_error', error: err };
+            }
+        };
+
         // 企業微信換崗提醒：透過雲端原子交易搶佔發送名額並同時讀取最新雲端提醒設定，杜絕多裝置重複發送與舊設定誤發
         window.claimWecomHandoverSendSlot = async (sentKey) => {
             if (!sentKey || !db || !currentUser || typeof runTransaction !== 'function') {
@@ -6242,9 +6404,17 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 window.SchedLearning?.rebuildFromMultiDay('cs', { persist: false, silent: true });
                 if (window.currentMapRole !== 'clean') {
                     window.syncActiveTodaySchedule();
-                    if (!window._hasUnsavedGridEdits) window._tempGridValues = null;
                     if (!$('mapPage')?.classList.contains('hidden')) window.updateMapSimulation();
-                    if ($('scheduleManageModal')?.classList.contains('flex')) window.renderScheduleManager(true);
+                    if ($('scheduleManageModal')?.classList.contains('flex')) {
+                        if (typeof window.applyRemoteScheduleUpdate === 'function') {
+                            window.applyRemoteScheduleUpdate(false, d.lastCellEdit || null);
+                        } else {
+                            if (!window._hasUnsavedGridEdits) window._tempGridValues = null;
+                            window.renderScheduleManager(true);
+                        }
+                    } else if (!window._hasUnsavedGridEdits) {
+                        window._tempGridValues = null;
+                    }
                 }
                 if (!$('timelinePage')?.classList.contains('hidden')) window.renderTimeline(false);
                 window.scheduleCloudflareReminderSync?.(false);
@@ -6297,9 +6467,17 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 window.SchedLearning?.rebuildFromMultiDay('clean', { persist: false, silent: true });
                 if (window.currentMapRole === 'clean') {
                     window.syncActiveTodaySchedule();
-                    if (!window._hasUnsavedGridEdits) window._tempGridValues = null;
                     if (!$('mapPage')?.classList.contains('hidden')) window.updateMapSimulation();
-                    if ($('scheduleManageModal')?.classList.contains('flex')) window.renderScheduleManager(true);
+                    if ($('scheduleManageModal')?.classList.contains('flex')) {
+                        if (typeof window.applyRemoteScheduleUpdate === 'function') {
+                            window.applyRemoteScheduleUpdate(true, d.lastCellEdit || null);
+                        } else {
+                            if (!window._hasUnsavedGridEdits) window._tempGridValues = null;
+                            window.renderScheduleManager(true);
+                        }
+                    } else if (!window._hasUnsavedGridEdits) {
+                        window._tempGridValues = null;
+                    }
                     if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) window.renderMemberRosterListsOnly?.();
                 }
             });
@@ -6960,6 +7138,45 @@ if (_galleryChanged) {
             }
 
 }
+
+        window.openDataBackupModal = () => {
+            document.getElementById('dataBackupModal')?.remove();
+            const modalHtml = `
+            <div id="dataBackupModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10120] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
+                <div class="bg-white rounded-2xl w-full max-w-[320px] shadow-2xl border border-slate-200 overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <header class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                        <h3 class="font-black text-sm text-slate-800 flex items-center gap-1.5">
+                            <i data-lucide="hard-drive" class="w-4 h-4 text-blue-600"></i>
+                            <span>資料備份與還原</span>
+                        </h3>
+                        <button type="button" onclick="document.getElementById('dataBackupModal')?.remove()" class="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center cursor-pointer">✕</button>
+                    </header>
+                    <div class="p-3.5 space-y-2.5">
+                        <button type="button" onclick="document.getElementById('dataBackupModal')?.remove(); window.exportData();" class="w-full flex items-center gap-3 p-3 rounded-xl bg-blue-50 hover:bg-blue-100/80 border border-blue-200 text-left transition-colors active:scale-98 cursor-pointer">
+                            <span class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                                <i data-lucide="download" class="w-4 h-4"></i>
+                            </span>
+                            <div class="min-w-0">
+                                <div class="text-xs font-black text-blue-900">導出資料備份</div>
+                                <div class="text-[10.5px] font-bold text-blue-700/80 mt-0.5">下載完整 JSON 備份檔到本機</div>
+                            </div>
+                        </button>
+                        <button type="button" onclick="document.getElementById('dataBackupModal')?.remove(); document.getElementById('importInput')?.click();" class="w-full flex items-center gap-3 p-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-left transition-colors active:scale-98 cursor-pointer">
+                            <span class="w-9 h-9 rounded-xl bg-slate-700 text-white flex items-center justify-center shrink-0">
+                                <i data-lucide="upload" class="w-4 h-4"></i>
+                            </span>
+                            <div class="min-w-0">
+                                <div class="text-xs font-black text-slate-800">導入資料 (JSON)</div>
+                                <div class="text-[10.5px] font-bold text-slate-500 mt-0.5">選擇備份檔還原系統資料</div>
+                            </div>
+                        </button>
+                    </div>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
+            if (window.safeCreateIcons) window.safeCreateIcons({ root: document.getElementById('dataBackupModal') || undefined });
+            else if (window.lucide) lucide.createIcons({ root: document.getElementById('dataBackupModal') || undefined });
+        };
 
         window.exportData = async () => {
             try {

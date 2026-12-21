@@ -1060,15 +1060,21 @@
                 window.ensureDateSeededInTempGrid(dStr);
                 const allLocs = getSmartStationOrder(isClean);
 
+                const syncRoleKey = isClean ? 'clean' : 'cs';
                 if (isClean) {
                     allLocs.forEach(locId => {
                         const k = `${dStr}_${locId}_${subS}_${subE}`;
                         let list = this.getSubSlotNames(dStr, locId, subS, subE, true);
+                        const prevVal = list.join('\n');
                         if (locId === targetLocId) {
                             if (!list.includes(canon)) list = [...list, canon];
-                            window._tempGridValues[k] = list.join('\n');
+                            const nextVal = list.join('\n');
+                            window._tempGridValues[k] = nextVal;
+                            if (nextVal !== prevVal) window.queueScheduleCellSync?.(dStr, locId, subS, subE, nextVal, syncRoleKey);
                         } else if (clearOthers && list.includes(canon)) {
-                            window._tempGridValues[k] = list.filter(n => n !== canon).join('\n');
+                            const nextVal = list.filter(n => n !== canon).join('\n');
+                            window._tempGridValues[k] = nextVal;
+                            if (nextVal !== prevVal) window.queueScheduleCellSync?.(dStr, locId, subS, subE, nextVal, syncRoleKey);
                         }
                     });
                     return;
@@ -1089,6 +1095,8 @@
                 allLocs.forEach(locId => {
                     let listA = this.getSubSlotNames(dStr, locId, hStart, hMid, false);
                     let listB = this.getSubSlotNames(dStr, locId, hMid, hEnd, false);
+                    const prevA = listA.join('\n');
+                    const prevB = listB.join('\n');
 
                     const applyTo = (arr) => {
                         if (locId === targetLocId) {
@@ -1103,6 +1111,10 @@
                     else if (isSecondHalf) listB = applyTo(listB);
                     else { listA = applyTo(listA); listB = applyTo(listB); }
 
+                    const nextA = listA.join('\n');
+                    const nextB = listB.join('\n');
+                    if (nextA === prevA && nextB === prevB) return;
+
                     const stateKey = `cs_${dStr}_${locId}_${hStart}`;
                     const kWhole = `${dStr}_${locId}_${hStart}_${hEnd}`;
                     const kA = `${dStr}_${locId}_${hStart}_${hMid}`;
@@ -1112,12 +1124,15 @@
                         delete splitHoursState[stateKey];
                         delete window._tempGridValues[kA];
                         delete window._tempGridValues[kB];
-                        window._tempGridValues[kWhole] = listA.join('\n');
+                        window._tempGridValues[kWhole] = nextA;
+                        window.queueScheduleCellSync?.(dStr, locId, hStart, hEnd, nextA, syncRoleKey);
                     } else {
                         splitHoursState[stateKey] = true;
                         delete window._tempGridValues[kWhole];
-                        window._tempGridValues[kA] = listA.join('\n');
-                        window._tempGridValues[kB] = listB.join('\n');
+                        window._tempGridValues[kA] = nextA;
+                        window._tempGridValues[kB] = nextB;
+                        window.queueScheduleCellSync?.(dStr, locId, hStart, hMid, nextA, syncRoleKey);
+                        window.queueScheduleCellSync?.(dStr, locId, hMid, hEnd, nextB, syncRoleKey);
                     }
                 });
             },

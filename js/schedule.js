@@ -1903,6 +1903,7 @@ if (currentUser && db) {
         };
 
 window.openScheduleManager = () => {
+            window.flushDeferredSync?.();
             try {
                 window.renderScheduleManager();
             } catch (err) {
@@ -1914,6 +1915,7 @@ window.openScheduleManager = () => {
                 modal.classList.remove('hidden');
                 modal.classList.add('flex');
             }
+            window.updateSchedLiveSyncBadge?.('synced');
             setTimeout(() => {
                 const todayStr = getNowInputStrs().date;
                 const todayCard = document.getElementById(`sched-day-card-${todayStr}`);
@@ -1922,6 +1924,197 @@ window.openScheduleManager = () => {
                 }
             }, 80);
         };
+
+        // === 成員排班：多台電腦逐格即時協作同步（防互相覆蓋 + 遠端點擊亮起提示） ===
+        window._schedPendingCellOps = window._schedPendingCellOps || { cs: new Map(), clean: new Map() };
+        window._schedInFlightCellOps = window._schedInFlightCellOps || { cs: new Map(), clean: new Map() };
+        window._schedCellSyncTimers = window._schedCellSyncTimers || { cs: null, clean: null };
+        window._schedCellSyncInFlight = window._schedCellSyncInFlight || { cs: false, clean: false };
+        window._schedCellSyncNeedReflush = window._schedCellSyncNeedReflush || { cs: false, clean: false };
+        window._lastAppliedRemoteEditTs = window._lastAppliedRemoteEditTs || 0;
+
+        window.updateSchedLiveSyncBadge = (state = 'synced', detail = '') => {
+            const el = document.getElementById('schedLiveSyncBadge');
+            if (!el) return;
+            clearTimeout(window._schedLiveBadgeResetTimer);
+            if (state === 'syncing') {
+                el.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-amber-50 text-amber-700 border-amber-200 whitespace-nowrap shrink-0';
+                el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span><span>同步中…</span>';
+            } else if (state === 'remote') {
+                el.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-sky-50 text-sky-700 border-sky-300 whitespace-nowrap shrink-0';
+                el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-sky-500 animate-ping"></span><span>${window.esc(detail || '對方剛更新')}</span>`;
+                window._schedLiveBadgeResetTimer = setTimeout(() => window.updateSchedLiveSyncBadge('synced'), 3200);
+            } else if (state === 'offline') {
+                el.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-rose-50 text-rose-600 border-rose-200 whitespace-nowrap shrink-0';
+                el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span><span>待同步</span>';
+            } else {
+                el.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-emerald-50 text-emerald-700 border-emerald-200 whitespace-nowrap shrink-0';
+                el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span><span>即時協作</span>';
+            }
+        };
+
+        window.queueScheduleCellSync = (dateStr, locId, start, end, rawVal = '', forceRoleKey = null) => {
+            if (!dateStr || !locId || !start || !end) return;
+            const roleKey = forceRoleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
+            const cellKey = `${dateStr}_${locId}_${start}_${end}`;
+            const names = window.splitMemberNamesSafe ? window.splitMemberNamesSafe(rawVal || '') : String(rawVal || '').split('\n').map(s => s.trim()).filter(Boolean);
+            window._schedPendingCellOps[roleKey].set(cellKey, {
+                dateStr,
+                locId,
+                start,
+                end,
+                names,
+                rawVal: names.join('\n'),
+                ts: Date.now()
+            });
+            window.updateSchedLiveSyncBadge('syncing');
+            clearTimeout(window._schedCellSyncTimers[roleKey]);
+            window._schedCellSyncTimers[roleKey] = setTimeout(() => {
+                window._schedCellSyncTimers[roleKey] = null;
+                window.flushScheduleCellSync(roleKey);
+            }, 240);
+        };
+
+        window.flushScheduleCellSync = async (targetRoleKey = null) => {
+            const roleKey = targetRoleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
+            const isClean = roleKey === 'clean';
+            if (window._schedCellSyncTimers[roleKey]) {
+                clearTimeout(window._schedCellSyncTimers[roleKey]);
+                window._schedCellSyncTimers[roleKey] = null;
+            }
+            const opsMap = window._schedPendingCellOps[roleKey];
+            if (!opsMap || opsMap.size === 0) return true;
+
+            if (window._schedCellSyncInFlight[roleKey]) {
+                window._schedCellSyncNeedReflush[roleKey] = true;
+                return false;
+            }
+
+            window._schedCellSyncInFlight[roleKey] = true;
+            const inFlightMap = window._schedInFlightCellOps[roleKey];
+            const snapshotEntries = Array.from(opsMap.entries());
+            const patches = snapshotEntries.map(([, v]) => v);
+            snapshotEntries.forEach(([k, v]) => {
+                opsMap.delete(k);
+                inFlightMap.set(k, v);
+            });
+            window.updateSchedLiveSyncBadge('syncing');
+
+            let ok = false;
+            try {
+                if (typeof window.commitScheduleCellPatches === 'function') {
+                    const res = await window.commitScheduleCellPatches(isClean, patches);
+                    ok = !!(res && res.ok);
+                }
+            } catch (err) {
+                console.warn('[SchedCollab] 逐格同步異常：', err);
+                ok = false;
+            } finally {
+                snapshotEntries.forEach(([k]) => inFlightMap.delete(k));
+                window._schedCellSyncInFlight[roleKey] = false;
+            }
+
+            if (!ok) {
+                snapshotEntries.forEach(([k, v]) => {
+                    if (!opsMap.has(k)) opsMap.set(k, v);
+                });
+                window._hasUnsavedGridEdits = true;
+                window.updateSchedLiveSyncBadge('offline');
+                return false;
+            }
+
+            if (opsMap.size > 0 || window._schedCellSyncNeedReflush[roleKey]) {
+                window._schedCellSyncNeedReflush[roleKey] = false;
+                if (opsMap.size > 0) {
+                    setTimeout(() => window.flushScheduleCellSync(roleKey), 60);
+                    return true;
+                }
+            }
+
+            window._hasUnsavedGridEdits = false;
+            window.updateSchedLiveSyncBadge('synced');
+            return true;
+        };
+
+        window.highlightRemoteScheduleCells = (cellKeys = [], actor = '') => {
+            if (!Array.isArray(cellKeys) || !cellKeys.length) return;
+            const parsed = cellKeys.map(k => {
+                const m = String(k || '').match(/^(\d{4}-\d{2}-\d{2})_(.+)_(\d{2}:\d{2})_(\d{2}:\d{2})$/);
+                return m ? { dateStr: m[1], locId: m[2], start: m[3], end: m[4] } : null;
+            }).filter(Boolean);
+            if (!parsed.length) return;
+
+            const targets = new Set();
+            parsed.forEach(({ dateStr, locId, start, end }) => {
+                const exactSel = `td[data-date="${dateStr}"][data-loc="${locId}"][data-start="${start}"][data-end="${end}"], .grid-input-display[data-date="${dateStr}"][data-loc="${locId}"][data-start="${start}"][data-end="${end}"]`;
+                document.querySelectorAll(exactSel).forEach(el => targets.add(el));
+                const hourStart = `${start.slice(0, 2)}:00`;
+                const hourSel = `td[data-date="${dateStr}"][data-loc="${locId}"][data-start="${hourStart}"]`;
+                document.querySelectorAll(hourSel).forEach(el => targets.add(el));
+                const excelSel = `[data-excel-cell][data-date="${dateStr}"][data-start="${start}"][data-end="${end}"], [data-excel-cell][data-date="${dateStr}"][data-start="${hourStart}"]`;
+                document.querySelectorAll(excelSel).forEach(el => targets.add(el));
+            });
+
+            targets.forEach(el => {
+                el.classList.remove('sched-remote-flash');
+                void el.offsetWidth;
+                el.classList.add('sched-remote-flash');
+                setTimeout(() => el.classList.remove('sched-remote-flash'), 2400);
+            });
+
+            const who = actor ? `${actor}剛更新` : '對方剛更新';
+            window.updateSchedLiveSyncBadge('remote', `${who} ${parsed.length} 格`);
+        };
+
+        window.applyRemoteScheduleUpdate = (isClean, lastCellEdit = null) => {
+            const roleKey = isClean ? 'clean' : 'cs';
+            const isSelfEcho = !!(lastCellEdit && lastCellEdit.clientId && lastCellEdit.clientId === window._schedCollabClientId);
+            const pendingMap = window._schedPendingCellOps[roleKey];
+            const inFlightMap = window._schedInFlightCellOps[roleKey];
+            const hasLocalOverlay = (pendingMap && pendingMap.size > 0) || (inFlightMap && inFlightMap.size > 0);
+
+            if (isSelfEcho) {
+                return;
+            }
+
+            // 以最新雲端資料為基底重建暫存格，並保留本機「傳送中＋待送出」的逐格點擊，杜絕互相覆蓋與閃回
+            window._tempGridValues = {};
+            window._seededTempDates = {};
+            if (hasLocalOverlay) {
+                const touchedDates = new Set();
+                if (inFlightMap) inFlightMap.forEach(op => touchedDates.add(op.dateStr));
+                if (pendingMap) pendingMap.forEach(op => touchedDates.add(op.dateStr));
+                touchedDates.forEach(dStr => window.ensureDateSeededInTempGrid?.(dStr));
+                if (inFlightMap) inFlightMap.forEach((op, cellKey) => { window._tempGridValues[cellKey] = op.rawVal; });
+                if (pendingMap) pendingMap.forEach((op, cellKey) => { window._tempGridValues[cellKey] = op.rawVal; });
+            } else {
+                window._tempGridValues = null;
+                window._hasUnsavedGridEdits = false;
+            }
+
+            window.renderScheduleManager(true);
+
+            if (lastCellEdit && lastCellEdit.ts && lastCellEdit.ts > (window._lastAppliedRemoteEditTs || 0)) {
+                window._lastAppliedRemoteEditTs = lastCellEdit.ts;
+                requestAnimationFrame(() => {
+                    window.highlightRemoteScheduleCells(lastCellEdit.cells || [], lastCellEdit.actor || '');
+                });
+            }
+        };
+
+        if (!window._schedLiveFlushBound) {
+            window._schedLiveFlushBound = true;
+            window.addEventListener('pagehide', () => {
+                window.flushScheduleCellSync?.('cs');
+                window.flushScheduleCellSync?.('clean');
+            });
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'hidden') {
+                    window.flushScheduleCellSync?.('cs');
+                    window.flushScheduleCellSync?.('clean');
+                }
+            });
+        }
         
 
         window.removeTeamMember = (idx, skipConfirm = false) => {
@@ -2281,6 +2474,7 @@ const subItems = Array.from(displayDiv.querySelectorAll('.sub-line-item'));
             const joinedVal = hasAny ? _outLines.join('\n') : '';
             window._tempGridValues[cellKey] = joinedVal;
             window._hasUnsavedGridEdits = true; // 🌟 標記目前有未儲存的手動修改，保護不被雲端洗掉
+            window.queueScheduleCellSync?.(dateStr, locId, start, end, joinedVal);
             const needRows = Math.max(minRows, currentLines.filter(Boolean).length);
             displayDiv.innerHTML = window.renderCellLinesHtml(joinedVal, locId, dateStr, start, end, needRows);
 
@@ -2404,13 +2598,17 @@ if (window.syncLocTrackRows) {
                 window._tempGridValues[hA] = existingVal;
                 window._tempGridValues[hB] = '';
                 delete window._tempGridValues[fullKey];
+                window.queueScheduleCellSync?.(dateStr, locId, `${startH}:00`, `${startH}:30`, existingVal);
+                window.queueScheduleCellSync?.(dateStr, locId, `${startH}:30`, `${endH}:00`, '');
             } else {
                 const listA = String(window._tempGridValues[hA] || '').split('\n').map(s => s.trim()).filter(Boolean);
                 const listB = String(window._tempGridValues[hB] || '').split('\n').map(s => s.trim()).filter(Boolean);
                 const mergedNames = Array.from(new Set([...listA, ...listB]));
-                window._tempGridValues[fullKey] = mergedNames.join('\n');
+                const mergedStr = mergedNames.join('\n');
+                window._tempGridValues[fullKey] = mergedStr;
                 delete window._tempGridValues[hA];
                 delete window._tempGridValues[hB];
+                window.queueScheduleCellSync?.(dateStr, locId, hourStr, `${endH}:00`, mergedStr);
             }
             window._hasUnsavedGridEdits = true;
             splitHoursState[stateKey] = willBeSplit;
@@ -2826,6 +3024,12 @@ window.saveGridSchedule = async () => {
         totalSavedSlots += merged.length;
     });
 
+    const roleKeySave = isClean ? 'clean' : 'cs';
+    if (window._schedCellSyncTimers?.[roleKeySave]) {
+        clearTimeout(window._schedCellSyncTimers[roleKeySave]);
+        window._schedCellSyncTimers[roleKeySave] = null;
+    }
+    window._schedPendingCellOps?.[roleKeySave]?.clear?.();
     window._hasUnsavedGridEdits = false;
     window._tempGridValues = null;
 
@@ -2857,7 +3061,14 @@ window.saveGridSchedule = async () => {
     window.closeScheduleManager();
 };
 
-       window.closeScheduleManager = () => { const m = $('scheduleManageModal'); if (m) { m.classList.remove('flex'); m.classList.add('hidden'); } window.SmartSchedUI?.closePopover?.(); window.updateMapSimulation?.(); };
+       window.closeScheduleManager = () => {
+            window.flushScheduleCellSync?.('cs');
+            window.flushScheduleCellSync?.('clean');
+            const m = $('scheduleManageModal');
+            if (m) { m.classList.remove('flex'); m.classList.add('hidden'); }
+            window.SmartSchedUI?.closePopover?.();
+            window.updateMapSimulation?.();
+       };
 
 
 
@@ -3299,12 +3510,28 @@ window.ensureScheduleScrollbarStyle = () => {
                         font-size: 80%;
                     }
                 }
+                @keyframes schedRemoteCellPulse {
+                    0% { box-shadow: inset 0 0 0 2px #0ea5e9, 0 0 0 3px rgba(14, 165, 233, 0.35); background-color: #e0f2fe !important; }
+                    45% { box-shadow: inset 0 0 0 2px #0284c7, 0 0 0 1px rgba(14, 165, 233, 0.2); background-color: #f0f9ff !important; }
+                    100% { box-shadow: inset 0 0 0 0 rgba(14, 165, 233, 0); }
+                }
+                .sched-remote-flash {
+                    animation: schedRemoteCellPulse 2.3s ease-out 1;
+                    position: relative;
+                    z-index: 5;
+                }
             `;
         };
 
         window.cancelScheduleEdits = () => {
             const doCancel = () => {
                 window.SmartSchedUI?.closePopover?.();
+                const rk = window.currentMapRole === 'clean' ? 'clean' : 'cs';
+                if (window._schedCellSyncTimers?.[rk]) {
+                    clearTimeout(window._schedCellSyncTimers[rk]);
+                    window._schedCellSyncTimers[rk] = null;
+                }
+                window._schedPendingCellOps?.[rk]?.clear?.();
                 window._tempGridValues = {};
                 window._seededTempDates = {};
                 window._hasUnsavedGridEdits = false;
@@ -3867,19 +4094,27 @@ window.handleExcelRightCellClick = (dStr, locId, startStr, endStr, forcedMode = 
                             const lk = `${dStr}_${lid}_${s}_${e}`;
                             const lList = window.getSlotAssignedNamesLive(dStr, lid, s, e);
                             if (lList.includes(targetPerson)) {
-                                window._tempGridValues[lk] = lList.filter(n => n !== targetPerson).join('\n');
+                                const nextStr = lList.filter(n => n !== targetPerson).join('\n');
+                                window._tempGridValues[lk] = nextStr;
+                                window.queueScheduleCellSync?.(dStr, lid, s, e, nextStr);
                             }
                         });
                         if (!restList.includes(targetPerson)) {
-                            window._tempGridValues[restKey] = [...restList, targetPerson].join('\n');
+                            const nextRest = [...restList, targetPerson].join('\n');
+                            window._tempGridValues[restKey] = nextRest;
+                            window.queueScheduleCellSync?.(dStr, 'pt_7', s, e, nextRest);
                         }
                     } else {
-                        window._tempGridValues[restKey] = restList.filter(n => n !== targetPerson).join('\n');
+                        const nextRest = restList.filter(n => n !== targetPerson).join('\n');
+                        window._tempGridValues[restKey] = nextRest;
+                        window.queueScheduleCellSync?.(dStr, 'pt_7', s, e, nextRest);
                         if (homeLoc && homeLoc !== 'pt_7') {
                             const hKey = `${dStr}_${homeLoc}_${s}_${e}`;
                             const hList = window.getSlotAssignedNamesLive(dStr, homeLoc, s, e);
                             if (!hList.includes(targetPerson)) {
-                                window._tempGridValues[hKey] = [...hList, targetPerson].join('\n');
+                                const nextHome = [...hList, targetPerson].join('\n');
+                                window._tempGridValues[hKey] = nextHome;
+                                window.queueScheduleCellSync?.(dStr, homeLoc, s, e, nextHome);
                             }
                         }
                     }
@@ -3931,25 +4166,36 @@ window.handleExcelRightCellClick = (dStr, locId, startStr, endStr, forcedMode = 
                     if (cellCanon && actualLoc && actualLoc !== locId) {
                         const aKey = `${dStr}_${actualLoc}_${s}_${e}`;
                         const aList = window.getSlotAssignedNamesLive(dStr, actualLoc, s, e);
-                        window._tempGridValues[aKey] = aList.filter(n => n !== cellCanon).join('\n');
+                        const nextA = aList.filter(n => n !== cellCanon).join('\n');
+                        window._tempGridValues[aKey] = nextA;
+                        window.queueScheduleCellSync?.(dStr, actualLoc, s, e, nextA);
                     } else if (cellCanon) {
-                        window._tempGridValues[k] = curList.filter(n => n !== cellCanon).join('\n');
+                        const nextCur = curList.filter(n => n !== cellCanon).join('\n');
+                        window._tempGridValues[k] = nextCur;
+                        window.queueScheduleCellSync?.(dStr, locId, s, e, nextCur);
                     } else {
                         window._tempGridValues[k] = '';
+                        window.queueScheduleCellSync?.(dStr, locId, s, e, '');
                     }
                 } else if (!shouldAssign) {
-                    window._tempGridValues[k] = curList.filter(n => n !== canon).join('\n');
+                    const nextCur = curList.filter(n => n !== canon).join('\n');
+                    window._tempGridValues[k] = nextCur;
+                    window.queueScheduleCellSync?.(dStr, locId, s, e, nextCur);
                 } else {
                     Object.keys(mapData.points || {}).forEach(otherLoc => {
                         if (otherLoc === locId) return;
                         const oKey = `${dStr}_${otherLoc}_${s}_${e}`;
                         const oList = window.getSlotAssignedNamesLive(dStr, otherLoc, s, e);
                         if (oList.includes(canon)) {
-                            window._tempGridValues[oKey] = oList.filter(n => n !== canon).join('\n');
+                            const nextO = oList.filter(n => n !== canon).join('\n');
+                            window._tempGridValues[oKey] = nextO;
+                            window.queueScheduleCellSync?.(dStr, otherLoc, s, e, nextO);
                         }
                     });
                     if (!curList.includes(canon)) {
-                        window._tempGridValues[k] = [...curList, canon].join('\n');
+                        const nextCur = [...curList, canon].join('\n');
+                        window._tempGridValues[k] = nextCur;
+                        window.queueScheduleCellSync?.(dStr, locId, s, e, nextCur);
                     }
                 }
             });
@@ -5033,6 +5279,7 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
                         </div>
 
                         <div class="flex items-center gap-1 sm:gap-1.5 flex-wrap ml-auto">
+                            <span id="schedLiveSyncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-emerald-50 text-emerald-700 border-emerald-200 whitespace-nowrap shrink-0" title="逐格原子合併即時同步：多台電腦同時互點互不覆蓋"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span><span>即時協作</span></span>
                             <input type="file" id="scheduleExcelImportInput" accept=".csv" class="hidden" onchange="window.importScheduleCSV(event)">
                             <button type="button" onclick="window.openMemberRosterModal()" class="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-colors" title="管理出勤與成員名單">
                                 <i data-lucide="users" class="w-3.5 h-3.5 text-slate-500"></i>
