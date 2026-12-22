@@ -42,14 +42,18 @@
                 const [dStr, tStr] = raw.split('T');
                 const diff = (window.hkDateTimeToMs ? window.hkDateTimeToMs(dStr, tStr || '00:00') : 0) - nowMs;
                 if (diff <= 0) {
-                    el.className = 'bg-[#fde2e7] text-[#b54761] border border-[#e39eb0] px-1.5 py-0.5 text-[9px] font-black rounded-full shrink-0 animate-pulse';
-                    el.textContent = '已到期 / 進行中';
+                    const nextCls = 'bg-[#fde2e7] text-[#b54761] border border-[#e39eb0] px-1.5 py-0.5 text-[9px] font-black rounded-full shrink-0 animate-pulse';
+                    const nextTxt = '已到期 / 進行中';
+                    if (el.className !== nextCls) el.className = nextCls;
+                    if (el.textContent !== nextTxt) el.textContent = nextTxt;
                 } else {
                     const d = Math.floor(diff / 86400000);
                     const h = Math.floor((diff % 86400000) / 3600000);
                     const min = Math.floor((diff % 3600000) / 60000);
-                    el.className = 'bg-[#fef0cc] text-[#9c6b14] border border-[#e3c173] px-1.5 py-0.5 text-[9px] font-mono font-black rounded-full shrink-0';
-                    el.textContent = `⏳ ${d > 0 ? d + '天 ' : ''}${h}h ${min}m`;
+                    const nextCls = 'bg-[#fef0cc] text-[#9c6b14] border border-[#e3c173] px-1.5 py-0.5 text-[9px] font-mono font-black rounded-full shrink-0';
+                    const nextTxt = `⏳ ${d > 0 ? d + '天 ' : ''}${h}h ${min}m`;
+                    if (el.className !== nextCls) el.className = nextCls;
+                    if (el.textContent !== nextTxt) el.textContent = nextTxt;
                 }
             });
         };
@@ -283,18 +287,22 @@ window.renderDashboard = () => {
                     }).length;
                 };
 
-                const dashSig = JSON.stringify({
+                const dashCoreSig = JSON.stringify({
                     todayStr,
                     curSlot,
                     patrolSlots: allFourSlots.map(s => getSlotPatrolFilled(s)),
                     tempSlots: allFourSlots.map(s => getSlotTempFilled(s)),
                     cr: `${activeCrRecords.length}_${crRemainBoxes}`,
                     photos: `${uploadedFirstFloorCodes.size}_${uploadedChickenCodes.size}_${amTempPhotos}_${pmTempPhotos}_${earlyCloseStallCount}_${earlyCloseCount}_${uploadedCleanCodes.size}`,
-                    memos: sortedMemos.map(m => `${m.id}_${m.date}_${m.time}_${m.title}_${m.content || ''}`),
-                    logs: logGroups.map(g => `${g.id}_${g.user}_${g.color}_${g.latestTs}_${g.items.length}_${window.expandedDashLogGroups?.has(g.id) ? 1 : 0}`)
+                    memos: sortedMemos.map(m => `${m.id}_${m.date}_${m.time}_${m.title}_${m.content || ''}`)
                 });
-                if (window._lastDashRenderSig === dashSig && container.children.length > 0) return;
-                window._lastDashRenderSig = dashSig;
+                const dashLogsSig = JSON.stringify(
+                    logGroups.map(g => `${g.id}_${g.user}_${g.color}_${g.latestTs}_${g.items.length}_${window.expandedDashLogGroups?.has(g.id) ? 1 : 0}`)
+                );
+                if (window._lastDashCoreSig === dashCoreSig && window._lastDashLogsSig === dashLogsSig && container.children.length > 0) return;
+                const canPatchLogsOnly = (window._lastDashCoreSig === dashCoreSig && container.children.length > 0 && !!document.getElementById('dashLogsSectionHost'));
+                window._lastDashCoreSig = dashCoreSig;
+                window._lastDashLogsSig = dashLogsSig;
 
                 const allPatrolSlotsHtml = allFourSlots.map(slot => {
                     const cnt = getSlotPatrolFilled(slot);
@@ -456,6 +464,15 @@ const detailsHtml = group.items.map((log, idx) => {
                     </div>
                 </div>`;
 
+                if (canPatchLogsOnly) {
+                    const logsHost = document.getElementById('dashLogsSectionHost');
+                    if (logsHost) {
+                        logsHost.innerHTML = logsListHtml;
+                        if (window.lucide) lucide.createIcons({ root: logsHost });
+                        return;
+                    }
+                }
+
                 const { pawBlue: svgPawBlue, pawPink: svgPawPink, flowerOrange: svgFlowerOrange, sparkles: svgSparkles, catWhiskers: svgCatWhiskers, footerDoodle: svgFooterDoodle, wmClipboard: svgWmClipboard, wmSnowflake: svgWmSnowflake } = DASH_SVGS;
 
 
@@ -474,7 +491,7 @@ const detailsHtml = group.items.map((log, idx) => {
                     const svgWmThermo = (strokeCol, bulbCol, sizeCls = 'w-11 h-11') => `<svg class="${sizeCls} doodle-wm" viewBox="0 0 48 48" fill="none" stroke="${strokeCol}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M29 28.5 V11 A5 5 0 0 0 19 11 V28.5 A8.5 8.5 0 1 0 29 28.5 Z" fill="#ffffff"/><circle cx="24" cy="34.5" r="4.6" fill="${bulbCol}" stroke="none"/><path d="M24 20 V33" stroke="${bulbCol}" stroke-width="3.2"/><path d="M31 14 H34 M31 19 H33.5 M31 24 H34" stroke-width="2"/></svg>`;
 
 
-                    container.innerHTML = `
+                    const nextDashHtml = `
                     <div class="pb-6">
                         <div class="doodle-card-frame p-2.5">
                             <section class="space-y-1.5">
@@ -628,7 +645,7 @@ ${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.len
                                     </div>
                                     <button type="button" onclick="window.openLogsModal()" class="doodle-pill-btn px-2.5 py-0.5 text-[10px] text-[#b54761] border-[#df91a4] shrink-0">完整日誌 ▸</button>
                                 </div>
-                                <div class="space-y-1.5">${logsListHtml}</div>
+                                <div id="dashLogsSectionHost" class="space-y-1.5">${logsListHtml}</div>
                             </section>
 
                             <div class="pt-2 flex items-center justify-center gap-2.5">
@@ -639,7 +656,11 @@ ${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.len
                         </div>
                     </div>`;
 
-                if (window.lucide) lucide.createIcons({ root: container });
+                if (container.dataset.renderSig !== nextDashHtml) {
+                    container.dataset.renderSig = nextDashHtml;
+                    container.innerHTML = nextDashHtml;
+                    if (window.lucide) lucide.createIcons({ root: container });
+                }
             } catch (err) {
                 console.error("儀表板渲染出錯 (已攔截防止空白):", err);
             }

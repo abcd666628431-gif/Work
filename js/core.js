@@ -1150,6 +1150,7 @@ sortedLogs.forEach(log => {
 
 const logGridCols = 'grid grid-cols-[26px_30px_54px_54px_minmax(0,1fr)] items-stretch divide-x divide-slate-200/80';
 
+            const prevScrollTop = container.scrollTop;
             container.innerHTML = Array.from(dayBuckets.values()).map(bucket => {
                 const isDayCollapsed = !window.expandedLogDates.has(bucket.dateKey);
 
@@ -1274,6 +1275,7 @@ const detailsHtml = group.items.map((log, idx) => {
             }).join('');
 
             if (window.lucide) lucide.createIcons({ root: container });
+            if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
         };
 
         window._editingTargetLogUser = null;
@@ -2479,9 +2481,13 @@ const _hashPwd = async (pwd, salt) => {
             }
         };
 
+        window._userManageSearchTimer = null;
         window.setUserManageSearch = (q) => {
             window._userManageState.searchQuery = String(q || '');
-            window.renderUserManageRows();
+            clearTimeout(window._userManageSearchTimer);
+            window._userManageSearchTimer = setTimeout(() => {
+                window.renderUserManageRows();
+            }, 150);
         };
 
         window.renderUserManageRows = () => {
@@ -2554,7 +2560,7 @@ const _hashPwd = async (pwd, salt) => {
                     </div>`;
             }).join('');
 
-            if (window.lucide) lucide.createIcons({ root: document.getElementById('userManageModal') || undefined });
+            if (window.lucide) lucide.createIcons({ root: listEl });
             window._refreshUserManageStatusUI();
         };
 
@@ -2646,6 +2652,7 @@ const _hashPwd = async (pwd, salt) => {
                 </div>
             </div>`;
             document.body.insertAdjacentHTML('beforeend', modalHtml);
+            if (window.lucide) lucide.createIcons({ root: document.getElementById('userManageModal') || undefined });
             window.renderUserManageRows();
         };
         window.getLocal = getLocal;
@@ -4222,13 +4229,25 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
             if ($('rosterFemaleCount'))$('rosterFemaleCount').textContent = femaleMembers.length;
 
             if (maleListEl) {
-                maleListEl.innerHTML = maleMembers.length ? maleMembers.map(m => renderMemberCard(m)).join('') : '<div class="text-center py-8 text-xs font-bold text-slate-400">無相符男性成員</div>';
+                const nextMaleHtml = maleMembers.length ? maleMembers.map(m => renderMemberCard(m)).join('') : '<div class="text-center py-8 text-xs font-bold text-slate-400">無相符男性成員</div>';
+                if (maleListEl.dataset.renderSig !== nextMaleHtml) {
+                    const prevMaleScroll = maleListEl.scrollTop;
+                    maleListEl.dataset.renderSig = nextMaleHtml;
+                    maleListEl.innerHTML = nextMaleHtml;
+                    if (prevMaleScroll > 0) maleListEl.scrollTop = prevMaleScroll;
+                    if (window.lucide) lucide.createIcons({ root: maleListEl });
+                }
             }
             if (femaleListEl) {
-                femaleListEl.innerHTML = femaleMembers.length ? femaleMembers.map(m => renderMemberCard(m)).join('') : '<div class="text-center py-8 text-xs font-bold text-slate-400">無相符女性成員</div>';
+                const nextFemaleHtml = femaleMembers.length ? femaleMembers.map(m => renderMemberCard(m)).join('') : '<div class="text-center py-8 text-xs font-bold text-slate-400">無相符女性成員</div>';
+                if (femaleListEl.dataset.renderSig !== nextFemaleHtml) {
+                    const prevFemaleScroll = femaleListEl.scrollTop;
+                    femaleListEl.dataset.renderSig = nextFemaleHtml;
+                    femaleListEl.innerHTML = nextFemaleHtml;
+                    if (prevFemaleScroll > 0) femaleListEl.scrollTop = prevFemaleScroll;
+                    if (window.lucide) lucide.createIcons({ root: femaleListEl });
+                }
             }
-            const modal = $('memberRosterModal');
-            if (modal && window.lucide) lucide.createIcons({ root: modal });
         };
 
         window.renderMemberRosterModal = () => {
@@ -6313,25 +6332,31 @@ bindSync('gallery_categories', 'work_cache_gallery_categories', d => {
 
             bindSync('schedule', 'work_cache_schedule', d => {
                 if (d && d.tasks) {
+                    const same = JSON.stringify(d.tasks) === JSON.stringify(dailyScheduleData);
                     dailyScheduleData = d.tasks;
                     safeSetLocal('work_cache_schedule', dailyScheduleData);
-                    if (!$('timelinePage')?.classList.contains('hidden')) window.renderTimeline(false);
+                    if (!same && !$('timelinePage')?.classList.contains('hidden')) window.renderTimeline(false);
                 }
             });
 
             bindSync('task_states', 'work_cache_task_states', d => {
                 if (d && d.states) {
+                    const same = JSON.stringify(d.states) === JSON.stringify(taskCompletionState);
                     taskCompletionState = d.states;
                     safeSetLocal('work_cache_task_states', taskCompletionState);
-                    if (!$('timelinePage')?.classList.contains('hidden')) window.renderTimeline(false);
+                    if (!same && !$('timelinePage')?.classList.contains('hidden')) window.renderTimeline(false);
                 }
             });
 bindSync('future_memos', 'work_cache_future_memos', d => { 
-                futureMemos = d.memos || []; 
+                const nextMemos = d.memos || [];
+                const same = JSON.stringify(nextMemos) === JSON.stringify(futureMemos);
+                futureMemos = nextMemos; 
                 safeSetLocal('work_cache_future_memos', futureMemos); 
-                if (!$('memoPage')?.classList.contains('hidden')) window.renderMemos(); 
-                window.checkMemoAlerts(); 
-                window.scheduleDashboardUpdate?.(); 
+                if (!same && !$('memoPage')?.classList.contains('hidden')) window.renderMemos(); 
+                if (!same) {
+                    window.checkMemoAlerts(); 
+                    window.scheduleDashboardUpdate?.(); 
+                }
             });
 
             bindSync('duty_checks', 'work_cache_duty_checks', d => {
@@ -6345,10 +6370,13 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
 
             bindSync('wecom_notify_config', 'work_cache_wecom_notify_config', d => {
                 if (!d || !d.config || typeof d.config !== 'object') return;
+                const prevCfg = getLocal('work_cache_wecom_notify_config', null);
+                const same = JSON.stringify(prevCfg) === JSON.stringify(d.config);
                 safeSetLocal('work_cache_wecom_notify_config', d.config);
+                if (same) return;
                 const modal = document.getElementById('wecomFormatModal');
                 if (modal && !window._wecomModalDirty && !modal.contains(document.activeElement)) {
-                    window.openWecomFormatModal?.(window._wecomModalActiveTab || 'preview');
+                    window.refreshWecomFormatPreview?.(false);
                 }
             });
 
@@ -6363,22 +6391,33 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
 
             bindSync('user_access_passwords', 'work_cache_user_access_passwords', d => {
                 if (!d || typeof d !== 'object') return;
-                safeSetLocal('work_cache_user_access_passwords', {
+                const nextObj = {
                     gateEnabled: !!d.gateEnabled,
                     users: (d.users && typeof d.users === 'object') ? d.users : {},
                     updatedAt: Number(d.updatedAt) || 0
-                });
+                };
+                const prevObj = getLocal('work_cache_user_access_passwords', null);
+                const same = JSON.stringify(prevObj?.users || {}) === JSON.stringify(nextObj.users) && !!prevObj?.gateEnabled === nextObj.gateEnabled;
+                safeSetLocal('work_cache_user_access_passwords', nextObj);
+                if (same) return;
                 const modal = document.getElementById('userManageModal');
-                if (modal && !modal.contains(document.activeElement)) {
-                    window._openUserManageModalUnlocked?.();
+                if (modal && !modal.contains(document.activeElement) && window._userManageState) {
+                    const drafts = {};
+                    window.getUserManageMemberList().forEach(({ name }) => {
+                        drafts[name] = nextObj.users?.[name]?.password || '';
+                    });
+                    window._userManageState.drafts = drafts;
+                    window.renderUserManageRows?.();
                 }
             });
 
             bindSync('cleaner_workflow', 'work_cache_cleaner_workflow', d => {
                 if (d && Array.isArray(d.tasks)) {
-                    window.cleanerFlowData = { tasks: d.tasks, logs: d.logs || {}, moves: d.moves || {} };
+                    const nextData = { tasks: d.tasks, logs: d.logs || {}, moves: d.moves || {} };
+                    const same = JSON.stringify(nextData) === JSON.stringify(window.cleanerFlowData || {});
+                    window.cleanerFlowData = nextData;
                     safeSetLocal('work_cache_cleaner_workflow', window.cleanerFlowData);
-                    if (document.getElementById('cleanerFlowModal')) window.renderCleanerFlowModal();
+                    if (!same && document.getElementById('cleanerFlowModal')) window.renderCleanerFlowModal();
                 }
             });
 
@@ -6391,6 +6430,7 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 }
             });
             bindSync('member_schedules', 'work_cache_member_schedules', d => {
+                const isSelfEcho = !!(d.lastCellEdit && d.lastCellEdit.clientId && d.lastCellEdit.clientId === window._schedCollabClientId);
                 if (d.multiDay) {
                     csMultiDaySchedules = d.multiDay;
                 } else if (d.schedules && d.date) {
@@ -6398,6 +6438,7 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 }
                 const prunedCs = window.pruneDateMapInPlace(csMultiDaySchedules, CLOUD_HISTORY_KEEP_DAYS);
                 safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
+                if (isSelfEcho) return;
                 if (prunedCs.length > 0 && currentUser && db && navigator.onLine && !window._didPruneCloudCsSched) {
                     window._didPruneCloudCsSched = true;
                     syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: getNowInputStrs().date });
@@ -6454,6 +6495,7 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 }
             });
             bindSync('clean_member_schedules', 'work_cache_clean_schedules', d => {
+                const isSelfEcho = !!(d.lastCellEdit && d.lastCellEdit.clientId && d.lastCellEdit.clientId === window._schedCollabClientId);
                 if (d.multiDay) {
                     cleanMultiDaySchedules = d.multiDay;
                 } else if (d.schedules && d.date) {
@@ -6461,6 +6503,7 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 }
                 const prunedClean = window.pruneDateMapInPlace(cleanMultiDaySchedules, CLOUD_HISTORY_KEEP_DAYS);
                 safeSetLocal('work_cache_clean_multiday_schedules', cleanMultiDaySchedules);
+                if (isSelfEcho) return;
                 if (prunedClean.length > 0 && currentUser && db && navigator.onLine && !window._didPruneCloudCleanSched) {
                     window._didPruneCloudCleanSched = true;
                     syncConfig('clean_member_schedules', { schedules: cleanSchedulesStore, multiDay: cleanMultiDaySchedules, date: getNowInputStrs().date });
@@ -6618,8 +6661,10 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
 
             bindSync('duty_filter', 'work_cache_duty_filter', d => {
                 if (d && d.filter) {
+                    const same = JSON.stringify(d.filter) === JSON.stringify(window.activeDutyMembersFilter || {});
                     window.activeDutyMembersFilter = d.filter;
                     safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
+                    if (same) return;
                     if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
                         window.renderMemberRosterListsOnly();
                         window.updateRosterHeaderButtonsUI();
@@ -6634,7 +6679,7 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 if (d && Array.isArray(d.stalls) && d.stalls.length > 0) {
                     const remoteTs = Number(d.updatedAt || 0);
                     const localTs = Number(window._stallDbUpdatedAt || 0);
-                    if (localTs === 0 || remoteTs >= localTs) {
+                    if (localTs === 0 || remoteTs > localTs) {
                         window.stallList = window.normalizeStallList(d.stalls);
                         window._stallDbUpdatedAt = remoteTs || Date.now();
                         _invalidateStallCaches();
@@ -6649,40 +6694,52 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 bindSync(`stall_owner_photos_${prefix}`, `work_cache_stall_owner_photos_${prefix}`, d => {
                     const remotePhotos = (d && d.photos && typeof d.photos === 'object') ? d.photos : {};
                     window._stallOwnerPhotosMap = window._stallOwnerPhotosMap || {};
-                    let changed = false;
+                    const changedKeys = [];
 
                     Object.keys(window._stallOwnerPhotosMap).forEach(k => {
                         if (k.startsWith(`${prefix}-`) && !remotePhotos[k]) {
                             delete window._stallOwnerPhotosMap[k];
                             idbDel(`stall_photo_${k}`).catch(() => {});
-                            changed = true;
+                            changedKeys.push(k);
                         }
                     });
                     Object.entries(remotePhotos).forEach(([k, val]) => {
                         if (typeof val === 'string' && val.startsWith('data:image') && window._stallOwnerPhotosMap[k] !== val) {
                             window._stallOwnerPhotosMap[k] = val;
                             idbSet(`stall_photo_${k}`, val).catch(() => {});
-                            changed = true;
+                            changedKeys.push(k);
                         }
                     });
 
-if (changed) {
+if (changedKeys.length > 0) {
                         if (!$('closingPage')?.classList.contains('hidden') && $('stallQueryInput')?.value.trim()) {
                             window.searchStall();
                         }
                         if (!$('patrolPage')?.classList.contains('hidden')) {
-                            window.renderPatrol?.();
+                            if (changedKeys.length <= 8 && typeof window.updateSinglePatrolCardUI === 'function' && typeof window.getPatrolStalls === 'function') {
+                                const allSt = window.getPatrolStalls();
+                                changedKeys.forEach(k => {
+                                    const st = allSt.find(s => s.id === k.toUpperCase());
+                                    if (st) window.updateSinglePatrolCardUI(st, true);
+                                });
+                            } else {
+                                window.renderPatrol?.();
+                            }
                         }
                         const openModalKey = document.getElementById('patrolOwnerPhotoModal')?.dataset?.stallKey;
-                        if (openModalKey) window.refreshPatrolOwnerPhotoModal?.(openModalKey);
+                        if (openModalKey && changedKeys.some(k => k.toUpperCase() === openModalKey.toUpperCase())) {
+                            window.refreshPatrolOwnerPhotoModal?.(openModalKey);
+                        }
                     }
                 });
             });
 
             bindSync('duty_filter_mode', 'work_cache_duty_filter_mode', d => {
                 if (d && d.mode) {
+                    const same = JSON.stringify(d.mode) === JSON.stringify(window.dutyFilterModeEnabled || {});
                     window.dutyFilterModeEnabled = d.mode;
                     safeSetLocal('work_cache_duty_filter_mode', window.dutyFilterModeEnabled);
+                    if (same) return;
                     if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
                         window.renderMemberRosterListsOnly();
                         window.updateRosterHeaderButtonsUI();
@@ -6697,7 +6754,7 @@ if (changed) {
                 if (d && d.model && typeof d.model === 'object') {
                     const localTs = Number(window.schedLearningModel?.updatedAt || 0);
                     const remoteTs = Number(d.model.updatedAt || 0);
-                    if (remoteTs >= localTs) {
+                    if (localTs === 0 || remoteTs > localTs) {
                         const base = typeof createDefaultLearningModel === 'function'
                             ? createDefaultLearningModel()
                             : { version: 2, updatedAt: 0, settings: { enabled: true, weight: 0.65 }, roles: { cs: { learnedDates: {}, members: {} }, clean: { learnedDates: {}, members: {} } } };
@@ -6759,6 +6816,8 @@ window.listenPatrolDateDoc = (dateKey) => {
                 const dateRef = cfgDoc(`patrol_history_${dateKey}`);
                 window._patrolDateUnsubs[dateKey] = onSnapshot(dateRef, (snap) => {
                     let hasUpdated = false;
+                    let patrolNeedFullRender = false;
+                    const changedPatrolKeys = new Set();
 
                     if (!snap.exists()) {
                         return;
@@ -6777,6 +6836,7 @@ window.listenPatrolDateDoc = (dateKey) => {
                         if (patrolHistoryStore[dateKey] && Object.keys(patrolHistoryStore[dateKey]).length > 0) {
                             delete patrolHistoryStore[dateKey];
                             hasUpdated = true;
+                            patrolNeedFullRender = true;
                         }
                         if (window._patrolPendingQueue?.[dateKey]?._CLEAR_ALL_DAY_) {
                             delete window._patrolPendingQueue[dateKey]._CLEAR_ALL_DAY_;
@@ -6792,6 +6852,7 @@ window.listenPatrolDateDoc = (dateKey) => {
                         if (!remoteDay[sKey] && !hasPendingChange) {
                             delete localDay[sKey];
                             hasUpdated = true;
+                            changedPatrolKeys.add(sKey);
                         }
                     });
 
@@ -6824,6 +6885,7 @@ if (rTs > lTs || (lTs === 0 && remoteStall[slotName] !== undefined)) {
                                     targetLocalStall[`${slotName}_user`] = rUsr;
                                     targetLocalStall[`${slotName}_ts`] = rTs;
                                     hasUpdated = true;
+                                    changedPatrolKeys.add(sKey);
                                 }
                             }
                         });
@@ -6835,7 +6897,20 @@ if (hasUpdated) {
                             patrolState = patrolHistoryStore[currentPatrolDate] || {};
                             safeSetLocal('work_cache_patrol_records', patrolState);
                             if (!$('patrolPage')?.classList.contains('hidden')) {
-                                window.renderPatrol();
+                                if (!patrolNeedFullRender && changedPatrolKeys.size > 0 && changedPatrolKeys.size <= 8 && typeof window.updateSinglePatrolCardUI === 'function' && typeof window.getPatrolStalls === 'function') {
+                                    const allStalls = window.getPatrolStalls();
+                                    let anyUpdated = false;
+                                    changedPatrolKeys.forEach(sKey => {
+                                        const st = allStalls.find(s => `${s.floor}-${s.id}` === sKey || s.id === sKey);
+                                        if (st) {
+                                            window.updateSinglePatrolCardUI(st);
+                                            anyUpdated = true;
+                                        }
+                                    });
+                                    if (!anyUpdated) window.updatePatrolProgressUI?.();
+                                } else {
+                                    window.renderPatrol();
+                                }
                             }
                         }
                         window.scheduleDashboardUpdate?.();
@@ -6848,7 +6923,10 @@ if (hasUpdated) {
             onSnapshot(cfgDoc('hygiene_records'), (snap) => {
                 if (!snap.exists()) return;
                 const remoteRecords = snap.data()?.records || {};
+                const activeHygDate = currentHygieneDate || getTodayDateStr();
                 let hygUpdated = false;
+                let hygNeedFull = false;
+                const changedHygIds = new Set();
                 Object.keys(remoteRecords).forEach(dKey => {
                     if (!hygieneRecordsStore[dKey]) hygieneRecordsStore[dKey] = {};
                     const rDay = remoteRecords[dKey] || {};
@@ -6859,13 +6937,21 @@ if (hasUpdated) {
                         if (!lItem || (Number(rItem.ts) || 0) > (Number(lItem.ts) || 0)) {
                             hygieneRecordsStore[dKey][sId] = { ...rItem };
                             hygUpdated = true;
+                            if (dKey === activeHygDate) {
+                                if (sId === '_meta') hygNeedFull = true;
+                                else changedHygIds.add(sId);
+                            }
                         }
                     });
                 });
                 if (hygUpdated) {
                     safeSetLocal('work_cache_hygiene_records', hygieneRecordsStore);
                     if ($('hygienePage') && !$('hygienePage').classList.contains('hidden')) {
-                        window.renderHygienePage();
+                        if (!hygNeedFull && changedHygIds.size > 0 && changedHygIds.size <= 12 && typeof window.updateSingleHygieneRowUI === 'function') {
+                            changedHygIds.forEach(sId => window.updateSingleHygieneRowUI(sId));
+                        } else if (hygNeedFull || changedHygIds.size > 12) {
+                            window.renderHygienePage();
+                        }
                     }
                 }
             }, err => console.warn('衛生紀錄監聽異常:', err));
@@ -6944,7 +7030,10 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
                     safeSetLocal('coldRoomStalls', crStallList);
                     if ($('crAddModal')?.classList.contains('flex')) window.crRenderTenantSelect?.();
                 }
-                if (!$('coldRoomPage')?.classList.contains('hidden')) window.crRenderList();
+                if (!$('coldRoomPage')?.classList.contains('hidden')) {
+            if (typeof window.crUpdateCountdownsOnly === 'function') window.crUpdateCountdownsOnly();
+            else window.crRenderList();
+        }
                 window.scheduleDashboardUpdate?.();
 
             });
@@ -7068,10 +7157,9 @@ const _makeGallerySig = (arr) => (arr || []).map(x => `${x.id}_${x.title || ''}_
                 if (_galleryChanged) {
                     if (!$('galleryPage')?.classList.contains('hidden')) window.renderGallery();
                     window.autoSyncClosedStallsToPatrol(true);
-                }
-                
-                if ($('galleryTrashModal') && !$('galleryTrashModal').classList.contains('hidden')) {
-                    window.renderTrashList();
+                    if ($('galleryTrashModal') && !$('galleryTrashModal').classList.contains('hidden')) {
+                        window.renderTrashList();
+                    }
                 }
 
 if (newIncomingCount > 0) {
@@ -7478,7 +7566,7 @@ patrol: () => {
                 procurement: window.renderProcurementPage,
             })[tab]?.();
 
-            if (targetPage) window.safeCreateIcons?.({ root: targetPage });
+            if (targetPage && targetPage.querySelector('i[data-lucide]')) window.safeCreateIcons?.({ root: targetPage });
             localStorage.setItem('activeTab', tab);
         };
 
@@ -7597,7 +7685,10 @@ window._dyJumpTimeBuf = '';
             if (!$('mapPage')?.classList.contains('hidden')) {
                 window.updateMapSimulation();
             }
-            if (!isFastTick && !$('coldRoomPage')?.classList.contains('hidden')) window.crRenderList();
+            if (!isFastTick && !$('coldRoomPage')?.classList.contains('hidden')) {
+                if (typeof window.crUpdateCountdownsOnly === 'function') window.crUpdateCountdownsOnly();
+                else window.crRenderList();
+            }
             if (!$('memoPage')?.classList.contains('hidden')) window.updateMemoCountdowns();
             if (!isFastTick && !$('closingPage')?.classList.contains('hidden')) window.searchStall();
         };
@@ -7705,7 +7796,10 @@ window.syncVisibleTimeViews = (force = false) => {
         window._lastClockMinuteKey = minuteKey;
         if (!$('mapPage')?.classList.contains('hidden')) window.updateMapSimulation();
         if (!$('memoPage')?.classList.contains('hidden')) window.updateMemoCountdowns();
-        if (!$('coldRoomPage')?.classList.contains('hidden')) window.crRenderList();
+        if (!$('coldRoomPage')?.classList.contains('hidden')) {
+            if (typeof window.crUpdateCountdownsOnly === 'function') window.crUpdateCountdownsOnly();
+            else window.crRenderList();
+        }
         if (!$('closingPage')?.classList.contains('hidden')) window.searchStall();
         if (!$('dashboardPage')?.classList.contains('hidden')) window.updateDashboardMemoCountdowns?.();
         window.refreshMyDutyIfOpen?.();
@@ -7721,8 +7815,12 @@ window.startAlignedClockLoop = () => {
 };
 // 時鐘循環於 bootstrapApp() 全部腳本就緒後啟動
 
+let _lastAppResumeSyncTs = 0;
 const _onAppResumeSyncTime = () => {
     if (document.visibilityState === 'hidden') return;
+    const nowTs = Date.now();
+    if (nowTs - _lastAppResumeSyncTs < 800) return;
+    _lastAppResumeSyncTs = nowTs;
     checkAndResetDailySchedule();
     window.syncVisibleTimeViews(true);
     window.startAlignedClockLoop();
@@ -8272,8 +8370,9 @@ window.pushMeetingReportsToAllIframes = (reports) => {
 
             const syncBtnLabel = !authed ? '重試連線' : (pending.total > 0 ? `立即補傳 (${pending.total})` : '立即檢查同步');
 
+            const isFirstConnRender = !modal.firstElementChild;
             modal.innerHTML = `
-                <div class="bg-white rounded-2xl w-full max-w-[330px] max-h-[90dvh] overflow-y-auto scrollbar-hide shadow-2xl border border-slate-200/90 animate-pop-in" onclick="event.stopPropagation()">
+                <div class="bg-white rounded-2xl w-full max-w-[330px] max-h-[90dvh] overflow-y-auto scrollbar-hide shadow-2xl border border-slate-200/90 ${isFirstConnRender ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
                     <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
                         <div class="flex items-center gap-2">
                             <div class="w-7 h-7 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600">

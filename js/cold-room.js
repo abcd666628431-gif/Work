@@ -73,7 +73,7 @@ window.crSwitchTab = (tab) => {
             }
 
             c.innerHTML = crItemTypes.map((t, i) => `
-                <div class="relative inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${crCurrentSelectedType === t ? 'bg-blue-100 border-blue-400 text-blue-700 shadow-sm' : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}" onclick="window.crSelectType('${window.jsAttr(t)}')">
+                <div data-cr-type="${window.escAttr(t)}" class="relative inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${crCurrentSelectedType === t ? 'bg-blue-100 border-blue-400 text-blue-700 shadow-sm' : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}" onclick="window.crSelectType('${window.jsAttr(t)}')">
                     ${window.esc(t)}
                     <button onclick="event.stopPropagation(); window.crDeleteType(${i})" class="ml-1 -mr-0.5 text-slate-400 hover:text-red-500 p-0.5 rounded-full hover:bg-red-50 transition-colors">
                         <i data-lucide="x" class="w-2.5 h-2.5 pointer-events-none"></i>
@@ -84,7 +84,19 @@ window.crSwitchTab = (tab) => {
             lucide.createIcons({ root: c });
         };
 
-window.crSelectType = (t) => { crCurrentSelectedType = (crCurrentSelectedType === t) ? '' : t; window.crRenderTypesInModal(); };
+window.crSelectType = (t) => {
+            crCurrentSelectedType = (crCurrentSelectedType === t) ? '' : t;
+            const c = $('crTypeContainer');
+            const chips = c ? c.querySelectorAll('[data-cr-type]') : null;
+            if (chips && chips.length) {
+                chips.forEach(el => {
+                    const isSel = el.getAttribute('data-cr-type') === crCurrentSelectedType;
+                    el.className = `relative inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${isSel ? 'bg-blue-100 border-blue-400 text-blue-700 shadow-sm' : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}`;
+                });
+            } else {
+                window.crRenderTypesInModal();
+            }
+        };
         window.crAddNewType = () => {
             const inp = $('crInputNewType'), val = inp.value.trim();
             if (!val || crItemTypes.includes(val)) return window.showToast('類型已存在或為空', true);
@@ -282,8 +294,22 @@ window.crOpenEditModal = (id) => {
         window.crExpandedIceStalls = window.crExpandedIceStalls || new Set();
 
         window.crToggleStallExpand = (stallId) => {
-            if (window.crExpandedStalls.has(stallId)) window.crExpandedStalls.delete(stallId);
-            else window.crExpandedStalls.add(stallId);
+            const willOpen = !window.crExpandedStalls.has(stallId);
+            if (willOpen) window.crExpandedStalls.add(stallId);
+            else window.crExpandedStalls.delete(stallId);
+            const cardEl = document.querySelector(`[data-cr-stall-card="${CSS.escape(String(stallId))}"]`);
+            const bodyEl = cardEl ? cardEl.querySelector('[data-cr-stall-body]') : null;
+            if (cardEl && bodyEl) {
+                bodyEl.classList.toggle('hidden', !willOpen);
+                const chev = cardEl.querySelector('[data-cr-stall-chev]');
+                if (chev) {
+                    chev.classList.toggle('rotate-180', willOpen);
+                    chev.classList.toggle('text-blue-600', willOpen);
+                }
+                const grid = $('cr-stalls-grid');
+                if (grid) grid.dataset.renderSig = '';
+                return;
+            }
             window.crRenderList();
         };
 
@@ -625,8 +651,8 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
 
                 const borderCls = hasOverdue ? 'border-red-400 bg-red-50/10' : (batchCount > 0 ? 'border-blue-300 bg-white' : 'border-slate-200/80 bg-white/70');
 
-                const expandedBatchesHtml = (isOpen && batchCount > 0) ? `
-                    <div class="p-2 space-y-1.5 border-t border-slate-200/80 bg-white">
+                const expandedBatchesHtml = (batchCount > 0) ? `
+                    <div data-cr-stall-body class="${isOpen ? '' : 'hidden'} p-2 space-y-1.5 border-t border-slate-200/80 bg-white">
                         ${displayItems.map(item => {
                             if (item.isMergedIce) {
                                 const list = item.iceList;
@@ -700,19 +726,20 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
 
                             const r = item.record;
                             const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS : 86400000;
-                            const tLeft = (r.depositTime + crLimitMs) - now;
+                            const deadlineMs = r.depositTime + crLimitMs;
+                            const tLeft = deadlineMs - now;
                             let timeBadge = '';
 
                             if (tLeft > 0) {
                                 const h = Math.floor(tLeft / 3600000), m = Math.floor((tLeft % 3600000) / 60000);
                                 timeBadge = `<span class="${tLeft < 14400000 ? 'text-amber-600 font-black' : 'text-emerald-700 font-bold'} text-[10.5px] flex items-center">
-                                    <i data-lucide="clock" class="w-3 h-3 mr-0.5"></i>剩 ${h}h ${m}m
+                                    <i data-lucide="clock" class="w-3 h-3 mr-0.5"></i><span data-cr-deadline="${deadlineMs}" data-cr-overdue="0">剩 ${h}h ${m}m</span>
                                 </span>`;
                             } else {
                                 const od = Math.abs(tLeft);
                                 const odH = Math.floor(od / 3600000), odM = Math.floor((od % 3600000) / 60000);
                                 timeBadge = `<span class="text-red-600 font-black text-[11px] flex items-center">
-                                    <i data-lucide="alert-triangle" class="w-3.5 h-3.5 mr-1 text-red-500"></i>已超時 ${odH > 0 ? odH + 'h ' : ''}${odM}m
+                                    <i data-lucide="alert-triangle" class="w-3.5 h-3.5 mr-1 text-red-500"></i><span data-cr-deadline="${deadlineMs}" data-cr-overdue="1">已超時 ${odH > 0 ? odH + 'h ' : ''}${odM}m</span>
                                 </span>`;
                             }
 
@@ -737,7 +764,7 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                     </div>` : '';
 
                 html += `
-                <div class="rounded-2xl border-2 transition-all shadow-2xs overflow-hidden mb-2 ${borderCls}">
+                <div data-cr-stall-card="${window.escAttr(stall.id)}" class="rounded-2xl border-2 transition-colors shadow-2xs overflow-hidden mb-2 ${borderCls}">
                     <div onclick="${batchCount > 0 ? `window.crToggleStallExpand('${stall.id}')` : ''}" 
                          class="px-3 py-2.5 flex items-center justify-between select-none ${batchCount > 0 ? 'cursor-pointer bg-slate-50/90 hover:bg-slate-100/70 active:bg-slate-100' : 'bg-slate-50/40'}">
                         
@@ -766,7 +793,7 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                             </button>
                             ${batchCount > 0 ? `
                                 <div class="w-6 h-6 rounded-full bg-white border border-slate-200 flex items-center justify-center text-slate-500">
-                                    <i data-lucide="chevron-down" class="w-3.5 h-3.5 transition-transform duration-200 ${isOpen ? 'rotate-180 text-blue-600' : ''}"></i>
+                                    <i data-lucide="chevron-down" data-cr-stall-chev class="w-3.5 h-3.5 transition-transform duration-200 ${isOpen ? 'rotate-180 text-blue-600' : ''}"></i>
                                 </div>
                             ` : `<div class="w-6"></div>`}
                         </div>
@@ -779,15 +806,14 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                 otherRecords.sort((a, b) => b.depositTime - a.depositTime);
                 const isOtherOpen = window.crExpandedStalls.has('OTHER');
                 html += `
-                <div class="bg-white rounded-2xl border-2 border-slate-300 overflow-hidden mt-2">
+                <div data-cr-stall-card="OTHER" class="bg-white rounded-2xl border-2 border-slate-300 overflow-hidden mt-2">
                     <div onclick="window.crToggleStallExpand('OTHER')" class="px-3 py-2.5 bg-slate-50 flex items-center justify-between cursor-pointer select-none">
                         <div class="font-bold text-xs text-slate-700 flex items-center">
                             <i data-lucide="boxes" class="w-3.5 h-3.5 mr-1.5 text-blue-500"></i>其他臨時攤位 (${otherRecords.length} 批)
                         </div>
-                        <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 transition-transform ${isOtherOpen ? 'rotate-180 text-blue-600' : ''}"></i>
+                        <i data-lucide="chevron-down" data-cr-stall-chev class="w-4 h-4 text-slate-400 transition-transform ${isOtherOpen ? 'rotate-180 text-blue-600' : ''}"></i>
                     </div>
-                    ${isOtherOpen ? `
-                    <div class="p-2 space-y-1.5 border-t border-slate-200">
+                    <div data-cr-stall-body class="${isOtherOpen ? '' : 'hidden'} p-2 space-y-1.5 border-t border-slate-200">
                         ${otherRecords.map(r => `
                             <div class="p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
                                 <div class="text-xs">
@@ -800,7 +826,7 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                                 </div>
                             </div>
                         `).join('')}
-                    </div>` : ''}
+                    </div>
                 </div>`;
             }
 
@@ -808,6 +834,43 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                 container.dataset.renderSig = html;
                 container.innerHTML = html;
                 if (window.lucide) lucide.createIcons({ root: container });
+            }
+        };
+
+        window.crUpdateCountdownsOnly = () => {
+            const container = document.getElementById('cr-stalls-grid');
+            if (!container) return;
+            const els = container.querySelectorAll('[data-cr-deadline]');
+            if (!els.length) return;
+            const now = Date.now();
+            let needFullRender = false;
+            els.forEach(el => {
+                const deadlineMs = Number(el.getAttribute('data-cr-deadline')) || 0;
+                if (!deadlineMs) return;
+                const wasOverdue = el.getAttribute('data-cr-overdue') === '1';
+                const tLeft = deadlineMs - now;
+                const isOverdue = tLeft <= 0;
+                if (wasOverdue !== isOverdue) {
+                    needFullRender = true;
+                    return;
+                }
+                let nextText = '';
+                if (!isOverdue) {
+                    const h = Math.floor(tLeft / 3600000);
+                    const m = Math.floor((tLeft % 3600000) / 60000);
+                    nextText = `剩 ${h}h ${m}m`;
+                } else {
+                    const od = Math.abs(tLeft);
+                    const odH = Math.floor(od / 3600000);
+                    const odM = Math.floor((od % 3600000) / 60000);
+                    nextText = `已超時 ${odH > 0 ? odH + 'h ' : ''}${odM}m`;
+                }
+                if (el.textContent !== nextText) {
+                    el.textContent = nextText;
+                }
+            });
+            if (needFullRender && typeof window.crRenderList === 'function') {
+                window.crRenderList();
             }
         };
 

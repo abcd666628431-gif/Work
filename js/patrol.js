@@ -38,11 +38,11 @@ window.getAutoPatrolSlot = () => {
 
         let patrolSlot = window.getAutoPatrolSlot();
 
-        window.applyAutoPatrolSlot = (force = false) => {
+        window.applyAutoPatrolSlot = (force = false, skipRender = false) => {
             const autoSlot = window.getAutoPatrolSlot();
             if (force || autoSlot !== lastAutoTriggeredSlot) {
                 lastAutoTriggeredSlot = autoSlot;
-                window.setPatrolSlot(autoSlot);
+                window.setPatrolSlot(autoSlot, skipRender);
             }
             window.scheduleNextPatrolSlotSwitch();
         };
@@ -506,21 +506,25 @@ if ($('tempModalSlotLabel')) $('tempModalSlotLabel').innerText = slot;
                     : ['蔣開紅', '何雪芬', '黃美濃', '林浩霆', '黃永超', '李頌瑤', '譚建安', '甘永寧', '陳麗嬋', '姚桂菊', '嚴飛菲']
                 ).filter(m => m !== '周靜儀');
                 const allOptions = savedRec && !csList.includes(savedRec) ? [savedRec, ...csList] : csList;
-                recorderEl.innerHTML = `<option value="">選擇客服人員</option>` +
-                    allOptions.map(m => `<option value="${window.esc(m)}" ${savedRec === m ? 'selected' : ''}>${window.esc(m)}</option>`).join('');
-                recorderEl.value = savedRec;
+                const optSig = allOptions.join('|');
+                if (recorderEl.dataset.optSig !== optSig) {
+                    recorderEl.dataset.optSig = optSig;
+                    recorderEl.innerHTML = `<option value="">選擇客服人員</option>` +
+                        allOptions.map(m => `<option value="${window.esc(m)}">${window.esc(m)}</option>`).join('');
+                }
+                if (recorderEl.value !== savedRec) recorderEl.value = savedRec;
             }
 
             const isKeypadOpen = window._keypadMode === 'temp' && !$('tempKeypadModal')?.classList.contains('hidden');
 
-            list.innerHTML = RAW_TEMPERATURE_POINTS.map(pt => {
+            const nextTempHtml = RAW_TEMPERATURE_POINTS.map(pt => {
                 const tempVal = curSlotTemps[pt.id] !== undefined ? String(curSlotTemps[pt.id]).trim() : '';
                 const hasVal = tempVal !== '';
                 const isCurrentActive = isKeypadOpen && window.activeTempKeypadPointId === pt.id;
 
                 return `
                 <div onclick="window.selectTempPointTarget('${pt.id}', event)"
-                     class="py-1.5 px-2.5 rounded-xl border flex items-center justify-between cursor-pointer select-none transition-all ${hasVal ? 'bg-slate-50 border-slate-200' : 'bg-white border-amber-300 shadow-2xs'}">
+                     class="py-1.5 px-2.5 rounded-xl border flex items-center justify-between cursor-pointer select-none transition-colors ${hasVal ? 'bg-slate-50 border-slate-200' : 'bg-white border-amber-300 shadow-2xs'}">
                     <span class="text-xs font-black text-slate-800 truncate min-w-0 pr-2">${pt.name}</span>
                     <div id="tempDisplay-${pt.id}"
                          class="shrink-0 w-[4.5rem] h-7 bg-white border ${isCurrentActive ? 'border-blue-500 ring-2 ring-blue-500 bg-blue-100/60' : 'border-slate-300'} rounded-lg flex items-center justify-center font-mono font-black text-sm text-blue-700 select-none shadow-2xs">
@@ -528,6 +532,10 @@ if ($('tempModalSlotLabel')) $('tempModalSlotLabel').innerText = slot;
                     </div>
                 </div>`;
             }).join('');
+            if (list.dataset.renderSig !== nextTempHtml) {
+                list.dataset.renderSig = nextTempHtml;
+                list.innerHTML = nextTempHtml;
+            }
         };
         window.getPatrolKey = (stall) => `${stall.floor}-${stall.id}`;
 
@@ -1140,10 +1148,10 @@ patrolState = patrolHistoryStore[currentPatrolDate] || {};
             $('patrolCalendarPopover')?.classList.add('hidden');
             
             if (typeof window.applyAutoPatrolSlot === 'function') {
-                window.applyAutoPatrolSlot(true);
+                window.applyAutoPatrolSlot(true, true);
             }
 
-            window.autoSyncClosedStallsToPatrol(true);
+            window.autoSyncClosedStallsToPatrol(true, true);
             window.renderPatrol();
             if ($('tempStatsModal') && !$('tempStatsModal').classList.contains('hidden')) {
                 window.renderTempModalList();
@@ -1234,10 +1242,11 @@ safeSetLocal('work_cache_patrol_history', patrolHistoryStore);
             const firstDayIndex = new Date(patrolCalViewYear, patrolCalViewMonth, 1).getDay();
             const totalDays = new Date(patrolCalViewYear, patrolCalViewMonth + 1, 0).getDate();
 
+            const frag = document.createDocumentFragment();
             for (let i = 0; i < firstDayIndex; i++) {
                 const emptyCell = document.createElement('div');
                 emptyCell.className = 'h-8';
-                gridEl.appendChild(emptyCell);
+                frag.appendChild(emptyCell);
             }
 
             for (let day = 1; day <= totalDays; day++) {
@@ -1255,7 +1264,7 @@ const recordsForDate = patrolHistoryStore[cellDateKey] || {};
 
                 const btn = document.createElement('button');
                 btn.type = 'button';
-                btn.className = `h-8 w-full rounded-xl flex flex-col items-center justify-center relative font-bold transition-all ${
+                btn.className = `h-8 w-full rounded-xl flex flex-col items-center justify-center relative font-bold transition-colors ${
                     isSelected
                         ? 'bg-blue-600 text-white shadow-md shadow-blue-500/30'
                         : isToday
@@ -1274,8 +1283,9 @@ const recordsForDate = patrolHistoryStore[cellDateKey] || {};
                     window.setPatrolDate(cellDateKey);
                 });
 
-                gridEl.appendChild(btn);
+                frag.appendChild(btn);
             }
+            gridEl.appendChild(frag);
         };
 
         window.filterPatrolFloor = (flr) => {
@@ -1344,34 +1354,42 @@ window.setPatrolSlot = (slot, skipRender = false) => {
             
             const slotTimes = ['09:00', '11:00', '16:00', '18:00'];
 
+            let needSlotIcons = false;
             PATROL_TIME_SLOTS.forEach((s, idx) => {
                 const btn = $(`patrol-slot-${idx}`);
                 if (btn) {
                     const isSelected = (s === slot);
                     const time = slotTimes[idx];
-                    
-                    if (isSelected) {
-                        btn.className = "flex-1 py-1 px-1 rounded-xl flex flex-col items-center justify-center transition-all bg-gradient-to-b from-emerald-50 to-emerald-100/75 border-[1.5px] border-emerald-500 text-emerald-900 shadow-sm ring-2 ring-emerald-400/20";
-                        btn.innerHTML = `
-                            <span class="text-[9px] font-mono tracking-tighter text-emerald-600 leading-none mb-0.5 flex items-center gap-0.5 font-bold">
-                                <i data-lucide="clock" class="w-2.5 h-2.5 text-emerald-500"></i>${time}
-                            </span>
-                            <span class="text-[12.5px] font-black leading-tight tracking-tight">${s}</span>
-                        `;
+                    const nextBtnCls = isSelected
+                        ? "flex-1 py-1 px-1 rounded-xl flex flex-col items-center justify-center transition-colors bg-gradient-to-b from-emerald-50 to-emerald-100/75 border-[1.5px] border-emerald-500 text-emerald-900 shadow-sm ring-2 ring-emerald-400/20"
+                        : "flex-1 py-1 px-1 rounded-xl flex flex-col items-center justify-center transition-colors bg-white/85 hover:bg-white text-slate-600 border border-slate-200/70 shadow-2xs";
+                    if (btn.className !== nextBtnCls) btn.className = nextBtnCls;
+
+                    const timeSpan = btn.querySelector('[data-slot-time]');
+                    const labelSpan = btn.querySelector('[data-slot-label]');
+                    if (timeSpan && labelSpan) {
+                        timeSpan.className = isSelected
+                            ? "text-[9px] font-mono tracking-tighter text-emerald-600 leading-none mb-0.5 flex items-center gap-0.5 font-bold"
+                            : "text-[9px] font-mono tracking-tighter text-slate-400 leading-none mb-0.5 flex items-center gap-0.5";
+                        const ico = timeSpan.querySelector('svg, i');
+                        if (ico) {
+                            ico.classList.toggle('text-emerald-500', isSelected);
+                            ico.classList.toggle('text-slate-400', !isSelected);
+                        }
+                        labelSpan.className = isSelected
+                            ? "text-[12.5px] font-black leading-tight tracking-tight"
+                            : "text-[12.5px] font-bold leading-tight tracking-tight";
                     } else {
-                        btn.className = "flex-1 py-1 px-1 rounded-xl flex flex-col items-center justify-center transition-all bg-white/85 hover:bg-white text-slate-600 border border-slate-200/70 shadow-2xs";
-                        btn.innerHTML = `
-                            <span class="text-[9px] font-mono tracking-tighter text-slate-400 leading-none mb-0.5 flex items-center gap-0.5">
-                                <i data-lucide="clock" class="w-2.5 h-2.5 text-slate-400"></i>${time}
-                            </span>
-                            <span class="text-[12.5px] font-bold leading-tight tracking-tight">${s}</span>
-                        `;
+                        needSlotIcons = true;
+                        btn.innerHTML = isSelected
+                            ? `<span data-slot-time class="text-[9px] font-mono tracking-tighter text-emerald-600 leading-none mb-0.5 flex items-center gap-0.5 font-bold"><i data-lucide="clock" class="w-2.5 h-2.5 text-emerald-500"></i>${time}</span><span data-slot-label class="text-[12.5px] font-black leading-tight tracking-tight">${s}</span>`
+                            : `<span data-slot-time class="text-[9px] font-mono tracking-tighter text-slate-400 leading-none mb-0.5 flex items-center gap-0.5"><i data-lucide="clock" class="w-2.5 h-2.5 text-slate-400"></i>${time}</span><span data-slot-label class="text-[12.5px] font-bold leading-tight tracking-tight">${s}</span>`;
                     }
                 }
             });
 
 const slotBar = $('patrol-slot-0')?.parentElement;
-            if (window.lucide && slotBar) lucide.createIcons({ root: slotBar });
+            if (needSlotIcons && window.lucide && slotBar) lucide.createIcons({ root: slotBar });
             if (!skipRender && !$('patrolPage')?.classList.contains('hidden')) {
                 window.autoSyncClosedStallsToPatrol(true, true);
                 window.renderPatrol();
@@ -1484,12 +1502,14 @@ const PATROL_OWNER_EMPTY_SVG = `
                        <span class="text-xs font-bold">尚未上傳檔主頭像</span>
                    </div>`;
 
-            document.getElementById('patrolOwnerPhotoModal')?.remove();
+            const existingModal = document.getElementById('patrolOwnerPhotoModal');
+            const isFirstOpen = !existingModal;
+            if (existingModal) existingModal.remove();
             const modalHtml = `
             <div id="patrolOwnerPhotoModal" data-stall-key="${safeKeyAttr}"
                 class="fixed inset-0 bg-slate-900/65 backdrop-blur-sm z-[9900] flex items-center justify-center p-4"
                 onclick="if(event.target === this) window.closePatrolOwnerPhotoModal()">
-                <div class="bg-white rounded-2xl w-full max-w-[310px] shadow-2xl border border-slate-200 overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                <div class="bg-white rounded-2xl w-full max-w-[310px] shadow-2xl border border-slate-200 overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
                     <div class="px-4 py-3 border-b border-slate-100 bg-slate-50/80 flex items-center justify-between gap-2">
                         <div class="min-w-0">
                             <div class="flex items-center gap-1.5 min-w-0">
@@ -1572,14 +1592,14 @@ const PATROL_OWNER_EMPTY_SVG = `
 
             const btnsHtml = `
                 <div class="flex items-center gap-1.5 shrink-0">
-                    <div class="flex items-center">${statusBadgeScaled}</div>
-                    <button type="button" onclick="window.setPatrolStatusByFilteredIndex(${idx}, 'A')" class="${S.btn} font-black flex flex-col items-center justify-center border active:scale-90 transition-all ${btnClsA}">
+                    <div data-patrol-badge-host class="flex items-center">${statusBadgeScaled}</div>
+                    <button type="button" data-patrol-btn="A" onclick="window.setPatrolStatusByFilteredIndex(${idx}, 'A')" class="${S.btn} font-black flex flex-col items-center justify-center border active:scale-90 transition-colors ${btnClsA}">
                         <span class="${S.btnMain} leading-none">A</span><span class="${S.btnSub} font-bold">檔主</span>
                     </button>
-                    <button type="button" onclick="window.setPatrolStatusByFilteredIndex(${idx}, '1')" class="${S.btn} font-black flex flex-col items-center justify-center border active:scale-90 transition-all ${btnCls1}">
+                    <button type="button" data-patrol-btn="1" onclick="window.setPatrolStatusByFilteredIndex(${idx}, '1')" class="${S.btn} font-black flex flex-col items-center justify-center border active:scale-90 transition-colors ${btnCls1}">
                         <span class="${S.btnMain} leading-none">1</span><span class="${S.btnSub} font-bold">協作</span>
                     </button>
-                    <button type="button" onclick="window.setPatrolStatusByFilteredIndex(${idx}, '0')" class="${S.btn} font-black flex flex-col items-center justify-center border active:scale-90 transition-all ${btnCls0}">
+                    <button type="button" data-patrol-btn="0" onclick="window.setPatrolStatusByFilteredIndex(${idx}, '0')" class="${S.btn} font-black flex flex-col items-center justify-center border active:scale-90 transition-colors ${btnCls0}">
                         <span class="${S.btnMain} leading-none">0</span><span class="${S.btnSub} font-bold">無人</span>
                     </button>
                 </div>`;
@@ -1677,7 +1697,7 @@ return `
             }
         };
 
-        window.updateSinglePatrolCardUI = (stall) => {
+        window.updateSinglePatrolCardUI = (stall, forceReplace = false) => {
             window.updatePatrolProgressUI();
             if (!stall) {
                 window.renderPatrol();
@@ -1687,8 +1707,35 @@ return `
             const idx = stalls.findIndex(s => s.floor === stall.floor && s.id === stall.id);
             const cardEl = document.getElementById(`patrol-card-${stall.floor}-${stall.id}`);
             if (idx !== -1 && cardEl) {
-                cardEl.outerHTML = window.buildPatrolCardHtml(stalls[idx], idx);
-            } else {
+                const badgeHost = !forceReplace ? cardEl.querySelector('[data-patrol-badge-host]') : null;
+                const btnA = !forceReplace ? cardEl.querySelector('[data-patrol-btn="A"]') : null;
+                const btn1 = !forceReplace ? cardEl.querySelector('[data-patrol-btn="1"]') : null;
+                const btn0 = !forceReplace ? cardEl.querySelector('[data-patrol-btn="0"]') : null;
+                if (badgeHost && btnA && btn1 && btn0) {
+                    const status = window.getPatrolStatus(stalls[idx], patrolSlot);
+                    const isFilled = status !== '';
+                    const scale = patrolCardScale || '100';
+                    const cardPadCls = (scale === '150' || scale === '125') ? 'p-2 px-2.5 gap-1.5 w-full' : 'p-2 px-2 gap-1 w-full';
+                    cardEl.className = `${cardPadCls} rounded-2xl border transition-colors flex items-center justify-between ${isFilled ? 'bg-slate-100 border-slate-300 shadow-none' : 'bg-white border-amber-400 shadow-sm'}`;
+                    if (cardEl.firstElementChild) cardEl.firstElementChild.classList.toggle('opacity-45', isFilled);
+                    const badgeSz = 'text-[10px] px-1.5 py-0.5';
+                    let badgeHtml = `<span class="font-bold text-rose-600 bg-rose-50 border border-rose-300 ${badgeSz} rounded-full leading-none whitespace-nowrap">未填</span>`;
+                    if (status === 'A') badgeHtml = `<span class="bg-emerald-500 text-white font-black ${badgeSz} rounded-full shadow-xs leading-none whitespace-nowrap">[A] 檔主</span>`;
+                    else if (status === '1') badgeHtml = `<span class="bg-amber-500 text-white font-black ${badgeSz} rounded-full shadow-xs leading-none whitespace-nowrap">[1] 協作</span>`;
+                    else if (status === '0') badgeHtml = `<span class="bg-slate-600 text-white font-black ${badgeSz} rounded-full shadow-xs leading-none whitespace-nowrap">[0] 無人</span>`;
+                    badgeHost.innerHTML = badgeHtml;
+                    const baseBtn = 'w-10 h-10 rounded-lg font-black flex flex-col items-center justify-center border active:scale-90 transition-colors';
+                    btnA.className = `${baseBtn} ${status === 'A' ? 'bg-emerald-500 text-white border-emerald-500 shadow-sm ring-1 ring-emerald-300' : 'bg-white text-emerald-600 border-emerald-400 hover:bg-emerald-50 shadow-2xs'}`;
+                    btn1.className = `${baseBtn} ${status === '1' ? 'bg-amber-500 text-white border-amber-500 shadow-sm ring-1 ring-amber-300' : 'bg-white text-amber-700 border-amber-300 hover:bg-amber-50 shadow-2xs'}`;
+                    btn0.className = `${baseBtn} ${status === '0' ? 'bg-slate-700 text-white border-slate-700 shadow-sm ring-1 ring-slate-400' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 shadow-2xs'}`;
+                    const listEl = $('patrolCardList');
+                    if (listEl) listEl.dataset.renderSig = '';
+                } else {
+                    cardEl.outerHTML = window.buildPatrolCardHtml(stalls[idx], idx);
+                    const listEl = $('patrolCardList');
+                    if (listEl) listEl.dataset.renderSig = '';
+                }
+            } else if (idx !== -1) {
                 window.renderPatrol();
             }
         };
@@ -1701,7 +1748,12 @@ window.renderPatrol = () => {
             window.updatePatrolProgressUI();
             const container = $('patrolCardList');
             if (!container) return;
-            container.innerHTML = stalls.map((stall, idx) => window.buildPatrolCardHtml(stall, idx)).join('');
+            const nextHtml = stalls.map((stall, idx) => window.buildPatrolCardHtml(stall, idx)).join('');
+            const nextSig = `${currentPatrolDate}|${patrolSlot}|${patrolFloor}|${patrolCardScale}|${nextHtml.length}|${nextHtml}`;
+            if (container.dataset.renderSig !== nextSig) {
+                container.dataset.renderSig = nextSig;
+                container.innerHTML = nextHtml;
+            }
             window.updatePatrolCardScaleUI();
             window.updateFloatingTempBadgeUI?.();
         };
@@ -1756,7 +1808,10 @@ window.renderPatrol = () => {
             }
         };
 
-window.renderPatrolSearchResults = (queryStr) => {
+window._patrolSearchTimer = null;
+window.renderPatrolSearchResults = (queryStr, immediate = false) => {
+            clearTimeout(window._patrolSearchTimer);
+            const run = () => {
             const container = $('patrolSearchResultsList');
             if (!container) return;
             const q = (queryStr || '').trim().toLowerCase();
@@ -1838,6 +1893,9 @@ window.renderPatrolSearchResults = (queryStr) => {
                     </div>
                 </div>`;
             }).join('');
+            };
+            if (immediate) run();
+            else window._patrolSearchTimer = setTimeout(run, 120);
         };
 
         window.selectPatrolSearchResult = (targetFloor, targetId) => {
@@ -2213,8 +2271,9 @@ const excelStartRow = startRowIdx + 1;
 
                 const modalEl = document.getElementById('patrolExportModal');
                 if (!modalEl) return;
+                const isFirstExpRender = !modalEl.firstElementChild;
                 modalEl.innerHTML = `
-                    <div class="bg-white rounded-2xl p-4 w-full max-w-[340px] shadow-2xl border border-slate-200 animate-pop-in select-none" onclick="event.stopPropagation()">
+                    <div class="bg-white rounded-2xl p-4 w-full max-w-[340px] shadow-2xl border border-slate-200 ${isFirstExpRender ? 'animate-pop-in' : ''} select-none" onclick="event.stopPropagation()">
                         <div class="flex items-center justify-between pb-2.5 mb-3 border-b border-slate-100">
                             <div class="flex items-center gap-1.5">
                                 <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>

@@ -979,10 +979,14 @@ const newTimestamp = Date.now();
                 await saveGalleryItemsSafe(galleryItems);
 
                 const cardImg = document.getElementById(`gallery-img-${itemId}`);
-                if (cardImg) cardImg.src = newThumb;
-
-                window._lastRenderFingerprint = '';
-                window.renderGallery();
+                if (cardImg && newThumb) {
+                    cardImg.src = newThumb;
+                    cardImg.dataset.thumbLoaded = '1';
+                    window._lastRenderFingerprint = window._computeGalleryFingerprint ? window._computeGalleryFingerprint() : '';
+                } else {
+                    window._lastRenderFingerprint = '';
+                    window.renderGallery();
+                }
 
                 if (navigator.onLine && currentUser && db) {
                     try {
@@ -1147,8 +1151,18 @@ if (navigator.onLine && currentUser && db) {
 const photoName = item.title ? `[${item.title}]` : `[未命名照片_${item.id}]`;
 window.writeGalleryLog('移至垃圾桶', photoName, `分類: ${item.category || '未分類'} · 時間: ${item.time || '12:00'}`);
 
-window._lastRenderFingerprint = '';
-            await window.renderGallery();
+            const gridEl = $('galleryGrid');
+            const safeIdSel = (window.CSS && CSS.escape) ? CSS.escape(String(id)) : String(id).replace(/"/g, '\\"');
+            const standaloneCard = gridEl?.querySelector(`.gallery-item-card:not(.gallery-stack-card)[data-ids="${safeIdSel}"]`);
+            if (standaloneCard) {
+                standaloneCard.remove();
+                window.selectedGalleryIds.delete(id);
+                window._lastRenderFingerprint = window._computeGalleryFingerprint ? window._computeGalleryFingerprint() : '';
+                window.updateGallerySelectionUI?.();
+            } else {
+                window._lastRenderFingerprint = '';
+                await window.renderGallery();
+            }
             window.renderDashboard?.();
             window.refreshGalleryStackManageModalIfOpen?.();
             await window.autoSyncClosedStallsToPatrol(true); // 🌟 照片被取消/刪除，立即撤銷剔檔中的 0
@@ -1563,7 +1577,9 @@ let cardsHtml = '';
                     </div>`;
             });
 
+            const prevTrashScroll = container.scrollTop;
             container.innerHTML = groupedHtml.join('');
+            if (prevTrashScroll > 0) container.scrollTop = prevTrashScroll;
             window.safeCreateIcons({ root: container });
 
             if (expandedItemsToHydrate.length > 0) {
@@ -1817,6 +1833,7 @@ window.updateModalEarlyCloseBtnUI = () => {
 
             const editTs = Date.now();
             const oldTitle = item.title || '無標題';
+            const oldTime = item.time || '12:00';
             const isRenamed = oldTitle !== newTitle;
             
 item.title = newTitle;
@@ -1848,8 +1865,11 @@ if (navigator.onLine && currentUser && db) {
       window.writeGalleryLog('修改圖片', logTarget, logDetail);
 
 $('galleryItemEditModal')?.remove();
-      window._lastRenderFingerprint = '';
-      window.renderGallery();
+      const patchedInPlace = window._tryPatchStandaloneGalleryCard ? window._tryPatchStandaloneGalleryCard(item, oldTime) : false;
+      if (!patchedInPlace) {
+          window._lastRenderFingerprint = '';
+          window.renderGallery();
+      }
       window.renderDashboard?.();
       window.refreshGalleryStackManageModalIfOpen?.();
       await window.autoSyncClosedStallsToPatrol(true);
@@ -1859,11 +1879,52 @@ $('galleryItemEditModal')?.remove();
   window.isGallerySelectMode = false;
   window.selectedGalleryIds = new Set();
 
+  window.applyGallerySelectModeUI = () => {
+      const isSelect = !!window.isGallerySelectMode;
+      const grid = $('galleryGrid');
+      const camSlot = $('galleryCameraSlot');
+      if (camSlot) camSlot.classList.toggle('hidden', isSelect);
+
+      if (grid) {
+          grid.querySelectorAll('.gallery-item-card').forEach(card => {
+              const chk = card.querySelector('.gallery-chk-box');
+              if (chk) chk.classList.toggle('hidden', !isSelect);
+              const pill = card.querySelector('[data-gallery-cat-pill]');
+              if (pill) {
+                  pill.classList.toggle('max-w-[95px]', isSelect);
+                  pill.classList.toggle('ml-auto', isSelect);
+                  pill.classList.toggle('w-full', !isSelect);
+                  pill.classList.toggle('text-center', !isSelect);
+              }
+              const manageIco = card.querySelector('.gallery-stack-manage-ico');
+              if (manageIco) manageIco.classList.toggle('hidden', isSelect);
+              card.querySelectorAll('img[data-item-id]').forEach(img => {
+                  img.draggable = !isSelect;
+              });
+          });
+      }
+
+      const selBtn = $('gallerySelectModeBtn');
+      if (selBtn) {
+          selBtn.className = isSelect
+              ? "order-8 flex-1 min-w-0 h-[24px] bg-blue-600 text-white border border-blue-600 rounded-md flex items-center justify-center gap-1 active:scale-95 text-[11px] font-black transition-all shadow-xs"
+              : "order-8 flex-1 min-w-0 h-[24px] bg-slate-50/90 text-slate-700 hover:bg-slate-100 border border-slate-200/90 rounded-md flex items-center justify-center gap-1 active:scale-95 text-[11px] font-bold transition-all shadow-2xs";
+      }
+      const bar = $('gallerySelectionBar');
+      if (bar) bar.classList.toggle('hidden', !isSelect);
+      window.updateGallerySelectionUI();
+  };
+
   window.toggleGallerySelectMode = () => {
       window.closeAllGalleryFans?.();
       window.isGallerySelectMode = !window.isGallerySelectMode;
       window.selectedGalleryIds.clear();
-      window.renderGallery();
+      const grid = $('galleryGrid');
+      if (grid && grid.querySelector('#galleryCameraSlot')) {
+          window.applyGallerySelectModeUI();
+      } else {
+          window.renderGallery();
+      }
   };
 
 window.toggleSelectGalleryItem = (id, e) => {
@@ -2097,7 +2158,7 @@ window.resetGalleryFanTimer = (stackId) => {
             } else {
                 currentItems.forEach(i => window.selectedGalleryIds.add(i.id));
             }
-            window.renderGallery();
+            window.updateGallerySelectionUI();
         };
 
         window.updateGallerySelectionUI = () => {
@@ -2108,8 +2169,10 @@ window.resetGalleryFanTimer = (stackId) => {
                 const isChecked = ids.length > 0 && ids.every(id => window.selectedGalleryIds.has(id));
                 const chkBox = card.querySelector('.gallery-chk-box');
                 if (chkBox) chkBox.checked = isChecked;
-                card.classList.toggle('ring-2', isChecked);
-                card.classList.toggle('ring-blue-500', isChecked);
+                if (card.dataset.hasAuditWarn !== '1') {
+                    card.classList.toggle('ring-2', isChecked);
+                    card.classList.toggle('ring-blue-500', isChecked);
+                }
             });
         };
 
@@ -2999,66 +3062,134 @@ window.exportGalleryExcelCSV = async () => {
             window._gallerySearchTimer = setTimeout(() => window.renderGallery(), 150);
         };
 
-        window.renderGallery = async () => {
-            const sidebar = $('gallerySidebar'), grid = $('galleryGrid');
-            if (!sidebar || !grid) return;
-            const query = ($('gallerySearchInput')?.value || '').trim().toLowerCase();
-
-            if (window._lastRenderCategory !== currentGalleryCategory) {
-                window._lastRenderCategory = currentGalleryCategory;
-                sidebar.innerHTML = `
-                    <div class="p-1.5 border-b border-slate-200 w-full flex justify-between items-center bg-slate-100">
-                        <span class="text-[12px] font-black text-slate-600">分類</span>
-                        <button onclick="window.openCategoryManager()" class="text-slate-400 hover:text-blue-500 p-0.5"><i data-lucide="settings" class="w-3.5 h-3.5"></i></button>
-                    </div>
-                    ${galleryCategories.map(cat => `<button onclick="window.setGalleryCategory('${window.jsAttr(cat)}')" class="w-full text-center py-1.5 px-0.5 text-[13px] font-black rounded-md transition-colors truncate ${currentGalleryCategory === cat ? 'bg-blue-500 text-white' : 'text-slate-700 hover:bg-slate-200'}">${window.esc(cat)}</button>`).join('')}`;
-                window.safeCreateIcons({ root: sidebar });
+        window._getGalleryDisplayCat = (item) => {
+            const isMorningChicken = /^J-?/i.test((item.title || '').trim()) && ((item.time || '12:00') < '12:00') && (item.category === '營業相' || item.category === '開工-雞相');
+            let cat = isMorningChicken ? '開工-雞相' : ((item.category === '收工' ? '提早收工' : (item.category === '未分類' || !item.category ? '全部' : item.category)));
+            if (item.category === '測溫相' || (item.title && item.title.includes('測溫'))) {
+                const h = parseInt((item.time || '12:00').split(':')[0], 10);
+                cat = h < 12 ? '上午測溫' : '下午測溫';
             }
+            return cat;
+        };
 
+        window._getGalleryFilteredItems = (queryOverride = null) => {
+            const query = queryOverride !== null ? queryOverride : (($('gallerySearchInput')?.value || '').trim().toLowerCase());
             const filtered = galleryItems.filter(item => {
                 if (item.isDeleted) return false;
-                
                 const normCat = item.category === '收工' ? '提早收工' : (item.category === '開工-雞相' ? '營業相' : item.category);
                 if (currentGalleryCategory === '全部') {
                 } else if (currentGalleryCategory === '未導出') {
-                    if (item.isExported) return false; // 🌟 排除已導出的照片，只看未導出！
+                    if (item.isExported) return false;
                 } else if (normCat !== currentGalleryCategory) {
                     return false;
                 }
-
                 if (query) {
                     const t = (item.title || '').toLowerCase();
                     const tm = (item.time || '').toLowerCase();
                     const cat = (normCat || '').toLowerCase();
-
                     const cleanQ = query.replace(/^(?:1-|[rj]-?)/i, '').replace(/^0+/, '');
                     const cleanT = t.replace(/^(?:1-|[rj]-?)/i, '').replace(/^0+/, '');
-
                     const matchTitle = t.includes(query) || (cleanQ && cleanT.includes(cleanQ));
                     const matchTime = tm.includes(query);
                     const matchCat = cat.includes(query);
-
                     if (!matchTitle && !matchTime && !matchCat) return false;
                 }
-
                 return true;
             });
-
             filtered.sort((a, b) => {
                 const timeCompare = (b.time || '00:00').localeCompare(a.time || '00:00');
                 if (timeCompare !== 0) return timeCompare;
                 return (b.createdAt || 0) - (a.createdAt || 0) || (b.id || '').localeCompare(a.id || '');
             });
+            return { filtered, query };
+        };
 
-            const currentFingerprint = JSON.stringify({
+        window._computeGalleryFingerprint = (filteredOverride = null, queryOverride = null) => {
+            let filtered = filteredOverride;
+            let query = queryOverride;
+            if (!filtered) {
+                const res = window._getGalleryFilteredItems();
+                filtered = res.filtered;
+                query = res.query;
+            }
+            return JSON.stringify({
                 cat: currentGalleryCategory,
-                query: query,
-                selectMode: window.isGallerySelectMode,
-                selCount: window.selectedGalleryIds.size,
-                items: filtered.map(i => `${i.id}_${i.title}_${i.time}_${i.category}_${i.updatedAt || 0}_${i.isExported || false}_${window.selectedGalleryIds.has(i.id)}`)
+                query: query || '',
+                items: filtered.map(i => `${i.id}_${i.title}_${i.time}_${i.category}_${i.updatedAt || 0}_${i.isExported || false}`)
             });
+        };
 
-if (window._lastRenderFingerprint === currentFingerprint && grid.children.length > 0) {
+        window._tryPatchStandaloneGalleryCard = (item, oldTime) => {
+            const grid = $('galleryGrid');
+            if (!grid || !item) return false;
+            if ((oldTime || '12:00') !== (item.time || '12:00')) return false;
+            const safeIdSel = (window.CSS && CSS.escape) ? CSS.escape(String(item.id)) : String(item.id).replace(/"/g, '\\"');
+            const card = grid.querySelector(`.gallery-item-card:not(.gallery-stack-card)[data-ids="${safeIdSel}"]`);
+            if (!card) return false;
+
+            const { filtered, query } = window._getGalleryFilteredItems();
+            if (!filtered.some(x => String(x.id) === String(item.id))) return false;
+
+            const newDisplayCat = window._getGalleryDisplayCat(item);
+            const cleanTitle = (item.title || '').trim();
+            if (cleanTitle) {
+                const newGKey = `${newDisplayCat}__${cleanTitle.toUpperCase()}`;
+                const collides = filtered.some(x => String(x.id) !== String(item.id) && (x.title || '').trim() && `${window._getGalleryDisplayCat(x)}__${(x.title || '').trim().toUpperCase()}` === newGKey);
+                if (collides) return false;
+            }
+
+            const titleEl = card.querySelector('[data-gallery-title-text]');
+            if (titleEl) {
+                titleEl.textContent = item.title || '無標題';
+                const isTemp = (item.title && item.title.includes('測溫')) || item.category === '測溫相';
+                titleEl.classList.toggle('text-[10px]', !!isTemp);
+                titleEl.classList.toggle('text-[12px]', !isTemp);
+            }
+            const timeEl = card.querySelector('[data-gallery-time-text]');
+            if (timeEl) timeEl.textContent = item.time || '12:00';
+            const imgEl = card.querySelector(`#gallery-img-${safeIdSel}`);
+            if (imgEl) imgEl.alt = item.title || '圖片';
+            const pillEl = card.querySelector('[data-gallery-cat-pill]');
+            const pillTextEl = card.querySelector('[data-gallery-cat-text]');
+            if (pillEl) {
+                const catColorClass = window.getGalleryCategoryBadgeClass(newDisplayCat);
+                pillEl.className = `inline-flex items-center justify-center h-[22px] text-[12px] font-black px-1.5 rounded-md border leading-none ${window.isGallerySelectMode ? 'max-w-[95px] ml-auto' : 'w-full text-center'} ${catColorClass}`;
+            }
+            if (pillTextEl) pillTextEl.textContent = newDisplayCat;
+
+            window._lastRenderFingerprint = window._computeGalleryFingerprint(filtered, query);
+            return true;
+        };
+
+        window.renderGallery = async () => {
+            const sidebar = $('gallerySidebar'), grid = $('galleryGrid');
+            if (!sidebar || !grid) return;
+
+            const catListSig = galleryCategories.join('|');
+            if (window._lastRenderCategory !== currentGalleryCategory || sidebar.dataset.catListSig !== catListSig) {
+                window._lastRenderCategory = currentGalleryCategory;
+                if (sidebar.dataset.catListSig === catListSig && sidebar.querySelector('[data-gallery-cat]')) {
+                    sidebar.querySelectorAll('[data-gallery-cat]').forEach(btn => {
+                        const isAct = btn.getAttribute('data-gallery-cat') === currentGalleryCategory;
+                        btn.className = `w-full text-center py-1.5 px-0.5 text-[13px] font-black rounded-md transition-colors truncate ${isAct ? 'bg-blue-500 text-white' : 'text-slate-700 hover:bg-slate-200'}`;
+                    });
+                } else {
+                    sidebar.dataset.catListSig = catListSig;
+                    sidebar.innerHTML = `
+                        <div class="p-1.5 border-b border-slate-200 w-full flex justify-between items-center bg-slate-100">
+                            <span class="text-[12px] font-black text-slate-600">分類</span>
+                            <button onclick="window.openCategoryManager()" class="text-slate-400 hover:text-blue-500 p-0.5"><i data-lucide="settings" class="w-3.5 h-3.5"></i></button>
+                        </div>
+                        ${galleryCategories.map(cat => `<button data-gallery-cat="${window.escAttr(cat)}" onclick="window.setGalleryCategory('${window.jsAttr(cat)}')" class="w-full text-center py-1.5 px-0.5 text-[13px] font-black rounded-md transition-colors truncate ${currentGalleryCategory === cat ? 'bg-blue-500 text-white' : 'text-slate-700 hover:bg-slate-200'}">${window.esc(cat)}</button>`).join('')}`;
+                    window.safeCreateIcons({ root: sidebar });
+                }
+            }
+
+            const { filtered, query } = window._getGalleryFilteredItems();
+            const currentFingerprint = window._computeGalleryFingerprint(filtered, query);
+
+            if (window._lastRenderFingerprint === currentFingerprint && grid.children.length > 0) {
+                window.applyGallerySelectModeUI?.();
                 window.retryMissingGalleryThumbs?.();
                 return;
             }
@@ -3095,8 +3226,8 @@ if (window._lastRenderFingerprint === currentFingerprint && grid.children.length
             window._lastRenderFingerprint = currentFingerprint;
 
             window.ensurePersistentCameraInput();
-            const cameraSlotHtml = window.isGallerySelectMode ? '' : `
-                <label for="persistentGalleryCameraInput" onclick="window.preparePersistentCameraInput()" class="relative group bg-white/80 hover:bg-blue-50/60 border-2 border-dashed border-blue-300 hover:border-blue-500 rounded-xl overflow-hidden shadow-xs flex flex-col items-center justify-center cursor-pointer min-h-[125px] h-full active:scale-95 transition-all p-1">
+            const cameraSlotHtml = `
+                <label id="galleryCameraSlot" for="persistentGalleryCameraInput" onclick="window.preparePersistentCameraInput()" class="${window.isGallerySelectMode ? 'hidden' : ''} relative group bg-white/80 hover:bg-blue-50/60 border-2 border-dashed border-blue-300 hover:border-blue-500 rounded-xl overflow-hidden shadow-xs flex flex-col items-center justify-center cursor-pointer min-h-[125px] h-full active:scale-95 transition-all p-1">
                     <div class="w-9 h-9 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center mb-1 group-hover:scale-110 transition-transform">
                         <i data-lucide="camera" class="w-5 h-5"></i>
                     </div>
@@ -3104,15 +3235,7 @@ if (window._lastRenderFingerprint === currentFingerprint && grid.children.length
                 </label>`;
 
 const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100' fill='%23e2e8f0'><rect width='100' height='100'/></svg>";
-            const getItemDisplayCat = (item) => {
-                const isMorningChicken = /^J-?/i.test((item.title || '').trim()) && ((item.time || '12:00') < '12:00') && (item.category === '營業相' || item.category === '開工-雞相');
-                let cat = isMorningChicken ? '開工-雞相' : ((item.category === '收工' ? '提早收工' : (item.category === '未分類' || !item.category ? '全部' : item.category)));
-                if (item.category === '測溫相' || (item.title && item.title.includes('測溫'))) {
-                    const h = parseInt((item.time || '12:00').split(':')[0], 10);
-                    cat = h < 12 ? '上午測溫' : '下午測溫';
-                }
-                return cat;
-            };
+            const getItemDisplayCat = window._getGalleryDisplayCat;
 
             const groupMap = new Map();
             filtered.forEach(item => {
@@ -3154,25 +3277,19 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                         : '';
 
                     return `
-                        <div data-id="${i.id}" data-ids="${i.id}"
-                             onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryItem('${i.id}', event)` : ''}"
+                        <div data-id="${i.id}" data-ids="${i.id}" ${auditWarn ? 'data-has-audit-warn="1"' : ''}
+                             onclick="if(window.isGallerySelectMode){window.toggleSelectGalleryItem('${i.id}', event);}"
                              class="gallery-item-card relative group bg-white ${cardBorderCls} rounded-xl overflow-hidden shadow-xs flex flex-col transition-all cursor-pointer">
                             ${warnBadgeHtml}
                             <div class="px-1 py-0.5 bg-slate-50 border-b border-slate-100 flex justify-between items-center select-none"
-                                 onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryItem('${i.id}', event)` : ''}">
-                                ${window.isGallerySelectMode ? `
-                                    <input type="checkbox" class="gallery-chk-box w-4 h-4 rounded text-blue-600 cursor-pointer pointer-events-none" ${isSelected ? 'checked' : ''}>
-                                    <span class="inline-flex items-center justify-center h-[22px] text-[12px] font-black max-w-[95px] ml-auto px-1.5 rounded-md border leading-none ${catColorClass}">
-                                        <span class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
-                                    </span>
-                                ` : `
-                                    <span class="inline-flex items-center justify-center h-[22px] text-[12px] font-black px-1.5 rounded-md border w-full text-center leading-none ${catColorClass}">
-                                        <span class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
-                                    </span>
-                                `}
+                                 onclick="if(window.isGallerySelectMode){window.toggleSelectGalleryItem('${i.id}', event);}">
+                                <input type="checkbox" class="gallery-chk-box w-4 h-4 rounded text-blue-600 cursor-pointer pointer-events-none ${window.isGallerySelectMode ? '' : 'hidden'}" ${isSelected ? 'checked' : ''}>
+                                <span data-gallery-cat-pill class="inline-flex items-center justify-center h-[22px] text-[12px] font-black px-1.5 rounded-md border leading-none ${window.isGallerySelectMode ? 'max-w-[95px] ml-auto' : 'w-full text-center'} ${catColorClass}">
+                                    <span data-gallery-cat-text class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
+                                </span>
                             </div>
                             <div class="w-full h-20 sm:h-24 bg-slate-100 overflow-hidden relative cursor-pointer" 
-                                 onclick="${!window.isGallerySelectMode ? `window.viewHdImage('${i.id}', event)` : ''}">
+                                 onclick="if(!window.isGallerySelectMode){window.viewHdImage('${i.id}', event);}">
                                 <img id="gallery-img-${i.id}"
                                      data-item-id="${i.id}"
                                      data-thumb-loaded="${thumbSrc ? '1' : '0'}"
@@ -3185,10 +3302,10 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                                      class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                      alt="${window.esc(i.title || '圖片')}">
                                 ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(i.id)}
-                                <span class="absolute bottom-1 left-1 z-10 text-[11px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.5 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${window.esc(i.time || '12:00')}</span>
+                                <span data-gallery-time-text class="absolute bottom-1 left-1 z-10 text-[11px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.5 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${window.esc(i.time || '12:00')}</span>
                             </div>
-                            <div class="px-1.5 h-[24px] flex items-center justify-center bg-white border-t border-slate-100 hover:bg-slate-50 transition-colors cursor-pointer" onclick="${!window.isGallerySelectMode ? `window.openEditGalleryModal('${i.id}', event)` : ''}" title="點擊修改內容">
-                                <span class="${((i.title && i.title.includes('測溫')) || i.category === '測溫相') ? 'text-[10px]' : 'text-[12px]'} font-black text-slate-900 truncate w-full text-center hover:text-blue-600 leading-tight pointer-events-none">${window.esc(i.title || '無標題')}</span>
+                            <div class="px-1.5 h-[24px] flex items-center justify-center bg-white border-t border-slate-100 hover:bg-slate-50 transition-colors cursor-pointer" onclick="if(!window.isGallerySelectMode){window.openEditGalleryModal('${i.id}', event);}" title="點擊修改內容">
+                                <span data-gallery-title-text class="${((i.title && i.title.includes('測溫')) || i.category === '測溫相') ? 'text-[10px]' : 'text-[12px]'} font-black text-slate-900 truncate w-full text-center hover:text-blue-600 leading-tight pointer-events-none">${window.esc(i.title || '無標題')}</span>
                             </div>
                         </div>`;
                 }
@@ -3209,7 +3326,7 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                     : '';
 
                 const stackId = `stack_${groupIdx}`;
-                const colPos = ((window.isGallerySelectMode ? 0 : 1) + groupIdx) % 3;
+                const colPos = (1 + groupIdx) % 3;
                 const n = groupItems.length;
                 const totalSpan = Math.min((n - 1) * 46, 190);
                 const stepX = n > 1 ? totalSpan / (n - 1) : 0;
@@ -3249,33 +3366,27 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                 return `
                     <div id="stack-card-${stackId}"
                          data-id="${topItem.id}"
-                         data-ids="${groupIdsStr}"
-                         onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryGroup('${groupIdsStr}', event)` : ''}"
+                         data-ids="${groupIdsStr}" ${groupAuditWarn ? 'data-has-audit-warn="1"' : ''}
+                         onclick="if(window.isGallerySelectMode){window.toggleSelectGalleryGroup('${groupIdsStr}', event);}"
                          class="gallery-item-card gallery-stack-card relative group bg-white ${cardBorderCls} rounded-xl overflow-visible shadow-xs flex flex-col transition-all cursor-pointer">
                         ${warnBadgeHtml}
                         <div class="px-1 py-0.5 bg-slate-50 border-b border-slate-100 rounded-t-xl flex justify-between items-center select-none"
-                             onclick="${window.isGallerySelectMode ? `window.toggleSelectGalleryGroup('${groupIdsStr}', event)` : ''}">
-                            ${window.isGallerySelectMode ? `
-                                <input type="checkbox" class="gallery-chk-box w-4 h-4 rounded text-blue-600 cursor-pointer pointer-events-none" ${isAllSelected ? 'checked' : ''}>
-                                <span class="inline-flex items-center justify-center h-[22px] text-[12px] font-black max-w-[95px] ml-auto px-1.5 rounded-md border leading-none ${catColorClass}">
-                                    <span class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
-                                </span>
-                            ` : `
-                                <span class="inline-flex items-center justify-center h-[22px] text-[12px] font-black px-1.5 rounded-md border w-full text-center leading-none ${catColorClass}">
-                                    <span class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
-                                </span>
-                            `}
+                             onclick="if(window.isGallerySelectMode){window.toggleSelectGalleryGroup('${groupIdsStr}', event);}">
+                            <input type="checkbox" class="gallery-chk-box w-4 h-4 rounded text-blue-600 cursor-pointer pointer-events-none ${window.isGallerySelectMode ? '' : 'hidden'}" ${isAllSelected ? 'checked' : ''}>
+                            <span data-gallery-cat-pill class="inline-flex items-center justify-center h-[22px] text-[12px] font-black px-1.5 rounded-md border leading-none ${window.isGallerySelectMode ? 'max-w-[95px] ml-auto' : 'w-full text-center'} ${catColorClass}">
+                                <span data-gallery-cat-text class="truncate">${window.esc(displayCat)}</span>${exportedCheck}
+                            </span>
                         </div>
                         <div class="w-full h-20 sm:h-24 bg-slate-100/80 overflow-visible relative cursor-pointer"
-                             onclick="${window.isGallerySelectMode ? '' : `window.onStackPhotoClick('${stackId}', '${topItem.id}', event)`}">
+                             onclick="if(!window.isGallerySelectMode){window.onStackPhotoClick('${stackId}', '${topItem.id}', event);}">
                             ${fanItemsHtml}
                             <span class="stack-count-badge absolute top-1 right-1 z-40 bg-slate-900/85 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full border border-white/60 shadow-sm leading-none transition-opacity duration-200 pointer-events-none">
                                 ${n}張
                             </span>
                         </div>
-                        <div class="px-1.5 h-[24px] flex items-center justify-center gap-0.5 bg-white border-t border-slate-100 rounded-b-xl hover:bg-indigo-50/70 transition-colors cursor-pointer" onclick="${!window.isGallerySelectMode ? `window.openGalleryStackManageModal('${window.jsAttr(groupIdsStr)}', event)` : ''}" title="點擊管理這疊 ${n} 張相片（個別修改／刪除）">
+                        <div class="px-1.5 h-[24px] flex items-center justify-center gap-0.5 bg-white border-t border-slate-100 rounded-b-xl hover:bg-indigo-50/70 transition-colors cursor-pointer" onclick="if(!window.isGallerySelectMode){window.openGalleryStackManageModal('${window.jsAttr(groupIdsStr)}', event);}" title="點擊管理這疊 ${n} 張相片（個別修改／刪除）">
                             <span class="${((topItem.title && topItem.title.includes('測溫')) || topItem.category === '測溫相') ? 'text-[10px]' : 'text-[12px]'} font-black text-slate-900 truncate flex-1 text-center hover:text-indigo-600 leading-tight pointer-events-none">${window.esc(topItem.title || '無標題')}</span>
-                            ${!window.isGallerySelectMode ? `<i data-lucide="sliders-horizontal" class="w-3 h-3 text-slate-400 shrink-0 pointer-events-none"></i>` : ''}
+                            <i data-lucide="sliders-horizontal" class="gallery-stack-manage-ico w-3 h-3 text-slate-400 shrink-0 pointer-events-none ${window.isGallerySelectMode ? 'hidden' : ''}"></i>
                         </div>
                     </div>`;
             });
@@ -3316,17 +3427,8 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                 const workers = Math.min(6, needThumbs.length);
                 for (let w = 0; w < workers; w++) runWorker();
             }
-window.safeCreateIcons({ root: grid });
-
-            const selBtn = $('gallerySelectModeBtn');
-            if (selBtn) {
-                selBtn.className = window.isGallerySelectMode 
-                    ? "order-8 flex-1 min-w-0 h-[24px] bg-blue-600 text-white border border-blue-600 rounded-md flex items-center justify-center gap-1 active:scale-95 text-[11px] font-black transition-all shadow-xs"
-                    : "order-8 flex-1 min-w-0 h-[24px] bg-slate-50/90 text-slate-700 hover:bg-slate-100 border border-slate-200/90 rounded-md flex items-center justify-center gap-1 active:scale-95 text-[11px] font-bold transition-all shadow-2xs";
-            }
-const bar = $('gallerySelectionBar');
-            if (bar) bar.classList.toggle('hidden', !window.isGallerySelectMode);
-            window.updateGallerySelectionUI();
+            window.safeCreateIcons({ root: grid });
+            window.applyGallerySelectModeUI();
         };
 
         window.retryMissingGalleryThumbs = () => {
@@ -4202,14 +4304,20 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
 
             const stallCheck = window.checkGalleryStallExists(currentPrefix, currentCode, currentCategory);
             if (!stallCheck.skipped && !stallCheck.ok && !stallCheck.empty) {
-                hintBox.className = 'opacity-100 min-h-[42px] p-2 rounded-xl text-[11px] font-bold border-2 border-rose-400 bg-rose-50 text-rose-700 flex flex-col justify-center gap-0.5 animate-pop-in';
-                hintBox.innerHTML = `
-                    <div class="flex items-center"><i data-lucide="ban" class="w-3.5 h-3.5 mr-1 text-rose-600 shrink-0"></i> 檔主查核查無此檔：<span class="font-mono font-black text-rose-700 ml-0.5">${window.esc(stallCheck.fullCode)}</span></div>
-                    <div class="text-[10px] text-rose-600 font-bold pl-4.5">此檔號不存在，無法上傳，請修改名稱</div>`;
-                window.safeCreateIcons({ root: hintBox });
+                const errSig = `missing:${stallCheck.fullCode}`;
+                const wasMissing = String(hintBox.dataset.hintSig || '').startsWith('missing:');
+                if (hintBox.dataset.hintSig !== errSig) {
+                    hintBox.dataset.hintSig = errSig;
+                    hintBox.className = `opacity-100 min-h-[42px] p-2 rounded-xl text-[11px] font-bold border-2 border-rose-400 bg-rose-50 text-rose-700 flex flex-col justify-center gap-0.5 ${wasMissing ? '' : 'animate-pop-in'}`;
+                    hintBox.innerHTML = `
+                        <div class="flex items-center"><i data-lucide="ban" class="w-3.5 h-3.5 mr-1 text-rose-600 shrink-0"></i> 檔主查核查無此檔：<span class="font-mono font-black text-rose-700 ml-0.5">${window.esc(stallCheck.fullCode)}</span></div>
+                        <div class="text-[10px] text-rose-600 font-bold pl-4.5">此檔號不存在，無法上傳，請修改名稱</div>`;
+                    window.safeCreateIcons({ root: hintBox });
+                }
                 window.updateBatchUploadBtnState?.();
                 return;
             }
+            hintBox.dataset.hintSig = '';
 
             const isManualNonClosingCategory = ['營業相', '開工-雞相', '測溫相'].includes(currentCategory) || isCategoryLocked;
 

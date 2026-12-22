@@ -18,13 +18,19 @@ window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], lo
         };
         window._cfRenderStatusCache = null;
 
+        window._cfSearchTimer = null;
         window.setCleanerFlowSearch = (val) => {
             window._cfState.searchQuery = String(val || '');
             const inp = document.getElementById('cfSearchInput');
             if (inp && inp.value !== window._cfState.searchQuery) inp.value = window._cfState.searchQuery;
             const clr = document.getElementById('cfSearchClearBtn');
             if (clr) clr.classList.toggle('hidden', !window._cfState.searchQuery.trim());
-            window.renderCleanerFlowModal();
+            clearTimeout(window._cfSearchTimer);
+            if (!window._cfState.searchQuery.trim()) {
+                window.renderCleanerFlowModal();
+            } else {
+                window._cfSearchTimer = setTimeout(() => window.renderCleanerFlowModal(), 150);
+            }
         };
 
         window.saveCleanerFlowData = () => {
@@ -306,6 +312,7 @@ window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], lo
 
                 const blockTouchScroll = (ev) => { if (active) ev.preventDefault(); };
 
+                let dragMoveRaf = 0;
                 const onMove = (ev) => {
                     if (ev.pointerId !== pointerId) return;
                     lastX = ev.clientX;
@@ -322,25 +329,31 @@ window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], lo
 
                     if (!active || !ghost) return;
                     ev.preventDefault();
-                    const dx = (lastX - offX) - originLeft;
-                    const dy = (lastY - offY) - originTop;
-                    ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.06) rotate(-1.5deg)`;
+                    if (dragMoveRaf) return;
+                    dragMoveRaf = requestAnimationFrame(() => {
+                        dragMoveRaf = 0;
+                        if (!active || !ghost) return;
+                        const dx = (lastX - offX) - originLeft;
+                        const dy = (lastY - offY) - originTop;
+                        ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.06) rotate(-1.5deg)`;
 
-                    const under = document.elementFromPoint(lastX, lastY);
-                    const cell = under?.closest('[data-cf-drop-date]') || null;
-                    if (cell !== hoveredCell) {
-                        clearCellHighlight(hoveredCell);
-                        if (cell && cell.dataset.cfDropDate !== fromDate) {
-                            cell.style.transition = 'transform 150ms, box-shadow 150ms';
-                            cell.style.boxShadow = '0 0 0 2.5px #0d9488, inset 0 0 0 240px rgba(20, 184, 166, 0.13)';
-                            cell.style.transform = 'scale(1.015)';
+                        const under = document.elementFromPoint(lastX, lastY);
+                        const cell = under?.closest('[data-cf-drop-date]') || null;
+                        if (cell !== hoveredCell) {
+                            clearCellHighlight(hoveredCell);
+                            if (cell && cell.dataset.cfDropDate !== fromDate) {
+                                cell.style.transition = 'transform 150ms, box-shadow 150ms';
+                                cell.style.boxShadow = '0 0 0 2.5px #0d9488, inset 0 0 0 240px rgba(20, 184, 166, 0.13)';
+                                cell.style.transform = 'scale(1.015)';
+                            }
+                            hoveredCell = cell;
                         }
-                        hoveredCell = cell;
-                    }
+                    });
                 };
 
                 const cleanupListeners = () => {
                     if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+                    if (dragMoveRaf) { cancelAnimationFrame(dragMoveRaf); dragMoveRaf = 0; }
                     window.removeEventListener('pointermove', onMove);
                     window.removeEventListener('pointerup', onUp);
                     window.removeEventListener('pointercancel', onUp);
@@ -914,11 +927,15 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
 
             const bodyEl = card.querySelector('#cfModalBody');
             if (bodyEl) {
-                const prevScroll = bodyEl.scrollTop;
-                bodyEl.innerHTML = `${searchResultHtml}${overdueBannerHtml}${mainBodyHtml}`;
-                bodyEl.scrollTop = prevScroll;
-                if (window.lucide) lucide.createIcons({ root: bodyEl });
-                window.initCleanerFlowDrag(bodyEl);
+                const nextBodyHtml = `${searchResultHtml}${overdueBannerHtml}${mainBodyHtml}`;
+                if (bodyEl.dataset.renderSig !== nextBodyHtml) {
+                    const prevScroll = bodyEl.scrollTop;
+                    bodyEl.dataset.renderSig = nextBodyHtml;
+                    bodyEl.innerHTML = nextBodyHtml;
+                    bodyEl.scrollTop = prevScroll;
+                    if (window.lucide) lucide.createIcons({ root: bodyEl });
+                    window.initCleanerFlowDrag(bodyEl);
+                }
 
                 if (window._cfJustDropped && (Date.now() - window._cfJustDropped.at) < 1200) {
                     const { taskId, dateStr } = window._cfJustDropped;

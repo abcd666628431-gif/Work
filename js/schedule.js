@@ -708,17 +708,20 @@
             if (codeEl) codeEl.textContent = target.code;
             if (metaEl) metaEl.textContent = `${target.time} (上${target.work}·休${target.rest})`;
 
-            document.querySelectorAll('#csRosterTableBody td[data-date][data-member]').forEach(td => {
-                const dStr = td.dataset.date;
-                const mName = td.dataset.member;
-                const sId = window.csWeeklyRosterStore?.[dStr]?.[mName] || '';
-                if (sId === target.id) {
-                    const isToday = td.dataset.isToday === 'true';
-                    const { cellBg, cellContent } = window.getCsRosterCellRenderData(sId, isToday, presets);
-                    td.className = `p-1 border-r border-slate-200 cursor-pointer hover:bg-indigo-50/40 select-none align-middle h-[54px] transition-colors ${cellBg}`;
-                    td.innerHTML = cellContent;
-                }
-            });
+            clearTimeout(window._csPresetCellsTimer);
+            window._csPresetCellsTimer = setTimeout(() => {
+                document.querySelectorAll('#csRosterTableBody td[data-date][data-member]').forEach(td => {
+                    const dStr = td.dataset.date;
+                    const mName = td.dataset.member;
+                    const sId = window.csWeeklyRosterStore?.[dStr]?.[mName] || '';
+                    if (sId === target.id) {
+                        const isToday = td.dataset.isToday === 'true';
+                        const { cellBg, cellContent } = window.getCsRosterCellRenderData(sId, isToday, presets);
+                        td.className = `p-1 border-r border-slate-200 cursor-pointer hover:bg-indigo-50/40 select-none align-middle h-[54px] transition-colors ${cellBg}`;
+                        td.innerHTML = cellContent;
+                    }
+                });
+            }, 150);
         };
 
 
@@ -1856,8 +1859,11 @@ window.clearCurrentWeekCsRoster = () => {
                     zone.classList.add('drag-over');
                     const afterElement = getDragAfterElement(zone, e.clientY);
                     if (draggedCard) {
-                        if (afterElement == null) zone.appendChild(draggedCard);
-                        else zone.insertBefore(draggedCard, afterElement);
+                        if (afterElement == null) {
+                            if (zone.lastElementChild !== draggedCard) zone.appendChild(draggedCard);
+                        } else if (draggedCard.nextElementSibling !== afterElement) {
+                            zone.insertBefore(draggedCard, afterElement);
+                        }
                     }
                 });
                 zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
@@ -1936,13 +1942,18 @@ window.openScheduleManager = () => {
         window.updateSchedLiveSyncBadge = (state = 'synced', detail = '') => {
             const el = document.getElementById('schedLiveSyncBadge');
             if (!el) return;
+            const prevState = el.dataset.syncState || '';
+            const prevDetail = el.dataset.syncDetail || '';
+            if (prevState === state && prevDetail === detail) return;
+            el.dataset.syncState = state;
+            el.dataset.syncDetail = detail;
             clearTimeout(window._schedLiveBadgeResetTimer);
             if (state === 'syncing') {
                 el.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-amber-50 text-amber-700 border-amber-200 whitespace-nowrap shrink-0';
-                el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span><span>同步中…</span>';
+                el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span><span>同步中…</span>';
             } else if (state === 'remote') {
                 el.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-sky-50 text-sky-700 border-sky-300 whitespace-nowrap shrink-0';
-                el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-sky-500 animate-ping"></span><span>${window.esc(detail || '對方剛更新')}</span>`;
+                el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span><span>${window.esc(detail || '對方剛更新')}</span>`;
                 window._schedLiveBadgeResetTimer = setTimeout(() => window.updateSchedLiveSyncBadge('synced'), 3200);
             } else if (state === 'offline') {
                 el.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-rose-50 text-rose-600 border-rose-200 whitespace-nowrap shrink-0';
@@ -1969,10 +1980,12 @@ window.openScheduleManager = () => {
             });
             window.updateSchedLiveSyncBadge('syncing');
             clearTimeout(window._schedCellSyncTimers[roleKey]);
+            // 若正在滑鼠拖曳塗抹中，等放開滑鼠再整批一次送出
+            if (window._schedPaintState?.isPainting) return;
             window._schedCellSyncTimers[roleKey] = setTimeout(() => {
                 window._schedCellSyncTimers[roleKey] = null;
                 window.flushScheduleCellSync(roleKey);
-            }, 240);
+            }, 400);
         };
 
         window.flushScheduleCellSync = async (targetRoleKey = null) => {
@@ -2055,15 +2068,113 @@ window.openScheduleManager = () => {
                 document.querySelectorAll(excelSel).forEach(el => targets.add(el));
             });
 
+            targets.forEach(el => el.classList.remove('sched-remote-flash'));
+            if (targets.size > 0) void document.body.offsetWidth;
             targets.forEach(el => {
-                el.classList.remove('sched-remote-flash');
-                void el.offsetWidth;
                 el.classList.add('sched-remote-flash');
                 setTimeout(() => el.classList.remove('sched-remote-flash'), 2400);
             });
 
             const who = actor ? `${actor}剛更新` : '對方剛更新';
             window.updateSchedLiveSyncBadge('remote', `${who} ${parsed.length} 格`);
+        };
+
+        const _tryPatchRemoteCellsInPlace = (isClean, cellKeys = []) => {
+            if (!Array.isArray(cellKeys) || !cellKeys.length) return false;
+            const layout = window.scheduleViewLayout || 'station';
+            if (layout === 'station' && window.SmartSchedUI?.subView === 'cards') return false;
+            if (layout === 'excel') return false;
+
+            const multiStore = isClean ? (cleanMultiDaySchedules || {}) : (csMultiDaySchedules || {});
+            const roleKey = isClean ? 'clean' : 'cs';
+            const pendingMap = window._schedPendingCellOps[roleKey];
+            const inFlightMap = window._schedInFlightCellOps[roleKey];
+            const toM = (t) => {
+                const m = String(t || '').match(/^(\d{1,2}):(\d{1,2})$/);
+                return m ? (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) : -1;
+            };
+
+            const parsed = cellKeys.map(k => {
+                const m = String(k || '').match(/^(\d{4}-\d{2}-\d{2})_(.+)_(\d{2}:\d{2})_(\d{2}:\d{2})$/);
+                return m ? { key: k, dateStr: m[1], locId: m[2], start: m[3], end: m[4] } : null;
+            }).filter(Boolean);
+            if (!parsed.length) return false;
+
+            const matchedPairs = [];
+            for (const item of parsed) {
+                const sel = `.grid-input-display[data-date="${item.dateStr}"][data-loc="${item.locId}"][data-start="${item.start}"][data-end="${item.end}"]`;
+                let displayDiv = document.querySelector(sel);
+                if (!displayDiv) {
+                    const td = document.querySelector(`td[data-date="${item.dateStr}"][data-loc="${item.locId}"][data-start="${item.start}"][data-end="${item.end}"]`);
+                    const disps = td ? td.querySelectorAll('.grid-input-display') : [];
+                    if (disps.length === 1) displayDiv = disps[0];
+                }
+                if (!displayDiv) return false;
+                matchedPairs.push({ item, displayDiv });
+            }
+
+            const touchedDates = new Set();
+            const touchedTracks = new Set();
+            window._tempGridValues = window._tempGridValues || {};
+
+            matchedPairs.forEach(({ item, displayDiv }) => {
+                const { key, dateStr, locId, start, end } = item;
+                touchedDates.add(dateStr);
+                touchedTracks.add(`${dateStr}||${locId}`);
+
+                let joinedVal = '';
+                if (pendingMap && pendingMap.has(key)) {
+                    joinedVal = pendingMap.get(key).rawVal;
+                } else if (inFlightMap && inFlightMap.has(key)) {
+                    joinedVal = inFlightMap.get(key).rawVal;
+                } else {
+                    const pS = toM(start);
+                    let pE = toM(end);
+                    if (pE <= pS) pE += 1440;
+                    const dayArr = Array.isArray(multiStore[dateStr]) ? multiStore[dateStr] : [];
+                    const names = [];
+                    dayArr.forEach(s => {
+                        if (!s || s.locationId !== locId || !s.name) return;
+                        const sS = toM(s.start);
+                        let sE = toM(s.end);
+                        if (sE <= sS) sE += 1440;
+                        if (sS < pE && sE > pS && !names.includes(s.name)) {
+                            names.push(s.name);
+                        }
+                    });
+                    joinedVal = names.join('\n');
+                }
+
+                window._tempGridValues[key] = joinedVal;
+                const minRows = window.getLocMinRows ? window.getLocMinRows(locId) : 1;
+                const lineList = joinedVal ? joinedVal.split('\n').filter(Boolean) : [];
+                const needRows = Math.max(minRows, lineList.length);
+                displayDiv.innerHTML = window.renderCellLinesHtml(joinedVal, locId, dateStr, start, end, needRows);
+
+                if (isClean) {
+                    const hostCell = displayDiv.closest('td[data-loc][data-date]');
+                    if (hostCell) {
+                        const reqMin = (locId === 'pt_4') ? 2 : ((locId === 'pt_6' || locId === 'pt_7') ? 0 : 1);
+                        if (lineList.length < reqMin) {
+                            hostCell.classList.add('border-2', 'border-red-300/90', 'bg-red-50/30');
+                            hostCell.classList.remove('bg-white');
+                        } else {
+                            hostCell.classList.remove('border-2', 'border-red-300/90', 'bg-red-50/30');
+                            hostCell.classList.add('bg-white');
+                        }
+                    }
+                }
+            });
+
+            touchedTracks.forEach(tk => {
+                const [dStr, locId] = tk.split('||');
+                window.syncLocTrackRows?.(dStr, locId);
+            });
+            touchedDates.forEach(dStr => {
+                window.refreshRightExcelStationPane?.(dStr);
+            });
+            window.SmartSchedUI?.scheduleBannerRefresh?.();
+            return true;
         };
 
         window.applyRemoteScheduleUpdate = (isClean, lastCellEdit = null) => {
@@ -2077,22 +2188,27 @@ window.openScheduleManager = () => {
                 return;
             }
 
-            // 以最新雲端資料為基底重建暫存格，並保留本機「傳送中＋待送出」的逐格點擊，杜絕互相覆蓋與閃回
-            window._tempGridValues = {};
-            window._seededTempDates = {};
-            if (hasLocalOverlay) {
-                const touchedDates = new Set();
-                if (inFlightMap) inFlightMap.forEach(op => touchedDates.add(op.dateStr));
-                if (pendingMap) pendingMap.forEach(op => touchedDates.add(op.dateStr));
-                touchedDates.forEach(dStr => window.ensureDateSeededInTempGrid?.(dStr));
-                if (inFlightMap) inFlightMap.forEach((op, cellKey) => { window._tempGridValues[cellKey] = op.rawVal; });
-                if (pendingMap) pendingMap.forEach((op, cellKey) => { window._tempGridValues[cellKey] = op.rawVal; });
-            } else {
-                window._tempGridValues = null;
-                window._hasUnsavedGridEdits = false;
-            }
+            // 優先原地只更新變動的那幾格，完全不重繪整張表格、不重啟按鈕動畫
+            const patchedInPlace = (lastCellEdit && Array.isArray(lastCellEdit.cells) && lastCellEdit.cells.length > 0)
+                ? _tryPatchRemoteCellsInPlace(isClean, lastCellEdit.cells)
+                : false;
 
-            window.renderScheduleManager(true);
+            if (!patchedInPlace) {
+                window._tempGridValues = {};
+                window._seededTempDates = {};
+                if (hasLocalOverlay) {
+                    const touchedDates = new Set();
+                    if (inFlightMap) inFlightMap.forEach(op => touchedDates.add(op.dateStr));
+                    if (pendingMap) pendingMap.forEach(op => touchedDates.add(op.dateStr));
+                    touchedDates.forEach(dStr => window.ensureDateSeededInTempGrid?.(dStr));
+                    if (inFlightMap) inFlightMap.forEach((op, cellKey) => { window._tempGridValues[cellKey] = op.rawVal; });
+                    if (pendingMap) pendingMap.forEach((op, cellKey) => { window._tempGridValues[cellKey] = op.rawVal; });
+                } else {
+                    window._tempGridValues = null;
+                    window._hasUnsavedGridEdits = false;
+                }
+                window.renderScheduleManager(true);
+            }
 
             if (lastCellEdit && lastCellEdit.ts && lastCellEdit.ts > (window._lastAppliedRemoteEditTs || 0)) {
                 window._lastAppliedRemoteEditTs = lastCellEdit.ts;
@@ -2104,6 +2220,18 @@ window.openScheduleManager = () => {
 
         if (!window._schedLiveFlushBound) {
             window._schedLiveFlushBound = true;
+            const _flushAfterPaintUp = () => {
+                ['cs', 'clean'].forEach(rk => {
+                    if (window._schedPendingCellOps?.[rk]?.size > 0 && !window._schedCellSyncTimers?.[rk]) {
+                        window._schedCellSyncTimers[rk] = setTimeout(() => {
+                            window._schedCellSyncTimers[rk] = null;
+                            window.flushScheduleCellSync(rk);
+                        }, 180);
+                    }
+                });
+            };
+            window.addEventListener('mouseup', _flushAfterPaintUp);
+            window.addEventListener('touchend', _flushAfterPaintUp);
             window.addEventListener('pagehide', () => {
                 window.flushScheduleCellSync?.('cs');
                 window.flushScheduleCellSync?.('clean');
@@ -5224,19 +5352,9 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
                     drawerEl.classList.toggle('flex', showDrawerNow);
                     drawerEl.classList.toggle('hidden', !showDrawerNow);
                 }
-                if (drawerInner) {
-                    const prevListEl = drawerInner.querySelector('[data-drawer-scroll-list="1"]');
-                    const prevDrawerScroll = prevListEl ? prevListEl.scrollTop : drawerInner.scrollTop;
-                    drawerInner.className = `${drawerWidthCls} bg-[#f4f1ea]/95 backdrop-blur-xs border-r-2 border-slate-300 shadow-2xl flex flex-col h-full overflow-hidden transition-[width] duration-150`;
-                    drawerInner.innerHTML = drawerInnerHtml;
-                    const nextListEl = drawerInner.querySelector('[data-drawer-scroll-list="1"]');
-                    if (nextListEl) nextListEl.scrollTop = prevDrawerScroll;
-                }
-
-                const bannerHost = document.getElementById('schedSharedBannerHost');
-                if (bannerHost && window.SmartSchedUI) {
-                    bannerHost.innerHTML = window.SmartSchedUI.buildSharedBannerHtml(layoutMode);
-                    if (window.lucide) lucide.createIcons({ root: bannerHost });
+                if (window.SmartSchedUI) {
+                    window.SmartSchedUI.refreshLeftDrawerOnly?.();
+                    window.SmartSchedUI.refreshSharedBannerOnly?.(false);
                 }
 
                 const drawerOffsetCls = showDrawerNow ? 'ml-[38px]' : '';
@@ -5250,7 +5368,6 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
                 }
                 if (window.lucide) {
                     lucide.createIcons({ root: existingGridArea });
-                    if (drawerInner) lucide.createIcons({ root: drawerInner });
                 }
             } else {
                 list.innerHTML = `
@@ -5357,7 +5474,9 @@ const newScrollArea = document.getElementById('scheduleGridScrollArea');
                 };
 
                 applyAnchoredScroll();
-                requestAnimationFrame(applyAnchoredScroll);
+                if (newScrollArea.clientHeight === 0) {
+                    requestAnimationFrame(applyAnchoredScroll);
+                }
 
                 if (!newScrollArea._scrollTrackBound) {
                     newScrollArea._scrollTrackBound = true;

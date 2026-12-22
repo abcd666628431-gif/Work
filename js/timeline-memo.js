@@ -219,7 +219,14 @@ window.updateConveyorBelt = () => {
                 const sig = `a_${status.text}_${pStep}`;
                 if (tEl && tEl.dataset.lastSig !== sig) {
                     tEl.dataset.lastSig = sig;
-                    tEl.innerHTML = `<span class="text-green-600 font-bold flex items-center"><svg class="w-3.5 h-3.5 mr-1.5 shrink-0 transform -rotate-90 drop-shadow-sm" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="none" stroke="#dcfce7" stroke-width="16"></circle><circle cx="50" cy="50" r="40" fill="none" stroke="#16a34a" stroke-width="16" stroke-dasharray="251.2" stroke-dashoffset="${(251.2 * pStep / 100).toFixed(1)}" stroke-linecap="round"></circle></svg>當前任務 (${status.text.replace('進行中 (', '').replace(')', '')})</span>`;
+                    const txtSpan = tEl.querySelector('[data-tl-active-txt]');
+                    const arcEl = tEl.querySelector('[data-tl-active-arc]');
+                    if (txtSpan && arcEl) {
+                        arcEl.setAttribute('stroke-dashoffset', (251.2 * pStep / 100).toFixed(1));
+                        txtSpan.textContent = `當前任務 (${status.text.replace('進行中 (', '').replace(')', '')})`;
+                    } else {
+                        tEl.innerHTML = `<span class="text-green-600 font-bold flex items-center"><svg class="w-3.5 h-3.5 mr-1.5 shrink-0 transform -rotate-90 drop-shadow-sm" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="none" stroke="#dcfce7" stroke-width="16"></circle><circle data-tl-active-arc cx="50" cy="50" r="40" fill="none" stroke="#16a34a" stroke-width="16" stroke-dasharray="251.2" stroke-dashoffset="${(251.2 * pStep / 100).toFixed(1)}" stroke-linecap="round"></circle></svg><span data-tl-active-txt>當前任務 (${status.text.replace('進行中 (', '').replace(')', '')})</span></span>`;
+                    }
                 }
                 prev = now;
             });
@@ -227,13 +234,19 @@ window.updateConveyorBelt = () => {
             document.querySelectorAll('.conveyor-task').forEach(w => {
                 const status = calculateTaskStatus(w.dataset.start, w.dataset.end); if (status.state !== 'waiting') { needReRender = true; return; }
                 const st = parseTime(w.dataset.start);
-                const nextMargin = `${Math.min(8 + Math.max(0, (st - prev) / 60000) * 0.1, 16).toFixed(1)}px`;
+                const targetMarginNum = Math.round(Math.min(8 + Math.max(0, (st - prev) / 60000) * 0.1, 16));
+                const nextMargin = `${targetMarginNum}px`;
                 if (w.style.marginTop !== nextMargin) w.style.marginTop = nextMargin;
                 const tEl = w.querySelector('.time-text');
                 const sig = `w_${status.text}`;
                 if (tEl && tEl.dataset.lastSig !== sig) {
                     tEl.dataset.lastSig = sig;
-                    tEl.innerHTML = `<span class="text-amber-600 font-bold flex items-center"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5 mr-1 shrink-0"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>⏳ ${status.text.replace('未開始 (', '還有 ').replace('後)', '')} 到來</span>`;
+                    const txtSpan = tEl.querySelector('[data-tl-wait-txt]');
+                    if (txtSpan) {
+                        txtSpan.textContent = `⏳ ${status.text.replace('未開始 (', '還有 ').replace('後)', '')} 到來`;
+                    } else {
+                        tEl.innerHTML = `<span class="text-amber-600 font-bold flex items-center"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5 mr-1 shrink-0"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg><span data-tl-wait-txt>⏳ ${status.text.replace('未開始 (', '還有 ').replace('後)', '')} 到來</span></span>`;
+                    }
                 }
                 prev = st;
             });
@@ -250,16 +263,27 @@ window.updateClockUI = () => {
             const now = window.getNow(), timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
             if (onTimeline) {
                 const clockEl = $('tlBigClock'), dateEl = $('tlBigDate');
-                if (clockEl) clockEl.textContent = timeStr;
-                if (dateEl) dateEl.textContent = now.toLocaleDateString('zh-TW', { year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'long' });
+                if (clockEl && clockEl.textContent !== timeStr) clockEl.textContent = timeStr;
+                const dKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+                if (dateEl && dateEl.dataset.dateKey !== dKey) {
+                    dateEl.dataset.dateKey = dKey;
+                    dateEl.textContent = now.toLocaleDateString('zh-TW', { year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'long' });
+                }
                 window.updateCurrentTimeIndicator();
             }
             if (onMap || onColdRoom) {
-                document.querySelectorAll('.sync-clock-display').forEach(el => el.textContent = timeStr);
-                document.querySelectorAll('.sim-restore-btn').forEach(b => b.classList.toggle('hidden', timeOffset === 0 && !isFastForwarding));
+                const hideRestore = timeOffset === 0 && !isFastForwarding;
+                const scopeRoot = onMap ? $('mapPage') : $('coldRoomPage');
+                if (scopeRoot) {
+                    scopeRoot.querySelectorAll('.sync-clock-display').forEach(el => {
+                        if (el.textContent !== timeStr) el.textContent = timeStr;
+                    });
+                    scopeRoot.querySelectorAll('.sim-restore-btn').forEach(b => b.classList.toggle('hidden', hideRestore));
+                }
             }
             if (onClosing && $('currentTimeBadge')) {
-                $('currentTimeBadge').textContent = `現在時間：${pad(now.getHours())}:${pad(now.getMinutes())}`;
+                const nextBadge = `現在時間：${pad(now.getHours())}:${pad(now.getMinutes())}`;
+                if ($('currentTimeBadge').textContent !== nextBadge) $('currentTimeBadge').textContent = nextBadge;
             }
         };
 
@@ -296,19 +320,29 @@ window.updateCurrentTimeIndicator = (force = false) => {
                 window._tlScrollRaf = 0;
                 const page = $('timelinePage'), c = $('uncompleted-indicator-container'), cnt = $('uncompleted-count'), h = $('timelineStickyHeader');
                 if (!page || !c || !cnt) return;
+                // 先集中完成所有幾何讀取，再一次性寫入樣式，避免讀寫交替觸發同步重排
                 const headerBottom = h ? h.getBoundingClientRect().bottom : (page.getBoundingClientRect().top + 88);
-                if (h) c.style.top = `${h.offsetHeight + 6}px`;
+                const nextTopPx = h ? `${h.offsetHeight + 6}px` : null;
                 let hidden = 0;
-                page.querySelectorAll('.timeline-wrapper').forEach(w => {
+                const wrappers = page.querySelectorAll('.timeline-wrapper');
+                for (let i = 0; i < wrappers.length; i++) {
+                    const w = wrappers[i];
                     if (!taskCompletionState[w.dataset.taskId]) {
                         const card = w.querySelector('.timeline-card');
                         if (card && card.getBoundingClientRect().bottom < headerBottom) hidden++;
                     }
-                });
-                cnt.textContent = hidden;
-                c.classList.toggle('opacity-0', hidden === 0);
-                c.classList.toggle('pointer-events-none', hidden === 0);
-                c.classList.toggle('-translate-y-2', hidden === 0);
+                }
+                if (nextTopPx !== null && c.style.top !== nextTopPx) c.style.top = nextTopPx;
+                const hiddenStr = String(hidden);
+                if (cnt.textContent !== hiddenStr) cnt.textContent = hiddenStr;
+                const shouldHide = hidden === 0;
+                const hideFlag = shouldHide ? '1' : '0';
+                if (c.dataset.indHidden !== hideFlag) {
+                    c.dataset.indHidden = hideFlag;
+                    c.classList.toggle('opacity-0', shouldHide);
+                    c.classList.toggle('pointer-events-none', shouldHide);
+                    c.classList.toggle('-translate-y-2', shouldHide);
+                }
             });
         };
 
@@ -331,16 +365,70 @@ window.updateCurrentTimeIndicator = (force = false) => {
         window.renderTimeline = (scrollToCenter = false) => {
             const container = $('timelineContainer'); if (!container) return; window.updateClockUI();
             let tasks = [...dailyScheduleData].sort((a, b) => parseTime(a.start) - parseTime(b.start)), now = window.getNow().getTime();
-            if (!tasks.length) { container.innerHTML = '<div class="flex flex-col items-center justify-center pt-24 pb-32 text-slate-400"><i data-lucide="party-popper" class="w-16 h-16 mb-4 text-green-500 opacity-80"></i><span class="text-base font-black tracking-widest text-slate-600">目前沒有任何任務</span></div>'; if (window.lucide) lucide.createIcons({ root: container }); return; }
+            if (!tasks.length) {
+                if (container.dataset.tlSig !== '__empty__') {
+                    container.dataset.tlSig = '__empty__';
+                    container.innerHTML = '<div class="flex flex-col items-center justify-center pt-24 pb-32 text-slate-400"><i data-lucide="party-popper" class="w-16 h-16 mb-4 text-green-500 opacity-80"></i><span class="text-base font-black tracking-widest text-slate-600">目前沒有任何任務</span></div>';
+                    if (window.lucide) lucide.createIcons({ root: container });
+                }
+                return;
+            }
             let targetScrollId = null, minDiff = Infinity;
-            tasks.forEach(t => { const s = parseTime(t.start).getTime(), e = parseTime(t.end).getTime(); if (now >= s && now <= e) { targetScrollId = `tl-task-wrapper-${t.id}`; minDiff = -1; } else if (minDiff !== -1 && Math.min(Math.abs(s - now), Math.abs(e - now)) < minDiff) { minDiff = Math.min(Math.abs(s - now), Math.abs(e - now)); targetScrollId = `tl-task-wrapper-${t.id}`; } });
+            const taskMeta = tasks.map(t => {
+                const s = parseTime(t.start).getTime(), e = parseTime(t.end).getTime();
+                if (now >= s && now <= e) { targetScrollId = `tl-task-wrapper-${t.id}`; minDiff = -1; }
+                else if (minDiff !== -1 && Math.min(Math.abs(s - now), Math.abs(e - now)) < minDiff) { minDiff = Math.min(Math.abs(s - now), Math.abs(e - now)); targetScrollId = `tl-task-wrapper-${t.id}`; }
+                const done = !!taskCompletionState[t.id];
+                const status = calculateTaskStatus(t.start, t.end);
+                return { t, done, status };
+            });
+
+            const scrollTargetToCenter = () => {
+                if (!scrollToCenter || !targetScrollId) return;
+                setTimeout(() => {
+                    const page = $('timelinePage');
+                    const el = $(targetScrollId);
+                    if (page && el) {
+                        window.scrollTo(0, 0);
+                        const pageRect = page.getBoundingClientRect();
+                        const elRect = el.getBoundingClientRect();
+                        const stickyHeader = $('timelineStickyHeader');
+                        const headerOffset = stickyHeader ? stickyHeader.offsetHeight : 60;
+                        const targetScrollTop = page.scrollTop + (elRect.top - pageRect.top) - (page.clientHeight / 2) + (elRect.height / 2) - (headerOffset / 4);
+                        page.scrollTo({
+                            top: Math.max(0, targetScrollTop),
+                            behavior: 'smooth'
+                        });
+                        setTimeout(() => window.handleTimelineScroll?.(), 450);
+                    }
+                }, 250);
+            };
+
+            const tlSig = taskMeta.map(({ t, done, status }) => `${t.id}|${t.start}|${t.end}|${t.title}|${t.group || ''}|${done ? 'done' : status.state}`).join(';;');
+            if (container.dataset.tlSig === tlSig && container.querySelector('.timeline-wrapper')) {
+                taskMeta.forEach(({ t, done, status }) => {
+                    if (!done && status.state === 'overdue') {
+                        const txtEl = document.querySelector(`#tl-task-wrapper-${CSS.escape ? CSS.escape(String(t.id)) : String(t.id)} [data-tl-overdue-txt]`);
+                        const nextTxt = `🔴 已逾時 (${status.text.replace('已結束 (超時 ', '').replace(')', '')})`;
+                        if (txtEl && txtEl.textContent !== nextTxt) txtEl.textContent = nextTxt;
+                    }
+                });
+                window.updateConveyorBelt?.();
+                window.handleTimelineScroll();
+                scrollTargetToCenter();
+                if (!window.conveyorInterval) {
+                    window.conveyorInterval = setInterval(() => { if (!isFastForwarding) window.updateConveyorBelt(); }, 1000);
+                }
+                window.updateCurrentTimeIndicator(true);
+                return;
+            }
+
             let html = '<div class="relative pt-2 pb-[60vh] w-full max-w-full mx-auto flex flex-col overflow-x-clip">'
     + '<div class="absolute left-[24px] top-6 bottom-16 w-[4px] bg-[#d6d0c4] z-0 rounded-full"></div>';
             html += `<div id="uncompleted-indicator-container" class="sticky top-[88px] z-[60] w-0 h-0 overflow-visible transition-all duration-300 opacity-0 pointer-events-none -translate-y-2"><button type="button" onclick="window.scrollToTopUncompleted(event)" class="absolute left-[26px] -translate-x-1/2 top-0 pointer-events-auto bg-red-500 text-white border-2 border-white rounded-full pl-1.5 pr-2 py-1 flex items-center shadow-lg shadow-red-500/40 text-[10px] font-bold hover:bg-red-600 active:scale-95 transition-all whitespace-nowrap"><i data-lucide="arrow-up" class="w-3.5 h-3.5 mr-0.5"></i><span id="uncompleted-count">0</span></button></div>`;
             html += `<div id="nowTimeMarker" class="absolute left-0 right-0 z-0 flex items-center pointer-events-none -translate-y-1/2 transition-all duration-500" style="top:0px; display:none;"><span class="text-blue-600 text-lg font-black shrink-0 -ml-1 drop-shadow-md select-none leading-none">➤</span><div class="flex-1 h-[2px] bg-blue-500/80 shadow-[0_0_8px_rgba(59,130,246,0.8)] border-t border-b border-blue-300"></div></div>`;
             let lastWasStacked = false, prevGapTime = window.getNow();
-            tasks.forEach((t, index) => {
-                const done = taskCompletionState[t.id], status = calculateTaskStatus(t.start, t.end), isLast = index === tasks.length - 1;
+            taskMeta.forEach(({ t, done, status }, index) => {
                 let wStyle = `max-height: 250px; z-index: ${index + 1};`, wClass = 'timeline-wrapper mb-1 relative transition-all duration-500 ease-out';
                 let cClass = '', dotClass = '', tText = '', checkBtn = '', activeLine = '';
                 
@@ -352,13 +440,13 @@ window.updateCurrentTimeIndicator = (force = false) => {
                     checkBtn = `<button onclick="event.stopPropagation(); window.completeTimelineTask('${t.id}', event)" class="w-10 h-10 rounded-full bg-slate-200 text-white flex items-center justify-center shadow-inner z-10 relative hover:bg-slate-300 transition-colors active:scale-90 cursor-pointer" title="點擊取消"><i data-lucide="check" class="w-5 h-5 pointer-events-none"></i></button>`;
                 } else if (status.state === 'overdue') {
                     if (lastWasStacked) wStyle += ` margin-top: -45px;`; lastWasStacked = true; cClass = 'opacity-90 scale-[0.95] border-[#d6d0c4] bg-[#fdfbf7] shadow-sm hover:translate-y-[-10px] hover:shadow-xl transition-all duration-300';
-                    dotClass = 'bg-red-400 w-4 h-4 left-[18px] border-[3px] border-[#fdfbf7]'; tText = `<div class="time-text text-[11px] mt-1.5 tracking-widest"><span class="text-red-500 font-bold opacity-80">🔴 已逾時 (${status.text.replace('已結束 (超時 ', '').replace(')', '')})</span></div>`;
+                    dotClass = 'bg-red-400 w-4 h-4 left-[18px] border-[3px] border-[#fdfbf7]'; tText = `<div class="time-text text-[11px] mt-1.5 tracking-widest"><span data-tl-overdue-txt class="text-red-500 font-bold opacity-80">🔴 已逾時 (${status.text.replace('已結束 (超時 ', '').replace(')', '')})</span></div>`;
                     checkBtn = `<button onclick="event.stopPropagation(); window.completeTimelineTask('${t.id}', event)" class="w-10 h-10 rounded-full bg-white border-2 border-[#d6d0c4] text-slate-400 hover:bg-green-500 hover:text-white hover:border-green-500 transition-all duration-300 flex items-center justify-center shadow-sm active:scale-90 group cursor-pointer z-10 relative"><i data-lucide="check" class="w-5 h-5 pointer-events-none group-hover:scale-110 transition-transform"></i></button>`;
                 } else if (status.state === 'active') {
                     if (lastWasStacked) wStyle += ' margin-top: 15px;'; lastWasStacked = false; wClass += ' active-task';
                     cClass = 'border-blue-400 border-[2px] shadow-xl bg-blue-50 z-20 opacity-100'; dotClass = 'bg-green-500 w-6 h-6 left-[14px] border-[4px] border-[#fdfbf7] shadow-md';
                     const p = Math.min(1, Math.max(0, (now - parseTime(t.start)) / Math.max(1, parseTime(t.end) - parseTime(t.start))));
-                    tText = `<div class="time-text text-[11px] mt-1.5 tracking-widest"><span class="text-green-600 font-bold flex items-center"><svg class="w-3.5 h-3.5 mr-1.5 shrink-0 transform -rotate-90 drop-shadow-sm" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="none" stroke="#dcfce7" stroke-width="16"></circle><circle cx="50" cy="50" r="40" fill="none" stroke="#16a34a" stroke-width="16" stroke-dasharray="251.2" stroke-dashoffset="${251.2 * p}" stroke-linecap="round"></circle></svg>當前任務 (${status.text.replace('進行中 (', '').replace(')', '')})</span></div>`;
+                    tText = `<div class="time-text text-[11px] mt-1.5 tracking-widest"><span class="text-green-600 font-bold flex items-center"><svg class="w-3.5 h-3.5 mr-1.5 shrink-0 transform -rotate-90 drop-shadow-sm" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="none" stroke="#dcfce7" stroke-width="16"></circle><circle data-tl-active-arc cx="50" cy="50" r="40" fill="none" stroke="#16a34a" stroke-width="16" stroke-dasharray="251.2" stroke-dashoffset="${(251.2 * p).toFixed(1)}" stroke-linecap="round"></circle></svg><span data-tl-active-txt>當前任務 (${status.text.replace('進行中 (', '').replace(')', '')})</span></span></div>`;
                     prevGapTime = window.getNow();
                     checkBtn = `<button onclick="event.stopPropagation(); window.completeTimelineTask('${t.id}', event)" class="w-10 h-10 rounded-full bg-white border-2 border-blue-200 text-blue-400 hover:bg-green-500 hover:text-white hover:border-green-500 transition-all duration-300 flex items-center justify-center shadow-sm active:scale-90 group cursor-pointer z-10 relative"><i data-lucide="check" class="w-5 h-5 pointer-events-none group-hover:scale-110 transition-transform"></i></button>`;
                     activeLine = `<div class="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-[2px] bg-green-400 shadow-[0_0_12px_rgba(74,222,128,0.8)] z-0 pointer-events-none rounded-full flex justify-between items-center px-1"><div class="w-2 h-2 rounded-full bg-white shadow-[0_0_8px_rgba(74,222,128,1)]"></div><div class="w-2 h-2 rounded-full bg-white shadow-[0_0_8px_rgba(74,222,128,1)]"></div></div>`;
@@ -366,7 +454,7 @@ window.updateCurrentTimeIndicator = (force = false) => {
                     wClass = 'timeline-wrapper relative transition-all duration-1000 ease-linear conveyor-task';
                     wStyle += ` margin-top: ${Math.min(8 + Math.max(0, (parseTime(t.start) - prevGapTime) / 60000) * 0.1, 16)}px;`;
                     lastWasStacked = false; cClass = 'opacity-85 scale-[0.92] border-[#d6d0c4] bg-white'; dotClass = 'bg-amber-400 w-4 h-4 left-[18px] border-[3px] border-[#fdfbf7]';
-                    tText = `<div class="time-text text-[11px] mt-1.5 tracking-widest"><span class="text-amber-600 font-bold flex items-center"><i data-lucide="clock" class="w-3.5 h-3.5 mr-1 shrink-0"></i>⏳ ${status.text.replace('未開始 (', '還有 ').replace('後)', '')} 到來</span></div>`;
+                    tText = `<div class="time-text text-[11px] mt-1.5 tracking-widest"><span class="text-amber-600 font-bold flex items-center"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5 mr-1 shrink-0"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg><span data-tl-wait-txt>⏳ ${status.text.replace('未開始 (', '還有 ').replace('後)', '')} 到來</span></span></div>`;
                     prevGapTime = parseTime(t.start);
                     checkBtn = `<button onclick="event.stopPropagation(); window.completeTimelineTask('${t.id}', event)" class="w-10 h-10 rounded-full bg-white border-2 border-[#d6d0c4] text-slate-400 hover:bg-green-500 hover:text-white hover:border-green-500 transition-all duration-300 flex items-center justify-center shadow-sm active:scale-95 group cursor-pointer z-10 relative"><i data-lucide="check" class="w-5 h-5 pointer-events-none group-hover:scale-110 transition-transform"></i></button>`;
                 }
@@ -378,38 +466,19 @@ const safeTaskIdAttr = window.escAttr ? window.escAttr(String(t.id)) : window.es
                 const safeEnd = window.esc(t.end || '');
                 html += `<div id="tl-task-wrapper-${safeTaskIdAttr}" class="${wClass}" style="${wStyle}" data-task-id="${safeTaskIdAttr}" data-start="${safeStart}" data-end="${safeEnd}">${activeLine}<div class="absolute top-1/2 -translate-y-1/2 rounded-full z-10 transition-all duration-500 ${dotClass}"></div><div class="timeline-card flex items-stretch rounded-2xl border-2 shadow-sm relative ml-[42px] mr-[3px] ${cClass} overflow-hidden cursor-pointer group/card hover:shadow-md transition-all duration-300" onclick="window.onTimelineCardClick('${safeTaskIdJs}', event)" title="雙擊修改"><div class="flex flex-col items-center justify-center shrink-0 w-[52px] bg-slate-100/50 border-r border-slate-200/60 p-2 text-center select-none"><span class="font-black text-[15px] text-slate-700 tracking-tighter ${done ? 'opacity-50 line-through decoration-slate-400' : ''}">${safeStart}</span><span class="text-[9px] text-slate-400 font-bold mt-0.5 tracking-tighter">${safeEnd}</span></div><div class="flex-1 p-3 min-w-0 flex flex-col justify-center select-none"><div class="flex items-center"><h3 class="font-bold text-slate-800 text-[14px] truncate flex-1 min-w-0 tracking-tight ${done ? 'opacity-50 line-through decoration-slate-400' : ''}" title="${safeTaskTitleAttr}">${grpBadge}${window.esc(t.title)}</h3></div>${tText}</div><div class="shrink-0 flex items-center justify-center pr-2 pl-0">${checkBtn}</div></div></div>`;
             });
-html += '</div>'; container.innerHTML = html;
+html += '</div>';
+            container.dataset.tlSig = tlSig;
+            container.innerHTML = html;
             if (window.lucide) lucide.createIcons({ root: container });
             const page = $('timelinePage');
             if (page && !page.dataset.hasScrollListener) { page.addEventListener('scroll', window.handleTimelineScroll, { passive: true }); page.dataset.hasScrollListener = "true"; }
             window.handleTimelineScroll();
-            if (scrollToCenter && targetScrollId) {
-                setTimeout(() => {
-                    const page = $('timelinePage');
-                    const el = $(targetScrollId);
-                    if (page && el) {
-                        window.scrollTo(0, 0);
-
-                        const pageRect = page.getBoundingClientRect();
-                        const elRect = el.getBoundingClientRect();
-                        const stickyHeader = $('timelineStickyHeader');
-                        const headerOffset = stickyHeader ? stickyHeader.offsetHeight : 60;
-                        
-                        const targetScrollTop = page.scrollTop + (elRect.top - pageRect.top) - (page.clientHeight / 2) + (elRect.height / 2) - (headerOffset / 4);
-
-                        page.scrollTo({
-                            top: Math.max(0, targetScrollTop),
-                            behavior: 'smooth'
-                        });
-                        setTimeout(() => window.handleTimelineScroll?.(), 450);
-                    }
-                }, 250);
-            }
+            scrollTargetToCenter();
             if (timelineUpdateInterval) clearInterval(timelineUpdateInterval);
             if (!window.conveyorInterval) {
                 window.conveyorInterval = setInterval(() => { if (!isFastForwarding) window.updateConveyorBelt(); }, 1000);
             }
-            setTimeout(window.updateCurrentTimeIndicator, 100);
+            setTimeout(() => window.updateCurrentTimeIndicator(true), 100);
         };
 
 
@@ -493,12 +562,9 @@ html += '</div>'; container.innerHTML = html;
             if ($('memoHistoryCount')) $('memoHistoryCount').textContent = historyMemos.length;
 
             if (!isHistory) {
-                if (!activeMemos.length) {
-                    container.innerHTML = '<div class="flex flex-col items-center justify-center py-20 text-slate-400"><i data-lucide="inbox" class="w-12 h-12 mb-3 opacity-30"></i><span class="text-xs font-bold tracking-widest text-center">目前沒有未來的備忘任務</span></div>';
-                    if (window.lucide) lucide.createIcons({ root: container });
-                    return;
-                }
-                container.innerHTML = activeMemos.map(m => {
+                const activeHtml = !activeMemos.length
+                    ? '<div class="flex flex-col items-center justify-center py-20 text-slate-400"><i data-lucide="inbox" class="w-12 h-12 mb-3 opacity-30"></i><span class="text-xs font-bold tracking-widest text-center">目前沒有未來的備忘任務</span></div>'
+                    : activeMemos.map(m => {
                     const safeIdJs = window.jsAttr(String(m.id));
                     const safeDateAttr = window.escAttr(`${m.date || ''}T${m.time || '00:00'}`);
                     return `
@@ -512,7 +578,7 @@ html += '</div>'; container.innerHTML = html;
                             </div>
                             <div class="flex flex-col items-end shrink-0 ml-3">
                                 <div class="flex items-center gap-1.5">
-                                    <button type="button" onclick="window.toggleCompleteMemo('${safeIdJs}', event)" title="標記完成" class="w-8 h-8 rounded-full bg-emerald-50 hover:bg-emerald-500 text-emerald-600 hover:text-white border border-emerald-200 hover:border-emerald-500 flex items-center justify-center shadow-2xs active:scale-90 transition-all cursor-pointer">
+                                    <button type="button" onclick="window.toggleCompleteMemo('${safeIdJs}', event)" title="標記完成" class="w-8 h-8 rounded-full bg-emerald-50 hover:bg-emerald-500 text-emerald-600 hover:text-white border border-emerald-200 hover:border-emerald-500 flex items-center justify-center shadow-2xs active:scale-90 transition-colors cursor-pointer">
                                         <i data-lucide="check" class="w-4 h-4 pointer-events-none"></i>
                                     </button>
                                     <button type="button" onclick="window.deleteMemo('${safeIdJs}'); event.stopPropagation();" title="刪除" class="w-8 h-8 rounded-lg text-slate-400 hover:text-red-500 flex items-center justify-center active:scale-95 bg-slate-50 hover:bg-red-50 border border-slate-200/70 transition-colors cursor-pointer">
@@ -524,22 +590,22 @@ html += '</div>'; container.innerHTML = html;
                         </div>
                     </div>`;
                 }).join('');
-                if (window.lucide) lucide.createIcons({ root: container });
-                window.updateMemoCountdowns();
+                if (container.dataset.renderSig !== `active|${activeHtml}`) {
+                    container.dataset.renderSig = `active|${activeHtml}`;
+                    container.innerHTML = activeHtml;
+                    if (window.lucide) lucide.createIcons({ root: container });
+                }
+                if (activeMemos.length) window.updateMemoCountdowns();
                 return;
             }
 
-            if (!historyMemos.length) {
-                container.innerHTML = '<div class="flex flex-col items-center justify-center py-20 text-slate-400"><i data-lucide="history" class="w-12 h-12 mb-3 opacity-30"></i><span class="text-xs font-bold tracking-widest text-center">尚無已完成的備忘歷史記錄</span></div>';
-                if (window.lucide) lucide.createIcons({ root: container });
-                return;
-            }
-            const clearBarHtml = `
+            const histFullHtml = !historyMemos.length
+                ? '<div class="flex flex-col items-center justify-center py-20 text-slate-400"><i data-lucide="history" class="w-12 h-12 mb-3 opacity-30"></i><span class="text-xs font-bold tracking-widest text-center">尚無已完成的備忘歷史記錄</span></div>'
+                : (`
                 <div class="flex items-center justify-between px-1">
                     <span class="text-[11px] font-bold text-slate-500">已完成共 <span class="font-mono font-black text-emerald-600">${historyMemos.length}</span> 筆</span>
-                    <button type="button" onclick="window.clearCompletedMemoHistory()" class="text-[11px] font-bold text-rose-500 hover:text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 px-2.5 py-1 rounded-lg active:scale-95 transition-all">清空歷史</button>
-                </div>`;
-            const historyCardsHtml = historyMemos.map(m => {
+                    <button type="button" onclick="window.clearCompletedMemoHistory()" class="text-[11px] font-bold text-rose-500 hover:text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 px-2.5 py-1 rounded-lg active:scale-95 transition-colors">清空歷史</button>
+                </div>` + historyMemos.map(m => {
                 const safeIdJs = window.jsAttr(String(m.id));
                 const doneTimeStr = formatMemoDoneTime(m.completedAt);
                 return `
@@ -558,18 +624,21 @@ html += '</div>'; container.innerHTML = html;
                             </div>
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
-                            <button type="button" onclick="window.toggleCompleteMemo('${safeIdJs}', event)" title="還原回進行中" class="w-8 h-8 rounded-lg bg-white hover:bg-blue-50 text-blue-600 border border-blue-200 flex items-center justify-center active:scale-95 transition-all cursor-pointer">
+                            <button type="button" onclick="window.toggleCompleteMemo('${safeIdJs}', event)" title="還原回進行中" class="w-8 h-8 rounded-lg bg-white hover:bg-blue-50 text-blue-600 border border-blue-200 flex items-center justify-center active:scale-95 transition-colors cursor-pointer">
                                 <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 pointer-events-none"></i>
                             </button>
-                            <button type="button" onclick="window.deleteMemo('${safeIdJs}'); event.stopPropagation();" title="永久刪除" class="w-8 h-8 rounded-lg bg-white hover:bg-red-50 text-slate-400 hover:text-red-500 border border-slate-200 flex items-center justify-center active:scale-95 transition-all cursor-pointer">
+                            <button type="button" onclick="window.deleteMemo('${safeIdJs}'); event.stopPropagation();" title="永久刪除" class="w-8 h-8 rounded-lg bg-white hover:bg-red-50 text-slate-400 hover:text-red-500 border border-slate-200 flex items-center justify-center active:scale-95 transition-colors cursor-pointer">
                                 <i data-lucide="trash-2" class="w-3.5 h-3.5 pointer-events-none"></i>
                             </button>
                         </div>
                     </div>
                 </div>`;
-            }).join('');
-            container.innerHTML = clearBarHtml + historyCardsHtml;
-            if (window.lucide) lucide.createIcons({ root: container });
+            }).join(''));
+            if (container.dataset.renderSig !== `history|${histFullHtml}`) {
+                container.dataset.renderSig = `history|${histFullHtml}`;
+                container.innerHTML = histFullHtml;
+                if (window.lucide) lucide.createIcons({ root: container });
+            }
         };
 
 window.updateMemoCountdowns = () => {
@@ -579,8 +648,16 @@ window.updateMemoCountdowns = () => {
                 const dtRaw = String(card.dataset.datetime || '');
                 const dtParts = dtRaw.split('T');
                 const diff = window.hkDateTimeToMs(dtParts[0], dtParts[1]) - nowMs, cdEl = card.querySelector('.memo-countdown'); if (!cdEl) return;
-                if (diff <= 0) { cdEl.textContent = '已過期 / 進行中'; cdEl.className = 'memo-countdown text-[11px] font-bold text-red-500 mt-3 text-right animate-pulse whitespace-nowrap'; }
-                else { const d = Math.floor(diff / 86400000), h = Math.floor((diff % 86400000) / 3600000), m = Math.floor((diff % 3600000) / 60000); cdEl.textContent = `⏳ ${d > 0 ? d + '天 ' : ''}${h}小時 ${m}分`; }
+                if (diff <= 0) {
+                    const nextTxt = '已過期 / 進行中';
+                    const nextCls = 'memo-countdown text-[11px] font-bold text-red-500 mt-3 text-right animate-pulse whitespace-nowrap';
+                    if (cdEl.textContent !== nextTxt) cdEl.textContent = nextTxt;
+                    if (cdEl.className !== nextCls) cdEl.className = nextCls;
+                } else {
+                    const d = Math.floor(diff / 86400000), h = Math.floor((diff % 86400000) / 3600000), m = Math.floor((diff % 3600000) / 60000);
+                    const nextTxt = `⏳ ${d > 0 ? d + '天 ' : ''}${h}小時 ${m}分`;
+                    if (cdEl.textContent !== nextTxt) cdEl.textContent = nextTxt;
+                }
             });
         };
 
@@ -755,9 +832,40 @@ window.setMyDutyViewer = (name) => {
             const today = getNowInputStrs().date;
             const store = window.dutyChecksStore;
             store[today] = store[today] || {};
-            store[today][key] = !store[today][key];
+            const nextChecked = !store[today][key];
+            store[today][key] = nextChecked;
             safeSetLocal('work_cache_duty_checks', store);
             syncConfig('duty_checks', { checks: { [today]: store[today] } }, true);
+
+            const wrap = document.getElementById('myDutyMetroWrap');
+            const nodeEl = wrap ? wrap.querySelector(`[data-duty-key="${CSS.escape(String(key))}"]`) : null;
+            if (nodeEl) {
+                const titleEl = nodeEl.querySelector('[data-duty-title]');
+                const btnEl = nodeEl.querySelector('button[data-duty-dot]');
+                const rippleEl = nodeEl.querySelector('.duty-now-ripple');
+                const isCur = nodeEl.dataset.dutyCur === '1';
+                const isDimPast = nodeEl.dataset.dutyPast === '1';
+                if (titleEl) {
+                    titleEl.classList.toggle('line-through', nextChecked);
+                    titleEl.classList.toggle('decoration-2', nextChecked);
+                }
+                if (rippleEl) rippleEl.classList.toggle('is-done', nextChecked);
+                if (btnEl) {
+                    const dotSizeCls = isCur ? 'w-6 h-6 border-[2.5px]' : 'w-5 h-5 border-[2px]';
+                    const dotCls = nextChecked
+                        ? `${isDimPast ? 'bg-slate-400 border-slate-500' : 'bg-emerald-500'} ${isCur ? 'border-white duty-now-dot-core is-done' : (isDimPast ? '' : 'border-emerald-700')} text-white`
+                        : (isCur
+                            ? 'bg-blue-600 border-white duty-now-dot-core'
+                            : (isDimPast ? 'bg-slate-100 border-slate-400 hover:border-slate-500' : 'bg-white border-[#1e3a5f] hover:border-emerald-600'));
+                    btnEl.className = `${dotSizeCls} rounded-full flex items-center justify-center shadow-xs transition-transform active:scale-90 ${dotCls}`;
+                    btnEl.title = nextChecked ? '取消完成' : '標記完成';
+                    btnEl.innerHTML = nextChecked
+                        ? '<svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>'
+                        : `<span class="w-2 h-2 rounded-full ${isCur ? 'bg-white shadow-xs' : (isDimPast ? 'bg-slate-400' : 'bg-[#1e3a5f]')}"></span>`;
+                }
+                wrap.dataset.renderSig = '';
+                return;
+            }
             window.renderMyDutyModal();
         };
 
@@ -795,8 +903,13 @@ window.openMyDutyModal = () => {
             }
             if (!window._myDutyResizeBound) {
                 window._myDutyResizeBound = true;
+                let _dutyResizeRaf = 0;
                 window.addEventListener('resize', () => {
-                    if (document.getElementById('myDutyModal')) window.drawMyDutyMetroTrack?.(false);
+                    if (!document.getElementById('myDutyModal') || _dutyResizeRaf) return;
+                    _dutyResizeRaf = requestAnimationFrame(() => {
+                        _dutyResizeRaf = 0;
+                        if (document.getElementById('myDutyModal')) window.drawMyDutyMetroTrack?.(false);
+                    });
                 });
             }
             if (window._myDutyWalkerTimer) clearInterval(window._myDutyWalkerTimer);
@@ -876,21 +989,29 @@ const { pts, segLens, cumLens, totalLen, arrows, basePathEl, curPathEl, curFlowP
                 if (!walker) return;
                 if (!walker.dataset.svgReady) {
                     walker.innerHTML = `<div class="duty-walker-flip" style="display:inline-block;transform-origin:center;transition:transform 0.2s ease;">${DUTY_WALKER_SVG}</div>`;
+                    walker.style.position = 'absolute';
+                    walker.style.left = '0px';
+                    walker.style.top = '0px';
+                    walker.style.zIndex = '25';
+                    walker.style.pointerEvents = 'none';
                     walker.dataset.svgReady = '1';
                 }
                 const hadPos = walker.dataset.positioned === '1';
-                walker.style.position = 'absolute';
-                walker.style.zIndex = '25';
-                walker.style.pointerEvents = 'none';
-                walker.style.transform = 'translate(-50%, -76%)';
-walker.style.transition = hadPos ? 'left 1s linear, top 1s linear' : 'none';
-                walker.style.left = `${x.toFixed(1)}px`;
-                walker.style.top = `${y.toFixed(1)}px`;
-                walker.classList.remove('hidden');
-                walker.classList.toggle('is-walking', !!isWalking);
+                const nextTrans = hadPos ? 'transform 1s linear' : 'none';
+                const nextTransform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -76%)`;
+                if (walker.style.transition !== nextTrans) walker.style.transition = nextTrans;
+                if (walker.style.transform !== nextTransform) walker.style.transform = nextTransform;
+                if (walker.classList.contains('hidden')) walker.classList.remove('hidden');
+                const walkFlag = isWalking ? '1' : '0';
+                if (walker.dataset.walking !== walkFlag) {
+                    walker.dataset.walking = walkFlag;
+                    walker.classList.toggle('is-walking', !!isWalking);
+                }
                 walker.dataset.positioned = '1';
                 const flipEl = walker.querySelector('.duty-walker-flip');
-                if (flipEl) {
+                const faceFlag = facingLeft ? '1' : '0';
+                if (flipEl && flipEl.dataset.facingLeft !== faceFlag) {
+                    flipEl.dataset.facingLeft = faceFlag;
                     flipEl.classList.toggle('is-left', !!facingLeft);
                     flipEl.style.transform = facingLeft ? 'scaleX(-1)' : 'scaleX(1)';
                 }
@@ -948,35 +1069,46 @@ let walkDist = 0;
                 const activeD = (activeSegIdx >= 0 && segPathsD) ? segPathsD[activeSegIdx] : '';
                 const segLen = activeSegIdx >= 0 ? (segLens[activeSegIdx] || 0) : 0;
                 if (activeD && segWalkDist > 0.5) {
-                    if (curPathEl.getAttribute('d') !== activeD) {
+                    if (curPathEl.dataset.lastD !== activeD) {
+                        curPathEl.dataset.lastD = activeD;
                         curPathEl.setAttribute('d', activeD);
                         curFlowPathEl.setAttribute('d', activeD);
                         if (curMaskPathEl) curMaskPathEl.setAttribute('d', activeD);
                     }
                     const dash = `${segWalkDist.toFixed(1)} ${(segLen + 16).toFixed(1)}`;
-                    curPathEl.setAttribute('stroke-dasharray', dash);
-                    if (curMaskPathEl) curMaskPathEl.setAttribute('stroke-dasharray', dash);
-                    curPathEl.style.display = '';
-                    curFlowPathEl.style.display = '';
+                    if (curPathEl.dataset.lastDash !== dash) {
+                        curPathEl.dataset.lastDash = dash;
+                        curPathEl.setAttribute('stroke-dasharray', dash);
+                        if (curMaskPathEl) curMaskPathEl.setAttribute('stroke-dasharray', dash);
+                    }
+                    if (curPathEl.style.display !== '') curPathEl.style.display = '';
+                    if (curFlowPathEl.style.display !== '') curFlowPathEl.style.display = '';
                 } else {
-                    curPathEl.style.display = 'none';
-                    curFlowPathEl.style.display = 'none';
+                    if (curPathEl.style.display !== 'none') curPathEl.style.display = 'none';
+                    if (curFlowPathEl.style.display !== 'none') curFlowPathEl.style.display = 'none';
                 }
             }
 
             if (greyPathEl) {
                 if (greyDist > 0.5) {
-                    greyPathEl.setAttribute('stroke-dasharray', `${greyDist.toFixed(1)} ${(totalLen + 16).toFixed(1)}`);
-                    greyPathEl.style.display = '';
+                    const gDash = `${greyDist.toFixed(1)} ${(totalLen + 16).toFixed(1)}`;
+                    if (greyPathEl.dataset.lastDash !== gDash) {
+                        greyPathEl.dataset.lastDash = gDash;
+                        greyPathEl.setAttribute('stroke-dasharray', gDash);
+                    }
+                    if (greyPathEl.style.display !== '') greyPathEl.style.display = '';
                 } else {
-                    greyPathEl.style.display = 'none';
+                    if (greyPathEl.style.display !== 'none') greyPathEl.style.display = 'none';
                 }
             }
 
             arrows.forEach(ar => {
                 if (!ar.el) return;
-                const walked = ar.dist <= greyDist;
-                ar.el.setAttribute('stroke', walked ? '#94a3b8' : '#ffffff');
+                const nextStroke = (ar.dist <= greyDist) ? '#94a3b8' : '#ffffff';
+                if (ar.lastStroke !== nextStroke) {
+                    ar.lastStroke = nextStroke;
+                    ar.el.setAttribute('stroke', nextStroke);
+                }
             });
 
             if (basePathEl && typeof basePathEl.getPointAtLength === 'function') {
@@ -1255,10 +1387,10 @@ svg.setAttribute('viewBox', `0 0 ${wrapW} ${wrapH}`);
                         const timeCls = isCur ? 'text-[13.5px]' : 'text-[11px]';
 
                         return `
-                            <div class="flex-1 min-w-0 flex flex-col items-center justify-end px-0.5">
-                                <div class="${cardSizeCls} flex flex-col justify-center text-center transition-all ${cardStyleCls}">
+                            <div data-duty-key="${window.escAttr(key)}" data-duty-cur="${isCur ? '1' : '0'}" data-duty-past="${isDimPast ? '1' : '0'}" class="flex-1 min-w-0 flex flex-col items-center justify-end px-0.5">
+                                <div class="${cardSizeCls} flex flex-col justify-center text-center transition-colors ${cardStyleCls}">
                                     <div class="flex items-center justify-center gap-1 min-w-0">
-                                        <span class="${titleCls} font-black truncate leading-tight ${checked ? 'line-through decoration-2' : ''}">${window.esc(st.name)}</span>
+                                        <span data-duty-title class="${titleCls} font-black truncate leading-tight ${checked ? 'line-through decoration-2' : ''}">${window.esc(st.name)}</span>
                                         ${isCur ? '<span class="text-[10.5px] font-black bg-blue-600 text-white px-1.5 py-[1px] rounded-full shrink-0 shadow-xs">現在</span>' : ''}
                                     </div>
                                     <div class="font-mono ${timeCls} font-black opacity-85 leading-tight mt-0.5">${n.start}–${n.end}</div>
@@ -1700,13 +1832,15 @@ const prevScrollTop = bodyEl.scrollTop;
             };
 
             const locGroups = new Map();
-            const restBlocks = [];
+            const restGroups = new Map();
 
             (list || []).forEach(s => {
                 if (s.loc === 'pt_7') {
                     hasRest = true;
                     addMember(s.name);
-                    restBlocks.push(`👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
+                    const timeRange = `${s.start}–${s.end}`;
+                    if (!restGroups.has(timeRange)) restGroups.set(timeRange, []);
+                    restGroups.get(timeRange).push(`👤 ${s.name}`);
                     return;
                 }
                 hasHandover = true;
@@ -1719,11 +1853,22 @@ const prevScrollTop = bodyEl.scrollTop;
                     personLine = `👤 ${s.name} 接替→ ${prev.name}`;
                 }
                 const timeRange = `${s.start}–${s.end}`;
-                if (!locGroups.has(locName)) locGroups.set(locName, []);
-                locGroups.get(locName).push({ personLine, timeRange });
+                if (!locGroups.has(locName)) locGroups.set(locName, { locId: s.loc, entries: [] });
+                locGroups.get(locName).entries.push({ personLine, timeRange });
             });
 
-            locGroups.forEach((entries, locName) => {
+            // 排序：一樓大清點(pt_2)固定倒數第二、地面層 大清點(pt_6)固定最底
+            const locRank = (locId, locName) => {
+                if (locId === 'pt_6' || locName === '地面層 大清點') return 2;
+                if (locId === 'pt_2' || locName === '一樓大清點') return 1;
+                return 0;
+            };
+            const orderedLocGroups = Array.from(locGroups.entries()).sort((a, b) => {
+                return locRank(a[1].locId, a[0]) - locRank(b[1].locId, b[0]);
+            });
+
+            orderedLocGroups.forEach(([locName, group]) => {
+                const entries = group.entries;
                 const uniqueTimes = new Set(entries.map(e => e.timeRange));
                 if (uniqueTimes.size === 1) {
                     const personLines = entries.map(e => e.personLine).join('\n');
@@ -1733,7 +1878,9 @@ const prevScrollTop = bodyEl.scrollTop;
                     blocks.push(`📍 ${locName}\n${detailLines}`);
                 }
             });
-            restBlocks.forEach(b => blocks.push(b));
+            restGroups.forEach((personLines, timeRange) => {
+                blocks.push(`${personLines.join('\n')}\n🕒 ${timeRange}`);
+            });
 
             const slotTime = window._formatWecomSlotTime(startStr);
             const uids = Array.from(mentionUserIds);
@@ -2797,10 +2944,22 @@ const prevScrollTop = bodyEl.scrollTop;
             if (!(window._wecomPreviewExpandedIds instanceof Set)) {
                 window._wecomPreviewExpandedIds = new Set();
             }
-            if (window._wecomPreviewExpandedIds.has(itemId)) {
-                window._wecomPreviewExpandedIds.delete(itemId);
-            } else {
+            const willExpand = !window._wecomPreviewExpandedIds.has(itemId);
+            if (willExpand) {
                 window._wecomPreviewExpandedIds.add(itemId);
+            } else {
+                window._wecomPreviewExpandedIds.delete(itemId);
+            }
+            const cardEl = document.querySelector(`[data-wecom-item-id="${CSS.escape(String(itemId))}"]`);
+            const detailEl = cardEl ? cardEl.querySelector('[data-wecom-item-detail]') : null;
+            if (cardEl && detailEl) {
+                detailEl.classList.toggle('hidden', !willExpand);
+                const chev = cardEl.querySelector('[data-wecom-item-chev]');
+                if (chev) {
+                    chev.classList.toggle('rotate-180', willExpand);
+                    chev.classList.toggle('text-slate-600', willExpand);
+                }
+                return;
             }
             window.refreshWecomFormatPreview(false);
         };
@@ -2821,6 +2980,14 @@ const prevScrollTop = bodyEl.scrollTop;
                 activeList.forEach(it => window._wecomPreviewExpandedIds.add(it.id));
             }
             window.refreshWecomFormatPreview(false);
+        };
+
+        window._wecomPreviewInputTimer = null;
+        window.debouncedRefreshWecomPreview = () => {
+            clearTimeout(window._wecomPreviewInputTimer);
+            window._wecomPreviewInputTimer = setTimeout(() => {
+                window.refreshWecomFormatPreview?.(false);
+            }, 180);
         };
 
         window.refreshWecomFormatPreview = (scrollToNext = false) => {
@@ -3020,7 +3187,7 @@ const prevScrollTop = bodyEl.scrollTop;
                 }
 
                 return `
-                    <div data-wecom-preview-idx="${idx}" data-wecom-status="${window.escAttr(item.status)}" class="border rounded-xl overflow-hidden transition-all ${cardCls}">
+                    <div data-wecom-item-id="${window.escAttr(item.id)}" data-wecom-preview-idx="${idx}" data-wecom-status="${window.escAttr(item.status)}" class="border rounded-xl overflow-hidden transition-colors ${cardCls}">
                         <button type="button" onclick="window.toggleWecomPreviewItem('${window.escAttr(item.id)}')" class="w-full text-left flex items-stretch hover:bg-slate-900/[0.015] cursor-pointer">
                             <div class="w-[62px] shrink-0 border-r flex flex-col items-center justify-center py-2 px-1 ${timeColCls}">
                                 <span class="text-[13px] font-mono font-black leading-none tracking-tight">${window.esc(item.triggerTimeStr)}</span>
@@ -3039,12 +3206,11 @@ const prevScrollTop = bodyEl.scrollTop;
                                             <span>${window.esc(item.badgeText)}</span>
                                         </span>
                                     </div>
-                                    <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-slate-400 transition-transform ${isExpanded ? 'rotate-180 text-slate-600' : ''}"></i>
+                                    <i data-lucide="chevron-down" data-wecom-item-chev class="w-3.5 h-3.5 text-slate-400 transition-transform ${isExpanded ? 'rotate-180 text-slate-600' : ''}"></i>
                                 </div>
                             </div>
                         </button>
-                        ${isExpanded ? `
-                        <div class="px-3 pb-2.5 pt-2 border-t border-slate-200/70 space-y-2 bg-white/90">
+                        <div data-wecom-item-detail class="${isExpanded ? '' : 'hidden'} px-3 pb-2.5 pt-2 border-t border-slate-200/70 space-y-2 bg-white/90">
                             <div class="flex items-center justify-between gap-2">
                                 <div class="text-[10.5px] font-bold text-slate-500 min-w-0 truncate">${window.esc(item.statusLabel)}</div>
                                 ${canEdit ? `
@@ -3075,7 +3241,7 @@ const prevScrollTop = bodyEl.scrollTop;
                             </div>` : `
                             <pre class="bg-slate-800 text-slate-100 rounded-xl p-2.5 text-[11px] font-mono whitespace-pre-wrap break-words leading-relaxed shadow-inner">${window.esc(item.built.content)}</pre>`}
                             <div>${mentionHtml}</div>
-                        </div>` : ''}
+                        </div>
                     </div>`;
             }).join('') + otherDayHtml;
 
@@ -3167,7 +3333,7 @@ const prevScrollTop = bodyEl.scrollTop;
                     return `
                         <div data-wecom-member="${window.escAttr(n)}" class="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
                             <span class="text-xs font-black text-slate-800 w-16 truncate shrink-0">${window.esc(n)}</span>
-                            <input type="text" value="${uidVal}" placeholder="企微帳號，例如：CS011-2" oninput="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="wecom-member-userid flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono focus:border-blue-400 focus:outline-none">
+                            <input type="text" value="${uidVal}" placeholder="企微帳號，例如：CS011-2" oninput="window._wecomModalDirty=true; window.debouncedRefreshWecomPreview()" class="wecom-member-userid flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono focus:border-blue-400 focus:outline-none">
                         </div>`;
                 }).join('')
                 : '<div class="text-xs text-slate-400 py-3 text-center">目前無客服成員名單</div>';
@@ -3303,12 +3469,12 @@ const prevScrollTop = bodyEl.scrollTop;
                                 <div class="text-xs font-black text-slate-700">通知標題格式</div>
                                 <div>
                                     <div class="text-[11px] font-bold text-slate-500 mb-1">換崗通知標題（系統會自動加上時間）</div>
-                                    <input type="text" id="wecomTitlePrefix" value="${window.escAttr(cfg.titlePrefix)}" oninput="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="w-full border border-slate-200 bg-slate-50/80 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none">
+                                    <input type="text" id="wecomTitlePrefix" value="${window.escAttr(cfg.titlePrefix)}" oninput="window._wecomModalDirty=true; window.debouncedRefreshWecomPreview()" class="w-full border border-slate-200 bg-slate-50/80 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none">
                                 </div>
 
                                 <div>
                                     <div class="text-[11px] font-bold text-slate-500 mb-1">自訂提醒標題（系統會自動加上時間）</div>
-                                    <input type="text" id="wecomCustomTitlePrefix" value="${window.escAttr(cfg.customTitlePrefix)}" oninput="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="w-full border border-slate-200 bg-slate-50/80 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none">
+                                    <input type="text" id="wecomCustomTitlePrefix" value="${window.escAttr(cfg.customTitlePrefix)}" oninput="window._wecomModalDirty=true; window.debouncedRefreshWecomPreview()" class="w-full border border-slate-200 bg-slate-50/80 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none">
                                 </div>
 
                                 <label class="flex items-center gap-2 pt-1 text-[11.5px] font-bold text-slate-700 cursor-pointer select-none">

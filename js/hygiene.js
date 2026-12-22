@@ -69,7 +69,15 @@ window.getHygieneDayStaff = (dateKey) => {
                     records: { [dateKey]: { _meta: { staff: val, ts: nowTs } } }
                 }, { merge: true }).catch(e => console.warn('衛生客服同步失敗:', e));
             }
-            window.renderHygienePage();
+            const staffSel = document.getElementById('hygieneDailyStaffSelect');
+            if (staffSel) {
+                staffSel.value = val || '';
+                staffSel.className = `appearance-none text-center bg-white border-2 ${val ? 'border-blue-500 text-blue-700 bg-blue-50/70' : 'border-slate-300 text-slate-700'} rounded-full px-6 py-1.5 text-xs font-black shadow-md cursor-pointer focus:border-blue-600 focus:outline-none active:scale-95 transition-colors`;
+                const page = $('hygienePage');
+                if (page) page.dataset.renderSig = '';
+            } else {
+                window.renderHygienePage();
+            }
         };
 
         (() => {
@@ -212,7 +220,11 @@ if (field === 'remark') {
                 return;
             }
 
-            window.renderHygienePage();
+            if (typeof window.updateSingleHygieneRowUI === 'function') {
+                window.updateSingleHygieneRowUI(stallId);
+            } else {
+                window.renderHygienePage();
+            }
         };
 
 window.hygieneCalOpen = false;
@@ -558,8 +570,9 @@ window.exportMonthlyHygieneExcel = async (yearNum, monthNum) => {
 
                 const modalEl = document.getElementById('hygieneExportModal');
                 if (!modalEl) return;
+                const isFirstHygExp = !modalEl.firstElementChild;
                 modalEl.innerHTML = `
-                    <div class="bg-white rounded-2xl p-4 w-full max-w-[340px] shadow-2xl border border-slate-200 animate-pop-in select-none" onclick="event.stopPropagation()">
+                    <div class="bg-white rounded-2xl p-4 w-full max-w-[340px] shadow-2xl border border-slate-200 ${isFirstHygExp ? 'animate-pop-in' : ''} select-none" onclick="event.stopPropagation()">
                         <div class="flex items-center justify-between pb-2.5 mb-3 border-b border-slate-100">
                             <div class="flex items-center gap-1.5">
                                 <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
@@ -625,6 +638,9 @@ const hasProblem = Boolean(r.opt1 || r.opt2 || r.opt3 || r.remark);
                 }
             });
 
+            const nextSig = `${inspectedCount}/${stalls.length}/${needImproveCount}/${improvedCount}`;
+            if (bar.dataset.statsSig === nextSig) return;
+            bar.dataset.statsSig = nextSig;
             bar.innerHTML = `
                 <span class="text-[10.5px] font-black px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">巡查 ${inspectedCount}/${stalls.length}</span>
                 <span class="text-[10.5px] font-black px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-300">需改善 ${needImproveCount}</span>
@@ -716,16 +732,17 @@ window.renderHygienePage = () => {
                 if (!card) return window.renderHygienePage();
                 const dKey = currentHygieneDate || getTodayDateStr();
                 card.outerHTML = window.buildHygieneRowHtml(sId, hygieneRecordsStore[dKey] || {});
+                const page = $('hygienePage');
+                if (page) page.dataset.renderSig = '';
                 window.updateHygieneStatsBar?.();
             };
 
             const rowsHtml = stalls.map(sId => window.buildHygieneRowHtml(sId, dayData)).join('');
-
-            page.innerHTML = `
+            const nextPageHtml = `
                 <div class="relative bg-white rounded-2xl px-2.5 py-1.5 mb-2 border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-1.5 shrink-0">
                     <div class="flex items-center gap-1 shrink-0">
                         <button type="button" onclick="window.changeHygieneDate(-1)" class="px-1.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg text-[11px] font-black text-slate-700 active:scale-95">◀</button>
-                        <button type="button" onclick="window.toggleHygieneCalendar(event)" class="flex items-center gap-1 px-2 py-1 bg-slate-50 hover:bg-blue-50/60 border border-slate-200 rounded-xl text-xs font-black text-blue-700 active:scale-95 transition-all" title="${dateKey}">
+                        <button type="button" onclick="window.toggleHygieneCalendar(event)" class="flex items-center gap-1 px-2 py-1 bg-slate-50 hover:bg-blue-50/60 border border-slate-200 rounded-xl text-xs font-black text-blue-700 active:scale-95 transition-colors" title="${dateKey}">
                             <span class="text-slate-800">衛生巡查</span>
                             <span>${weekLabel}</span>
                             <span class="w-4 h-4 rounded bg-blue-100 text-blue-600 inline-flex items-center justify-center text-[11px]">📅</span>
@@ -746,17 +763,22 @@ window.renderHygienePage = () => {
                 </div>
 
                 <div class="pt-2 pb-2 flex justify-center shrink-0">
-                    <select onchange="window.updateHygieneDailyStaff(this.value)"
-                        class="appearance-none text-center bg-white border-2 ${dayStaff ? 'border-blue-500 text-blue-700 bg-blue-50/70' : 'border-slate-300 text-slate-700'} rounded-full px-6 py-1.5 text-xs font-black shadow-md cursor-pointer focus:border-blue-600 focus:outline-none active:scale-95 transition-all">
+                    <select id="hygieneDailyStaffSelect" onchange="window.updateHygieneDailyStaff(this.value)"
+                        class="appearance-none text-center bg-white border-2 ${dayStaff ? 'border-blue-500 text-blue-700 bg-blue-50/70' : 'border-slate-300 text-slate-700'} rounded-full px-6 py-1.5 text-xs font-black shadow-md cursor-pointer focus:border-blue-600 focus:outline-none active:scale-95 transition-colors">
                         ${bottomStaffOptions}
                     </select>
                 </div>
             `;
-            window.updateHygieneStatsBar();
-
-            const newScrollEl = document.getElementById('hygieneListScrollArea');
-            if (newScrollEl && savedScrollTop > 0) {
-                newScrollEl.scrollTop = savedScrollTop;
+            if (page.dataset.renderSig !== nextPageHtml) {
+                page.dataset.renderSig = nextPageHtml;
+                page.innerHTML = nextPageHtml;
+                window.updateHygieneStatsBar();
+                const newScrollEl = document.getElementById('hygieneListScrollArea');
+                if (newScrollEl && savedScrollTop > 0) {
+                    newScrollEl.scrollTop = savedScrollTop;
+                }
+            } else {
+                window.updateHygieneStatsBar();
             }
         };
 

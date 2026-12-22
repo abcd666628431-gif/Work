@@ -506,7 +506,22 @@
 
         // === 狀態切換與篩選控制 ===
         window.setProcurementPageTab = (tab) => {
-            window._prState.pageTab = tab === 'table' ? 'table' : 'dashboard';
+            const nextTab = tab === 'table' ? 'table' : 'dashboard';
+            if (window._prState.pageTab === nextTab && document.getElementById('prBodyContainer')) return;
+            window._prState.pageTab = nextTab;
+            const tabDash = document.getElementById('prTabBtnDashboard');
+            const tabTable = document.getElementById('prTabBtnTable');
+            const searchInp = document.getElementById('prSearchInput');
+            if (tabDash && tabTable && document.getElementById('prBodyContainer')) {
+                tabDash.className = `px-3 py-1 rounded-lg text-[11.5px] font-black transition-colors cursor-pointer flex items-center gap-1 ${nextTab === 'dashboard' ? 'bg-white text-teal-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`;
+                tabTable.className = `px-3 py-1 rounded-lg text-[11.5px] font-black transition-colors cursor-pointer flex items-center gap-1 ${nextTab === 'table' ? 'bg-white text-teal-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`;
+                if (searchInp) {
+                    searchInp.value = nextTab === 'table' ? (window._prState.tableSearch || '') : (window._prState.searchQuery || '');
+                    searchInp.setAttribute('oninput', nextTab === 'table' ? 'window.setProcurementTableSearch(this.value)' : 'window.setProcurementSearch(this.value)');
+                }
+                window._renderProcurementBodyOnly();
+                return;
+            }
             window.renderProcurementPage();
         };
 
@@ -515,9 +530,13 @@
             window._renderProcurementBodyOnly();
         };
 
+        window._prSearchTimer = null;
         window.setProcurementSearch = (val) => {
             window._prState.searchQuery = String(val || '');
-            window._renderProcurementBodyOnly();
+            clearTimeout(window._prSearchTimer);
+            window._prSearchTimer = setTimeout(() => {
+                window._renderProcurementBodyOnly();
+            }, 150);
         };
 
         window.scrollToProcurementSection = (cat) => {
@@ -562,9 +581,13 @@
             window._renderProcurementBodyOnly();
         };
 
+        window._prTableSearchTimer = null;
         window.setProcurementTableSearch = (val) => {
             window._prState.tableSearch = String(val || '');
-            window._renderProcurementBodyOnly();
+            clearTimeout(window._prTableSearchTimer);
+            window._prTableSearchTimer = setTimeout(() => {
+                window._renderProcurementBodyOnly();
+            }, 150);
         };
 
         const _prGetFilteredTableRows = (enrichedAll) => {
@@ -682,10 +705,13 @@
                 m.raw.updatedAt = nowTs;
             });
             window.saveProcurementRecords();
-            window.renderProcurementPage();
             if (window._prOpenedDetailKey === itemKey) {
-                window.openProcurementItemDetailModal(itemKey);
+                const remainInp = document.getElementById('prDetailRemainInput');
+                if (remainInp && remainInp.value !== _prFmtNum(safeQty, 2)) remainInp.value = _prFmtNum(safeQty, 2);
+                window._renderProcurementBodyOnly();
+                return;
             }
+            window.renderProcurementPage();
         };
 
         window.adjustProcurementItemRemainQty = (itemKey, delta) => {
@@ -860,10 +886,13 @@
         };
 
         window.openProcurementItemDetailModal = (itemKey) => {
-            document.getElementById('prItemDetailModal')?.remove();
+            const existingModal = document.getElementById('prItemDetailModal');
+            const isFirstOpen = !existingModal;
+            const prevTableScroll = existingModal ? (existingModal.querySelector('[data-pr-detail-scroll]')?.scrollTop || 0) : 0;
             const data = window.computeProcurementAnalytics();
             const it = data.itemSummaries.find(x => x.itemKey === itemKey);
             if (!it) {
+                existingModal?.remove();
                 window._prOpenedDetailKey = '';
                 return;
             }
@@ -909,9 +938,8 @@
                 </tr>`;
             }).join('');
 
-            const modalHtml = `
-            <div id="prItemDetailModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10110] flex items-center justify-center p-2.5 sm:p-4" onclick="if(event.target===this)window.closeProcurementItemDetailModal()">
-                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[420px] max-h-[90dvh] flex flex-col shadow-2xl border-2 border-[#e5dfd3] overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+            const cardHtml = `
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[420px] max-h-[90dvh] flex flex-col shadow-2xl border-2 border-[#e5dfd3] overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
                     <header class="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
                         <div class="flex items-center gap-1.5 min-w-0">
                             <button type="button" onclick="window.toggleProcurementItemCategory('${safeKeyJs}')" title="點擊切換為${isClean ? '辦公室用品' : '清潔用品'}" class="px-2 py-0.5 rounded-full text-[10px] font-black border shrink-0 cursor-pointer active:scale-95 transition-colors ${isClean ? 'bg-[#ecf9fb] hover:bg-[#dff4f8] text-[#257282] border-[#7ccbd8]' : 'bg-[#f4f2fb] hover:bg-[#eae6f8] text-[#5f598f] border-[#b5aed8]'}">${window.esc(it.category)} ⇄</button>
@@ -937,7 +965,7 @@
 
                     ${mediaBarHtml}
 
-                    <div class="flex-1 min-h-0 overflow-y-auto p-3 scrollbar-hide">
+                    <div data-pr-detail-scroll class="flex-1 min-h-0 overflow-y-auto p-3 scrollbar-hide">
                         <div class="bg-white rounded-xl border border-[#dcd5c7] overflow-hidden shadow-2xs">
                             <table class="w-full text-left border-collapse">
                                 <thead class="bg-[#f3eee3] text-slate-600 text-[11px] font-black border-b border-[#dfd8ca]">
@@ -960,10 +988,21 @@
                             <i data-lucide="plus" class="w-3.5 h-3.5"></i><span>新增到貨「${window.esc(it.name)}」</span>
                         </button>
                     </footer>
-                </div>
-            </div>`;
-            document.body.insertAdjacentHTML('beforeend', modalHtml);
-            if (window.lucide) lucide.createIcons({ root: document.getElementById('prItemDetailModal') || undefined });
+                </div>`;
+            if (existingModal) {
+                existingModal.innerHTML = cardHtml;
+                const sc = existingModal.querySelector('[data-pr-detail-scroll]');
+                if (sc && prevTableScroll > 0) sc.scrollTop = prevTableScroll;
+                if (window.lucide) lucide.createIcons({ root: existingModal });
+            } else {
+                const wrap = document.createElement('div');
+                wrap.id = 'prItemDetailModal';
+                wrap.className = 'fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10110] flex items-center justify-center p-2.5 sm:p-4';
+                wrap.onclick = (e) => { if (e.target === wrap) window.closeProcurementItemDetailModal(); };
+                wrap.innerHTML = cardHtml;
+                document.body.appendChild(wrap);
+                if (window.lucide) lucide.createIcons({ root: wrap });
+            }
         };
 
         // === 新增 / 編輯採購紀錄 ===
@@ -2110,10 +2149,10 @@
 
                         <div class="flex items-center gap-1.5">
                             <div class="inline-flex bg-[#f0ebe1] p-0.5 rounded-xl border border-[#e2dacb] shrink-0">
-                                <button type="button" onclick="window.setProcurementPageTab('dashboard')" class="px-3 py-1 rounded-lg text-[11.5px] font-black transition-all cursor-pointer flex items-center gap-1 ${st.pageTab === 'dashboard' ? 'bg-white text-teal-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}">
+                                <button type="button" id="prTabBtnDashboard" onclick="window.setProcurementPageTab('dashboard')" class="px-3 py-1 rounded-lg text-[11.5px] font-black transition-colors cursor-pointer flex items-center gap-1 ${st.pageTab === 'dashboard' ? 'bg-white text-teal-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}">
                                     <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i><span>分區總覽</span>
                                 </button>
-                                <button type="button" onclick="window.setProcurementPageTab('table')" class="px-3 py-1 rounded-lg text-[11.5px] font-black transition-all cursor-pointer flex items-center gap-1 ${st.pageTab === 'table' ? 'bg-white text-teal-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}">
+                                <button type="button" id="prTabBtnTable" onclick="window.setProcurementPageTab('table')" class="px-3 py-1 rounded-lg text-[11.5px] font-black transition-colors cursor-pointer flex items-center gap-1 ${st.pageTab === 'table' ? 'bg-white text-teal-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}">
                                     <i data-lucide="table-2" class="w-3.5 h-3.5"></i><span>明細表格</span>
                                 </button>
                             </div>

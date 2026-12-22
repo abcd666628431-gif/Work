@@ -629,13 +629,15 @@ function buildHandoverPayload(startStr, list, allFieldShifts, cfg) {
     };
 
     const locGroups = new Map();
-    const restBlocks = [];
+    const restGroups = new Map();
 
     list.forEach(s => {
         if (s.loc === 'pt_7') {
             hasRest = true;
             addUid(s.name);
-            restBlocks.push(`👤 ${s.name}\n🕒 ${s.start}–${s.end}`);
+            const timeRange = `${s.start}–${s.end}`;
+            if (!restGroups.has(timeRange)) restGroups.set(timeRange, []);
+            restGroups.get(timeRange).push(`👤 ${s.name}`);
             return;
         }
         hasHandover = true;
@@ -648,11 +650,22 @@ function buildHandoverPayload(startStr, list, allFieldShifts, cfg) {
             personLine = `👤 ${s.name} 接替→ ${prev.name}`;
         }
         const timeRange = `${s.start}–${s.end}`;
-        if (!locGroups.has(locName)) locGroups.set(locName, []);
-        locGroups.get(locName).push({ personLine, timeRange });
+        if (!locGroups.has(locName)) locGroups.set(locName, { locId: s.loc, entries: [] });
+        locGroups.get(locName).entries.push({ personLine, timeRange });
     });
 
-    locGroups.forEach((entries, locName) => {
+    // 排序：一樓大清點(pt_2)固定倒數第二、地面層 大清點(pt_6)固定最底
+    const locRank = (locId, locName) => {
+        if (locId === 'pt_6' || locName === '地面層 大清點') return 2;
+        if (locId === 'pt_2' || locName === '一樓大清點') return 1;
+        return 0;
+    };
+    const orderedLocGroups = Array.from(locGroups.entries()).sort((a, b) => {
+        return locRank(a[1].locId, a[0]) - locRank(b[1].locId, b[0]);
+    });
+
+    orderedLocGroups.forEach(([locName, group]) => {
+        const entries = group.entries;
         const uniqueTimes = new Set(entries.map(e => e.timeRange));
         if (uniqueTimes.size === 1) {
             const personLines = entries.map(e => e.personLine).join('\n');
@@ -662,7 +675,9 @@ function buildHandoverPayload(startStr, list, allFieldShifts, cfg) {
             blocks.push(`📍 ${locName}\n${detailLines}`);
         }
     });
-    restBlocks.forEach(b => blocks.push(b));
+    restGroups.forEach((personLines, timeRange) => {
+        blocks.push(`${personLines.join('\n')}\n🕒 ${timeRange}`);
+    });
 
     const slotTime = formatSlotTime(startStr);
     const uids = Array.from(mentionIds);

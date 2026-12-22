@@ -282,7 +282,11 @@
                 await syncConfig(docKey, { photos: { [stallKey]: photoDataUrl }, updatedAt: Date.now() }, true);
 
                 window.searchStall?.();
-                if (!$('patrolPage')?.classList.contains('hidden')) window.renderPatrol?.();
+                if (!$('patrolPage')?.classList.contains('hidden')) {
+                    const targetSt = window.getPatrolStalls?.().find(s => s.id === stallKey.toUpperCase());
+                    if (targetSt && typeof window.updateSinglePatrolCardUI === 'function') window.updateSinglePatrolCardUI(targetSt, true);
+                    else window.renderPatrol?.();
+                }
                 window.refreshPatrolOwnerPhotoModal?.(stallKey);
                 window.showToast(`✅ 已更新 ${stallKey} 檔主相片！`);
             } catch (err) {
@@ -308,7 +312,11 @@
                     syncConfig(docKey, { photos: { [stallKey]: '' }, updatedAt: Date.now() }, true);
                 }
                 window.searchStall?.();
-                if (!$('patrolPage')?.classList.contains('hidden')) window.renderPatrol?.();
+                if (!$('patrolPage')?.classList.contains('hidden')) {
+                    const targetSt = window.getPatrolStalls?.().find(s => s.id === stallKey.toUpperCase());
+                    if (targetSt && typeof window.updateSinglePatrolCardUI === 'function') window.updateSinglePatrolCardUI(targetSt, true);
+                    else window.renderPatrol?.();
+                }
                 window.refreshPatrolOwnerPhotoModal?.(stallKey);
                 window.showToast(`🗑️ 已移除 ${stallKey} 檔主相片`);
             });
@@ -560,6 +568,8 @@ window.updateStallOwner = (index, val) => {
             if ($('dbTotalCount')) $('dbTotalCount').textContent = (window.stallList || []).length;
             const tbody = $('dbTableBody');
             if (!tbody) return;
+            const scrollHost = tbody.closest('.overflow-y-auto, .overflow-auto');
+            const prevScrollTop = scrollHost ? scrollHost.scrollTop : 0;
 
             const formatHoursLinesHtml = (rawHours) => {
                 const parts = String(rawHours || '').split(/[、,，\/;；\n]+/).map(s => s.trim()).filter(Boolean);
@@ -595,6 +605,7 @@ window.updateStallOwner = (index, val) => {
             }).join('');
 
             lucide.createIcons({ root: tbody });
+            if (scrollHost && prevScrollTop > 0) scrollHost.scrollTop = prevScrollTop;
         };
         window.renderDatabaseTable = renderDatabaseTable;
 
@@ -629,7 +640,6 @@ window.updateStallOwner = (index, val) => {
                 gender: ''
             });
             saveStallDatabase(true);
-            renderDatabaseTable();
 
             if ($('newCode')) $('newCode').value = '';
             if ($('newOwner')) $('newOwner').value = '';
@@ -645,7 +655,6 @@ window.updateStallOwner = (index, val) => {
             const next = cur === '男' ? '女' : (cur === '女' ? '' : '男');
             window.stallList[index] = { ...item, gender: next };
             saveStallDatabase(true);
-            renderDatabaseTable();
             window.showToast(`✅ ${item.code} 性別已切換為「${next || '未設'}」`);
         };
 
@@ -763,7 +772,6 @@ window.updateStallOwner = (index, val) => {
             };
             saveStallDatabase(true);
             document.getElementById('editStallModal')?.remove();
-            renderDatabaseTable();
             window.showToast(`✅ 已更新攤位 ${normCode}`);
         };
 
@@ -771,7 +779,6 @@ window.updateStallOwner = (index, val) => {
             window.showConfirm('刪除攤位', '確定要刪除此筆攤位資料嗎？', () => {
                 window.stallList.splice(index, 1);
                 saveStallDatabase();
-                renderDatabaseTable();
                 window.showToast('已刪除攤位');
             });
         };
@@ -780,7 +787,6 @@ window.updateStallOwner = (index, val) => {
             window.showConfirm('還原數據', '確定要還原為初始 103 筆數據嗎？', () => {
                 window.stallList = parseRawData();
                 saveStallDatabase(true);
-                renderDatabaseTable();
                 window.showToast('✅ 已成功還原 103 筆原始數據！');
             });
         };

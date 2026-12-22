@@ -5166,13 +5166,122 @@
 
             refreshDrawerAndBanner(preserveSearchFocus = false) {
                 this.refreshSharedBannerOnly(preserveSearchFocus);
+                this.refreshLeftDrawerOnly();
+            },
+
+            refreshLeftDrawerOnly() {
                 const drawerInner = document.getElementById('schedLeftDrawerInner');
-                if (drawerInner) {
+                if (!drawerInner) return;
+                const isClean = window.currentMapRole === 'clean';
+                const dStr = this.getActiveDateStr();
+                const isDetail = !!this.showDetailMode;
+                const widthCls = isDetail ? 'w-[244px]' : 'w-[214px]';
+                const nextDrawerCls = `${widthCls} bg-[#f4f1ea]/95 backdrop-blur-xs border-r border-slate-300 shadow-2xl flex flex-col h-full overflow-hidden transition-[width] duration-150`;
+                if (drawerInner.className !== nextDrawerCls) drawerInner.className = nextDrawerCls;
+
+                // 若左側抽屜已在畫面且結構相同（同一組別、日期、詳情模式、篩選與成員順序），改原地修補狀態徽章與完排數字，避免重建所有人員頭像！
+                const visibleMembers = window.SmartSched.getDutyMembers(isClean);
+                const baseStructSig = `${isClean ? 'clean' : 'cs'}|${dStr}|${isDetail ? 1 : 0}|${this.rosterFilter}|${activeGridMember || ''}|${visibleMembers.join(',')}`;
+                if (!isDetail && drawerInner.dataset.drawerStructSig === baseStructSig && drawerInner.firstElementChild) {
+                    return;
+                }
+                if (isDetail && drawerInner.dataset.drawerStructSig === baseStructSig && this.rosterFilter !== 'todo' && drawerInner.firstElementChild) {
+                    const matrix = window.SmartSched.buildDayStateMatrix(dStr, isClean);
+                    const health = window.SmartSched.analyzeDayHealth(dStr, isClean);
+                    const { slots, memberSlots } = matrix;
+                    let onDutyCnt = 0, doneCnt = 0;
+                    let canPatchAll = true;
+                    const patches = [];
+                    for (const name of visibleMembers) {
+                        const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(name) : name;
+                        const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
+                        const sum = health.memberSummaries?.get(canon) || { isOff: sw.isOff, workMins: 0, restMins: 0, targetRestMins: 0, missingCount: 0, status: sw.isOff ? 'off' : 'missing' };
+                        if (!sw.isOff) {
+                            onDutyCnt++;
+                            if (sum.status === 'ok') doneCnt++;
+                        }
+                        const safeAttr = canon.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+                        const cardEl = drawerInner.querySelector(`[data-studio-avatar-card="1"][data-member="${safeAttr}"]`);
+                        if (!cardEl) {
+                            const prof = window.getMemberProfile(canon);
+                            const g = prof.gender || '女';
+                            if ((this.rosterFilter === 'male' && g !== '男') || (this.rosterFilter === 'female' && g === '男')) continue;
+                            canPatchAll = false;
+                            break;
+                        }
+                        const rowSlots = memberSlots.get(canon) || [];
+                        const restRanges = [];
+                        let curR = null;
+                        slots.forEach((sl, i) => {
+                            if ((rowSlots[i] || []).includes('pt_7')) {
+                                if (curR && curR.eIdx === i - 1) { curR.eIdx = i; curR.end = sl.end; }
+                                else { if (curR) restRanges.push(curR); curR = { start: sl.start, end: sl.end, eIdx: i }; }
+                            } else if (curR) { restRanges.push(curR); curR = null; }
+                        });
+                        if (curR) restRanges.push(curR);
+                        patches.push({ cardEl, canon, sum, restRanges });
+                    }
+                    if (canPatchAll) {
+                        const compEl = drawerInner.querySelector('[data-drawer-complete-badge]');
+                        if (compEl) {
+                            const nextCompTxt = `完排 ${doneCnt}/${onDutyCnt}`;
+                            if (compEl.textContent !== nextCompTxt) compEl.textContent = nextCompTxt;
+                            const nextCompCls = `text-[9.5px] font-mono font-black px-1.5 py-[1px] rounded-full ${doneCnt === onDutyCnt && onDutyCnt > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-50 text-indigo-700'}`;
+                            if (compEl.className !== nextCompCls) compEl.className = nextCompCls;
+                        }
+                        const todoBtn = drawerInner.querySelector('[data-drawer-todo-btn]');
+                        if (todoBtn) {
+                            const nextTodoTxt = `待${onDutyCnt - doneCnt}`;
+                            if (todoBtn.textContent !== nextTodoTxt) todoBtn.textContent = nextTodoTxt;
+                        }
+                        const restSvgIcon = '<svg class="w-2.5 h-2.5 shrink-0 opacity-80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/></svg>';
+                        patches.forEach(({ cardEl, canon, sum, restRanges }) => {
+                            const safeNameAttr = window.jsAttr(canon);
+                            const workH = parseFloat(((sum.workMins || 0) / 60).toFixed(1));
+                            const restH = parseFloat(((sum.restMins || 0) / 60).toFixed(1));
+                            const tgtH = parseFloat(((sum.targetRestMins || 0) / 60).toFixed(1));
+                            let statusHtml = '';
+                            if (sum.isOff) statusHtml = '<span class="px-1 py-0 rounded bg-slate-200/90 text-slate-600 text-[8px] font-black leading-[13px]">例休</span>';
+                            else if (sum.status === 'ok') statusHtml = `<span class="px-1 py-0 rounded bg-emerald-100/85 text-emerald-900 text-[8px] font-mono font-black leading-[13px]">上${workH}h·休${restH}h✓</span>`;
+                            else if (sum.status === 'conflict') statusHtml = `<span class="px-1 py-0 rounded bg-rose-100 text-rose-700 text-[8px] font-black leading-[13px]">⚠️衝突</span>`;
+                            else if (sum.status === 'lack_rest') {
+                                const lackH = parseFloat(Math.max(0, tgtH - restH).toFixed(1));
+                                statusHtml = `<span class="px-1 py-0 rounded bg-rose-100 text-rose-700 text-[8px] font-mono font-black leading-[13px]">少休${lackH}h</span><button type="button" onclick="event.stopPropagation(); window.SmartSched.autoFillMemberRest('${dStr}', '${safeNameAttr}')" class="px-1 py-0 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[8px] font-black leading-[13px] active:scale-95">補休</button>`;
+                            } else if (sum.status === 'over_rest') {
+                                const overH = parseFloat(Math.max(0, restH - tgtH).toFixed(1));
+                                statusHtml = `<span class="px-1 py-0 rounded bg-amber-100 text-amber-800 text-[8px] font-mono font-black leading-[13px]">多休${overH}h</span>`;
+                            } else {
+                                const restTxt = tgtH > 0 ? `休${restH}/${tgtH}h` : `休${restH}h`;
+                                statusHtml = `<span class="px-1 py-0 rounded bg-rose-100/85 text-rose-700 text-[8px] font-mono font-black leading-[13px]">漏${sum.missingCount}·${restTxt}</span>` + (sum.isRestLack ? `<button type="button" onclick="event.stopPropagation(); window.SmartSched.autoFillMemberRest('${dStr}', '${safeNameAttr}')" class="px-1 py-0 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[8px] font-black leading-[13px] active:scale-95">補休</button>` : '');
+                            }
+                            const stHost = cardEl.querySelector('[data-smart-person-status]');
+                            if (stHost && stHost.dataset.stSig !== statusHtml) {
+                                stHost.dataset.stSig = statusHtml;
+                                stHost.innerHTML = statusHtml;
+                            }
+                            const restHost = cardEl.querySelector('[data-smart-person-rest]');
+                            if (restHost) {
+                                const restChipHtml = restRanges.length
+                                    ? `<button type="button" onclick="event.stopPropagation(); window.SmartSchedUI.openRestPickerPopover(event, '${dStr}', '${safeNameAttr}')" class="inline-flex items-center gap-0.5 px-1 py-0 rounded bg-emerald-100/75 hover:bg-emerald-200/80 text-emerald-900 text-[8px] font-mono font-black leading-[13px] transition-colors shrink-0" title="點擊調整休息時段">${restSvgIcon}<span>${restRanges.map(r => r.start.slice(0, 5)).join(',')}</span></button>`
+                                    : '';
+                                if (restHost.dataset.rSig !== restChipHtml) {
+                                    restHost.dataset.rSig = restChipHtml;
+                                    restHost.innerHTML = restChipHtml;
+                                }
+                            }
+                            cardEl.dataset.statusOk = sum.status === 'ok' ? '1' : '0';
+                        });
+                        return;
+                    }
+                }
+
+                const nextHtml = this.buildLeftDrawerHtml();
+                if (drawerInner.dataset.renderSig !== nextHtml) {
                     const prevListEl = drawerInner.querySelector('[data-drawer-scroll-list="1"]');
                     const prevTop = prevListEl ? prevListEl.scrollTop : drawerInner.scrollTop;
-                    const widthCls = this.showDetailMode ? 'w-[244px]' : 'w-[214px]';
-                    drawerInner.className = `${widthCls} bg-[#f4f1ea]/95 backdrop-blur-xs border-r border-slate-300 shadow-2xl flex flex-col h-full overflow-hidden transition-[width] duration-150`;
-                    drawerInner.innerHTML = this.buildLeftDrawerHtml();
+                    drawerInner.dataset.drawerStructSig = baseStructSig;
+                    drawerInner.dataset.renderSig = nextHtml;
+                    drawerInner.innerHTML = nextHtml;
                     const nextListEl = drawerInner.querySelector('[data-drawer-scroll-list="1"]');
                     if (nextListEl) nextListEl.scrollTop = prevTop;
                     if (window.lucide) lucide.createIcons({ root: drawerInner });
@@ -5182,10 +5291,65 @@
             refreshSharedBannerOnly(preserveSearchFocus = false) {
                 const host = document.getElementById('schedSharedBannerHost');
                 if (!host) return;
+                const layoutMode = window.scheduleViewLayout || 'station';
+                const normLayout = layoutMode === 'smart' ? 'station' : layoutMode;
+                const isStation = normLayout === 'station';
+                const isStationCards = isStation && this.subView === 'cards';
+                const isClean = window.currentMapRole === 'clean';
+                const roleKey = isClean ? 'clean' : 'cs';
+                const fiveDays = window.get5DayScheduleDates();
+                const dStr = this.getActiveDateStr();
+                const autoRestOn = this.autoRestOnGapAssign !== false;
+                const bannerStructSig = `${normLayout}|${isStationCards ? 1 : 0}|${roleKey}|${dStr}|${this.classicSingleDayMode ? 1 : 0}|${autoRestOn ? 1 : 0}|${fiveDays.map(d => d.dateStr).join(',')}|${this.showHealthDrawer ? 1 : 0}`;
+
+                // 結構相同時原地修補計數、復原/重做狀態與補缺口按鈕顯隱，完全不拆掉發光按鈕與輸入框！
+                if (host.dataset.bannerStructSig === bannerStructSig && host.querySelector('[data-banner-root="1"]')) {
+                    const health = window.SmartSched.analyzeDayHealth(dStr, isClean);
+                    const learnSettings = window.schedLearningModel.settings || {};
+                    const weightPct = Math.round((learnSettings.weight ?? 0.65) * 100);
+                    const totalGapCount = health.issues.filter(i => i.type === 'gap').length;
+                    const undoCount = window.SmartSched.undoStack.length;
+                    const redoCount = window.SmartSched.redoStack.length;
+
+                    const aiW = host.querySelector('[data-banner-ai-weight]');
+                    const nextAiW = learnSettings.enabled !== false ? `${weightPct}%` : '關';
+                    if (aiW && aiW.textContent !== nextAiW) aiW.textContent = nextAiW;
+
+                    const undoBtn = host.querySelector('[data-banner-undo]');
+                    if (undoBtn) {
+                        undoBtn.disabled = !undoCount;
+                        const nextUndoCls = `px-2 py-0.5 rounded-full text-[11px] font-black flex items-center gap-1 whitespace-nowrap ${undoCount ? 'text-slate-700 hover:bg-slate-900/5 active:scale-95' : 'text-slate-300 cursor-not-allowed'}`;
+                        if (undoBtn.className !== nextUndoCls) undoBtn.className = nextUndoCls;
+                    }
+                    const redoBtn = host.querySelector('[data-banner-redo]');
+                    if (redoBtn) {
+                        redoBtn.disabled = !redoCount;
+                        const nextRedoCls = `px-2 py-0.5 rounded-full text-[11px] font-black flex items-center gap-1 whitespace-nowrap ${redoCount ? 'text-slate-700 hover:bg-slate-900/5 active:scale-95' : 'text-slate-300 cursor-not-allowed'}`;
+                        if (redoBtn.className !== nextRedoCls) redoBtn.className = nextRedoCls;
+                    }
+                    const gapBtn = host.querySelector('[data-banner-gap-btn]');
+                    const gapCnt = host.querySelector('[data-banner-gap-count]');
+                    const fullBadge = host.querySelector('[data-banner-full-badge]');
+                    if (gapBtn && fullBadge) {
+                        gapBtn.classList.toggle('hidden', totalGapCount <= 0);
+                        fullBadge.classList.toggle('hidden', totalGapCount > 0);
+                        if (gapCnt && gapCnt.textContent !== String(totalGapCount)) gapCnt.textContent = String(totalGapCount);
+                    }
+                    return;
+                }
+
                 const searchEl = document.getElementById('smartMemberSearchInput');
                 const selStart = preserveSearchFocus && searchEl ? searchEl.selectionStart : null;
-                host.innerHTML = this.buildSharedBannerHtml(window.scheduleViewLayout || 'station');
-                if (window.lucide) lucide.createIcons({ root: host });
+                const prevHealthScroll = document.querySelector('#smartHealthPanel .overflow-y-auto')?.scrollTop || 0;
+                const nextBannerHtml = this.buildSharedBannerHtml(layoutMode);
+                if (host.dataset.renderSig !== nextBannerHtml) {
+                    host.dataset.bannerStructSig = bannerStructSig;
+                    host.dataset.renderSig = nextBannerHtml;
+                    host.innerHTML = nextBannerHtml;
+                    const nextHealthScroll = document.querySelector('#smartHealthPanel .overflow-y-auto');
+                    if (nextHealthScroll && prevHealthScroll > 0) nextHealthScroll.scrollTop = prevHealthScroll;
+                    if (window.lucide) lucide.createIcons({ root: host });
+                }
                 if (preserveSearchFocus) {
                     const newSearch = document.getElementById('smartMemberSearchInput');
                     if (newSearch) {
@@ -5198,8 +5362,18 @@
             },
 
             refreshActiveView(preserveSearchFocus = false) {
-                this.refreshSharedBannerOnly(preserveSearchFocus);
+                const searchEl = preserveSearchFocus ? document.getElementById('smartMemberSearchInput') : null;
+                const selStart = searchEl ? searchEl.selectionStart : null;
                 window.renderScheduleManager(true);
+                if (preserveSearchFocus) {
+                    const newSearch = document.getElementById('smartMemberSearchInput');
+                    if (newSearch) {
+                        newSearch.focus();
+                        if (selStart !== null) {
+                            try { newSearch.setSelectionRange(selStart, selStart); } catch (e) {}
+                        }
+                    }
+                }
             },
 
             buildSharedBannerHtml(layoutMode = window.scheduleViewLayout || 'station') {
@@ -5235,8 +5409,9 @@
                     </button>`;
                 }).join('');
 
+                const isHealthFirstOpen = this.showHealthDrawer && !document.getElementById('smartHealthPanel');
                 const healthDrawerHtml = this.showHealthDrawer ? `
-                <div id="smartHealthPanel" class="mx-2 sm:mx-3 my-1.5 rounded-2xl bg-white border-2 ${health.errCount > 0 ? 'border-rose-200' : (health.warnCount > 0 ? 'border-amber-200' : 'border-emerald-200')} shadow-sm overflow-hidden shrink-0 animate-pop-in">
+                <div id="smartHealthPanel" class="mx-2 sm:mx-3 my-1.5 rounded-2xl bg-white border-2 ${health.errCount > 0 ? 'border-rose-200' : (health.warnCount > 0 ? 'border-amber-200' : 'border-emerald-200')} shadow-sm overflow-hidden shrink-0 ${isHealthFirstOpen ? 'animate-pop-in' : ''}">
                     <div class="px-3 py-2 ${health.errCount > 0 ? 'bg-rose-50/70' : (health.warnCount > 0 ? 'bg-amber-50/70' : 'bg-emerald-50/70')} border-b border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
                         <div class="flex items-center gap-2 text-xs font-black text-slate-800">
                             <i data-lucide="stethoscope" class="w-4 h-4 ${health.errCount > 0 ? 'text-rose-600' : 'text-emerald-600'}"></i>
@@ -5290,7 +5465,7 @@
                 const femaleDutyCnt = Math.max(0, health.onDutyCount - maleDutyCnt);
 
                 return `
-                <div class="w-full bg-[#faf8f4] border-b border-[#dfd8ca]">
+                <div data-banner-root="1" class="w-full bg-[#faf8f4] border-b border-[#dfd8ca]">
                     <div class="px-2 sm:px-3 py-1.5 border-b border-[#ebe5d9] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
                         <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-hide py-0.5 max-w-full">
                             ${dayPillsHtml}
@@ -5319,7 +5494,7 @@
                                     <path d="M12 2.5C12.5 8.2 15.8 11.5 21.5 12C15.8 12.5 12.5 15.8 12 21.5C11.5 15.8 8.2 12.5 2.5 12C8.2 11.5 11.5 8.2 12 2.5Z" fill="url(#aiNeonStarGrad)"/>
                                 </svg>
                                 <span class="apple-ai-text tracking-tight">AI 學習排班</span>
-                                <span class="text-[9.5px] bg-indigo-50 text-indigo-700 border border-indigo-200/80 px-1.5 py-[0.5px] rounded-full font-mono">${learnSettings.enabled !== false ? `${weightPct}%` : '關'}</span>
+                                <span data-banner-ai-weight class="text-[9.5px] bg-indigo-50 text-indigo-700 border border-indigo-200/80 px-1.5 py-[0.5px] rounded-full font-mono">${learnSettings.enabled !== false ? `${weightPct}%` : '關'}</span>
                             </button>
 
                             <button type="button" onclick="window.toggleDayCardActionMenu('${dStr}', event)"
@@ -5335,12 +5510,12 @@
                     <div class="px-2 sm:px-3 py-1.5 bg-[#f7f4ed] flex items-center justify-between gap-1.5 sm:gap-2 overflow-x-auto scrollbar-hide">
                         <div class="flex items-center gap-1.5 shrink-0">
                             <div class="apple-glass-pill inline-flex items-center rounded-full px-1 py-0.5">
-                                <button type="button" onclick="window.SmartSched.undo()" ${undoCount ? '' : 'disabled'}
+                                <button type="button" data-banner-undo onclick="window.SmartSched.undo()" ${undoCount ? '' : 'disabled'}
                                     class="px-2 py-0.5 rounded-full text-[11px] font-black flex items-center gap-1 whitespace-nowrap ${undoCount ? 'text-slate-700 hover:bg-slate-900/5 active:scale-95' : 'text-slate-300 cursor-not-allowed'}" title="復原 (Ctrl+Z)">
                                     <i data-lucide="undo-2" class="w-3.5 h-3.5"></i><span>復原</span>
                                 </button>
                                 <div class="w-[1px] h-3.5 bg-slate-200 mx-0.5"></div>
-                                <button type="button" onclick="window.SmartSched.redo()" ${redoCount ? '' : 'disabled'}
+                                <button type="button" data-banner-redo onclick="window.SmartSched.redo()" ${redoCount ? '' : 'disabled'}
                                     class="px-2 py-0.5 rounded-full text-[11px] font-black flex items-center gap-1 whitespace-nowrap ${redoCount ? 'text-slate-700 hover:bg-slate-900/5 active:scale-95' : 'text-slate-300 cursor-not-allowed'}" title="重做 (Ctrl+Y)">
                                     <i data-lucide="redo-2" class="w-3.5 h-3.5"></i><span>重做</span>
                                 </button>
@@ -5363,9 +5538,8 @@
                                 <span class="apple-ios-switch ${autoRestOn ? 'is-on' : ''}" aria-hidden="true"></span>
                             </label>
 
-                            ${totalGapCount > 0 ? `
-                            <button type="button" onclick="window.SmartSched.fillRemainingGapsOnly('${dStr}')"
-                                class="gap-earth-bezel-btn text-[11px] font-black"
+                            <button type="button" data-banner-gap-btn onclick="window.SmartSched.fillRemainingGapsOnly('${dStr}')"
+                                class="gap-earth-bezel-btn text-[11px] font-black ${totalGapCount > 0 ? '' : 'hidden'}"
                                 title="保留你已排好的崗位，只把剩餘缺口自動補滿">
                                 <span class="gap-earth-bezel-inner">
                                     <svg class="w-3.5 h-3.5 shrink-0 text-slate-400" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -5374,9 +5548,10 @@
                                         <path d="M11.6 18.4C11.8 19.6 12.4 20.2 13.6 20.4C12.4 20.6 11.8 21.2 11.6 22.4C11.4 21.2 10.8 20.6 9.6 20.4C10.8 20.2 11.4 19.6 11.6 18.4Z" opacity="0.72"/>
                                     </svg>
                                     <span class="text-slate-900 tracking-tight">補齊缺口</span>
-                                    <span class="text-[9.5px] bg-stone-100 text-stone-700 border border-stone-200 px-1.5 py-[0.5px] rounded-full font-mono">${totalGapCount}</span>
+                                    <span data-banner-gap-count class="text-[9.5px] bg-stone-100 text-stone-700 border border-stone-200 px-1.5 py-[0.5px] rounded-full font-mono">${totalGapCount}</span>
                                 </span>
-                            </button>` : '<span class="apple-glass-pill px-2.5 py-1 rounded-full text-emerald-700 text-[10.5px] font-black inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span><span>全場夠人</span></span>'}
+                            </button>
+                            <span data-banner-full-badge class="apple-glass-pill px-2.5 py-1 rounded-full text-emerald-700 text-[10.5px] font-black inline-flex items-center gap-1 ${totalGapCount > 0 ? 'hidden' : ''}"><span class="w-2 h-2 rounded-full bg-emerald-500"></span><span>全場夠人</span></span>
                             ` : ''}
 
                             <button type="button" onclick="window.clearSingleDaySchedule('${dStr}')"
@@ -5580,7 +5755,7 @@
                                 <div data-drawer-detail-block="1" class="flex items-center justify-between gap-1 mt-[1.5px] leading-[13px] whitespace-nowrap">
                                     <div class="flex items-center gap-1 min-w-0 overflow-hidden">
                                         <span class="text-[8px] font-mono font-bold text-slate-600 truncate" title="${window.escAttr(sw.label)}">${window.esc(sw.label)}</span>
-                                        ${restChipHtml}
+                                        <span data-smart-person-rest class="inline-flex items-center shrink-0">${restChipHtml}</span>
                                     </div>
                                     <span data-smart-person-status="${window.escAttr(canon)}" class="inline-flex items-center gap-0.5 shrink-0">${statusHtml}</span>
                                 </div>
@@ -5592,10 +5767,10 @@
 
                 const filterRowHtml = isDetail ? `
                     <div class="flex items-center justify-between gap-1 pt-0.5">
-                        <span class="text-[9.5px] font-mono font-black px-1.5 py-[1px] rounded-full ${completedCount === onDutyAll.length && onDutyAll.length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-50 text-indigo-700'}">完排 ${completedCount}/${onDutyAll.length}</span>
+                        <span data-drawer-complete-badge class="text-[9.5px] font-mono font-black px-1.5 py-[1px] rounded-full ${completedCount === onDutyAll.length && onDutyAll.length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-50 text-indigo-700'}">完排 ${completedCount}/${onDutyAll.length}</span>
                         <div class="inline-flex bg-slate-200/75 p-0.5 rounded-lg text-[9.5px] font-black">
                             ${[['all', '全'], ['todo', `待${todoCount}`], ['male', '男'], ['female', '女']].map(([k, lbl]) => `
-                                <button type="button" onclick="window.SmartSchedUI.setRosterFilter('${k}')"
+                                <button type="button" ${k === 'todo' ? 'data-drawer-todo-btn' : ''} onclick="window.SmartSchedUI.setRosterFilter('${k}')"
                                     class="px-1.5 py-0.5 rounded-md transition-colors ${this.rosterFilter === k ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}">${lbl}</button>
                             `).join('')}
                         </div>
