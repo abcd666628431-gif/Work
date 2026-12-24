@@ -928,7 +928,7 @@ if (!isCleanRole) {
 
             const cardPointerCls = window._mapRoutePinned ? 'pointer-events-auto' : 'pointer-events-none';
             const cardHtml = `
-                <div id="mapRouteFloatingCard" class="${cardPointerCls} absolute bg-white/95 backdrop-blur-md border border-slate-300/90 rounded-xl shadow-lg px-2.5 py-1.5 space-y-1"
+                <div id="mapRouteFloatingCard" class="${cardPointerCls} absolute bg-white/60 backdrop-blur-lg backdrop-saturate-150 border border-white/75 ring-1 ring-slate-900/5 rounded-xl shadow-[0_8px_24px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.85)] px-2.5 py-1.5 space-y-1"
                      style="top:0px; left:0px; max-width:${cardMaxW.toFixed(0)}px; visibility:hidden;"
                      onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between gap-2">
