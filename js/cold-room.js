@@ -306,8 +306,8 @@ window.crOpenEditModal = (id) => {
                     chev.classList.toggle('rotate-180', willOpen);
                     chev.classList.toggle('text-blue-600', willOpen);
                 }
-                const grid = $('cr-stalls-grid');
-                if (grid) grid.dataset.renderSig = '';
+                const grid = $('crRecordsContainer');
+                if (grid) grid._renderSig = '';
                 return;
             }
             window.crRenderList();
@@ -505,8 +505,8 @@ window.crDeleteRecord = (id, e, onConfirmed = null) => {
             if (crCurrentTab === 'history') {
                 if (filtered.length === 0) {
                     const emptyHistHtml = `<div class="flex flex-col items-center justify-center py-16 text-slate-400"><i data-lucide="history" class="w-10 h-10 mb-2 opacity-30"></i><span class="text-sm font-bold tracking-widest text-center">尚無歷史紀錄</span></div>`;
-                    if (container.dataset.renderSig !== emptyHistHtml) {
-                        container.dataset.renderSig = emptyHistHtml;
+                    if (container._renderSig !== emptyHistHtml) {
+                        container._renderSig = emptyHistHtml;
                         container.innerHTML = emptyHistHtml;
                         if (window.lucide) lucide.createIcons({ root: container });
                     }
@@ -605,8 +605,8 @@ window.crDeleteRecord = (id, e, onConfirmed = null) => {
                     </div>`;
                 }
 
-                if (container.dataset.renderSig !== html) {
-                    container.dataset.renderSig = html;
+                if (container._renderSig !== html) {
+                    container._renderSig = html;
                     container.innerHTML = html;
                     if (window.lucide) lucide.createIcons({ root: container });
                 }
@@ -830,15 +830,15 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                 </div>`;
             }
 
-            if (container.dataset.renderSig !== html) {
-                container.dataset.renderSig = html;
+            if (container._renderSig !== html) {
+                container._renderSig = html;
                 container.innerHTML = html;
                 if (window.lucide) lucide.createIcons({ root: container });
             }
         };
 
         window.crUpdateCountdownsOnly = () => {
-            const container = document.getElementById('cr-stalls-grid');
+            const container = document.getElementById('crRecordsContainer');
             if (!container) return;
             const els = container.querySelectorAll('[data-cr-deadline]');
             if (!els.length) return;

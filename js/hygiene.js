@@ -74,7 +74,7 @@ window.getHygieneDayStaff = (dateKey) => {
                 staffSel.value = val || '';
                 staffSel.className = `appearance-none text-center bg-white border-2 ${val ? 'border-blue-500 text-blue-700 bg-blue-50/70' : 'border-slate-300 text-slate-700'} rounded-full px-6 py-1.5 text-xs font-black shadow-md cursor-pointer focus:border-blue-600 focus:outline-none active:scale-95 transition-colors`;
                 const page = $('hygienePage');
-                if (page) page.dataset.renderSig = '';
+                if (page) page._renderSig = '';
             } else {
                 window.renderHygienePage();
             }
@@ -175,8 +175,6 @@ if (typeof window.updateSingleHygieneRowUI === 'function') {
             }
             rec.ts = nowTs;
 
-safeSetLocal('work_cache_hygiene_records', hygieneRecordsStore);
-
             const pushHygieneToCloud = () => {
                 if (!currentUser || !db) return;
                 const latestRec = hygieneRecordsStore[dateKey]?.[stallId];
@@ -196,9 +194,11 @@ safeSetLocal('work_cache_hygiene_records', hygieneRecordsStore);
                 clearTimeout(window._hygieneRemarkTimers[tKey]);
                 window._hygieneRemarkTimers[tKey] = setTimeout(() => {
                     delete window._hygieneRemarkTimers[tKey];
+                    safeSetLocal('work_cache_hygiene_records', hygieneRecordsStore);
                     pushHygieneToCloud();
                 }, 600);
             } else {
+                safeSetLocal('work_cache_hygiene_records', hygieneRecordsStore);
                 pushHygieneToCloud();
             }
 
@@ -733,7 +733,7 @@ window.renderHygienePage = () => {
                 const dKey = currentHygieneDate || getTodayDateStr();
                 card.outerHTML = window.buildHygieneRowHtml(sId, hygieneRecordsStore[dKey] || {});
                 const page = $('hygienePage');
-                if (page) page.dataset.renderSig = '';
+                if (page) page._renderSig = '';
                 window.updateHygieneStatsBar?.();
             };
 
@@ -758,7 +758,7 @@ window.renderHygienePage = () => {
                     <div id="hygieneCalHost" class="contents">${window.buildHygieneCalendarHtml()}</div>
                 </div>
 
-                <div id="hygieneListScrollArea" onscroll="window._hygieneSavedScrollTop = this.scrollTop;" class="flex-1 overflow-y-auto space-y-1.5 pb-20 pr-0.5">
+                <div id="hygieneListScrollArea" class="flex-1 overflow-y-auto space-y-1.5 pb-20 pr-0.5">
                     ${rowsHtml}
                 </div>
 
@@ -769,8 +769,8 @@ window.renderHygienePage = () => {
                     </select>
                 </div>
             `;
-            if (page.dataset.renderSig !== nextPageHtml) {
-                page.dataset.renderSig = nextPageHtml;
+            if (page._renderSig !== nextPageHtml) {
+                page._renderSig = nextPageHtml;
                 page.innerHTML = nextPageHtml;
                 window.updateHygieneStatsBar();
                 const newScrollEl = document.getElementById('hygieneListScrollArea');

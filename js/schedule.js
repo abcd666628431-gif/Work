@@ -1815,22 +1815,36 @@ window.clearCurrentWeekCsRoster = () => {
                     card.classList.add('dragging');
                 }, { passive: true });
 
+                let priorityTouchRaf = 0;
+                let lastTouchX = 0;
+                let lastTouchY = 0;
                 card.addEventListener('touchmove', (e) => {
                     if (!draggedCard) return;
                     const touch = e.touches[0];
                     if (!touch) return;
                     if (e.cancelable) e.preventDefault();
-                    const elUnder = document.elementFromPoint(touch.clientX, touch.clientY);
-                    const zone = elUnder ? elUnder.closest('.priority-col-dropzone') : null;
-                    dropzones.forEach(dz => dz.classList.toggle('drag-over', dz === zone));
-                    if (zone) {
-                        const afterElement = getDragAfterElement(zone, touch.clientY);
-                        if (afterElement == null) zone.appendChild(draggedCard);
-                        else zone.insertBefore(draggedCard, afterElement);
-                    }
+                    lastTouchX = touch.clientX;
+                    lastTouchY = touch.clientY;
+                    if (priorityTouchRaf) return;
+                    priorityTouchRaf = requestAnimationFrame(() => {
+                        priorityTouchRaf = 0;
+                        if (!draggedCard) return;
+                        const elUnder = document.elementFromPoint(lastTouchX, lastTouchY);
+                        const zone = elUnder ? elUnder.closest('.priority-col-dropzone') : null;
+                        dropzones.forEach(dz => dz.classList.toggle('drag-over', dz === zone));
+                        if (zone) {
+                            const afterElement = getDragAfterElement(zone, lastTouchY);
+                            if (afterElement == null) {
+                                if (zone.lastElementChild !== draggedCard) zone.appendChild(draggedCard);
+                            } else if (draggedCard.nextElementSibling !== afterElement) {
+                                zone.insertBefore(draggedCard, afterElement);
+                            }
+                        }
+                    });
                 }, { passive: false });
 
                 const finishTouchDrag = () => {
+                    if (priorityTouchRaf) { cancelAnimationFrame(priorityTouchRaf); priorityTouchRaf = 0; }
                     if (!draggedCard) return;
                     draggedCard.classList.remove('dragging');
                     draggedCard = null;
@@ -1854,17 +1868,23 @@ window.clearCurrentWeekCsRoster = () => {
             window.addEventListener('blur', window._priorityDragBlurHandler);
 
             dropzones.forEach(zone => {
+                let dragOverRaf = 0;
+                let lastDragY = 0;
                 zone.addEventListener('dragover', (e) => {
                     e.preventDefault();
                     zone.classList.add('drag-over');
-                    const afterElement = getDragAfterElement(zone, e.clientY);
-                    if (draggedCard) {
+                    lastDragY = e.clientY;
+                    if (dragOverRaf) return;
+                    dragOverRaf = requestAnimationFrame(() => {
+                        dragOverRaf = 0;
+                        if (!draggedCard) return;
+                        const afterElement = getDragAfterElement(zone, lastDragY);
                         if (afterElement == null) {
                             if (zone.lastElementChild !== draggedCard) zone.appendChild(draggedCard);
                         } else if (draggedCard.nextElementSibling !== afterElement) {
                             zone.insertBefore(draggedCard, afterElement);
                         }
-                    }
+                    });
                 });
                 zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
                 zone.addEventListener('drop', (e) => {
@@ -2130,14 +2150,16 @@ if (currentUser && db) {
             const isCollapsed = !!window.mobileSchedPanelCollapsed;
             if (shellRoot) shellRoot.classList.toggle('is-mobile-panel-collapsed', isCollapsed);
 
-            const prevScrollEl = bar.querySelector('[data-mobile-panel-scroll="1"]');
-            const prevTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
-
+            const nextPanelHtml = window.SmartSchedUI.buildMobileMemberPanelHtml();
             bar.className = 'sm:hidden z-40 bg-[#faf8f4] border-t-2 border-[#d5cfc2] shadow-[0_-4px_16px_rgba(15,23,42,0.10)] flex flex-col overflow-hidden';
-            bar.innerHTML = window.SmartSchedUI.buildMobileMemberPanelHtml();
-
-            const nextScrollEl = bar.querySelector('[data-mobile-panel-scroll="1"]');
-            if (nextScrollEl && prevTop > 0) nextScrollEl.scrollTop = prevTop;
+            if (bar._renderSig !== nextPanelHtml) {
+                const prevScrollEl = bar.querySelector('[data-mobile-panel-scroll="1"]');
+                const prevTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
+                bar._renderSig = nextPanelHtml;
+                bar.innerHTML = nextPanelHtml;
+                const nextScrollEl = bar.querySelector('[data-mobile-panel-scroll="1"]');
+                if (nextScrollEl && prevTop > 0) nextScrollEl.scrollTop = prevTop;
+            }
         };
 
         window.toggleMobileSchedMoreMenu = (e) => {
@@ -2360,11 +2382,15 @@ window.openScheduleManager = () => {
             });
 
             targets.forEach(el => el.classList.remove('sched-remote-flash'));
-            if (targets.size > 0) void document.body.offsetWidth;
-            targets.forEach(el => {
-                el.classList.add('sched-remote-flash');
-                setTimeout(() => el.classList.remove('sched-remote-flash'), 2400);
-            });
+            if (targets.size > 0) {
+                const targetArr = Array.from(targets);
+                requestAnimationFrame(() => {
+                    targetArr.forEach(el => el.classList.add('sched-remote-flash'));
+                    setTimeout(() => {
+                        targetArr.forEach(el => el.classList.remove('sched-remote-flash'));
+                    }, 2400);
+                });
+            }
 
             const who = actor ? `${actor}剛更新` : '對方剛更新';
             window.updateSchedLiveSyncBadge('remote', `${who} ${parsed.length} 格`);
@@ -2918,10 +2944,22 @@ const subItems = Array.from(displayDiv.querySelectorAll('.sub-line-item'));
 if (window.syncLocTrackRows) {
                 window.syncLocTrackRows(dateStr, locId, needRows);
             }
-            if (window.refreshRightExcelStationPane) {
+            if (window.scheduleRightExcelStationPaneRefresh) {
+                window.scheduleRightExcelStationPaneRefresh(dateStr);
+            } else if (window.refreshRightExcelStationPane) {
                 window.refreshRightExcelStationPane(dateStr);
             }
             window.SmartSchedUI?.scheduleBannerRefresh?.();
+        };
+
+        window._excelPaneRefreshRafMap = window._excelPaneRefreshRafMap || {};
+        window.scheduleRightExcelStationPaneRefresh = (dateStr) => {
+            if (!dateStr || typeof window.refreshRightExcelStationPane !== 'function') return;
+            if (window._excelPaneRefreshRafMap[dateStr]) return;
+            window._excelPaneRefreshRafMap[dateStr] = requestAnimationFrame(() => {
+                delete window._excelPaneRefreshRafMap[dateStr];
+                window.refreshRightExcelStationPane(dateStr);
+            });
         };
 
         window.syncLocTrackRows = (dateStr, locId) => {
@@ -2930,19 +2968,23 @@ if (window.syncLocTrackRows) {
             if (!allDisplays.length) return;
 
             let maxFilledRows = minRows;
-            allDisplays.forEach(div => {
-                const raw = window.extractCellText(div);
-                const cnt = String(raw || '').split('\n').map(n => n.trim()).filter(Boolean).length;
+            const extractedList = new Array(allDisplays.length);
+            for (let i = 0; i < allDisplays.length; i++) {
+                const raw = window.extractCellText(allDisplays[i]);
+                extractedList[i] = raw;
+                const cnt = raw ? String(raw).split('\n').map(n => n.trim()).filter(Boolean).length : 0;
                 if (cnt > maxFilledRows) maxFilledRows = cnt;
-            });
+            }
 
-            allDisplays.forEach(div => {
+            for (let i = 0; i < allDisplays.length; i++) {
+                const div = allDisplays[i];
+                const curLineCount = div.querySelectorAll('.sub-line-item').length;
+                if (curLineCount === maxFilledRows) continue;
                 const host = div.closest('[data-loc][data-date]') || div;
                 const s = host.dataset.start || '';
                 const e = host.dataset.end || '';
-                const raw = window.extractCellText(div);
-                div.innerHTML = window.renderCellLinesHtml(raw, locId, dateStr, s, e, maxFilledRows);
-            });
+                div.innerHTML = window.renderCellLinesHtml(extractedList[i], locId, dateStr, s, e, maxFilledRows);
+            }
         };
 
                        window.handleCellMobileClick = (el, dateStr, locId, start, end) => {
@@ -3349,12 +3391,21 @@ window.saveGridSchedule = async () => {
         ...Object.keys(mapData.points || {})
     ]));
     const fiveDays = window.get5DayScheduleDates();
+    const locKeySet = new Set(locKeys);
     let rawByDate = {};
-    fiveDays.forEach(d => rawByDate[d.dateStr] = []);
+    const rawSeenByDate = {};
+    fiveDays.forEach(d => {
+        rawByDate[d.dateStr] = [];
+        rawSeenByDate[d.dateStr] = new Set();
+    });
 
     const addSlotRecord = (date, loc, start, end, text) => {
         if (!date || !text || !start || !end) return;
-        if (!rawByDate[date]) rawByDate[date] = [];
+        if (!rawByDate[date]) {
+            rawByDate[date] = [];
+            rawSeenByDate[date] = new Set();
+        }
+        const seenSet = rawSeenByDate[date];
         window.splitMemberNamesSafe(text).forEach(r => {
             let rawClean = r
                 .replace(/\(\d{1,2}:\d{2}-\d{1,2}:\d{2}休\)/g, '')
@@ -3364,8 +3415,9 @@ window.saveGridSchedule = async () => {
                 .trim();
             if (rawClean && rawClean !== '休' && !rawClean.includes('...')) {
                 let clean = window.resolveMemberIdentity ? window.resolveMemberIdentity(rawClean) : rawClean;
-                const exists = rawByDate[date].some(x => x.name === clean && x.locationId === loc && x.start === start && x.end === end);
-                if (!exists) {
+                const dedupeKey = `${clean}\x1f${loc}\x1f${start}\x1f${end}`;
+                if (!seenSet.has(dedupeKey)) {
+                    seenSet.add(dedupeKey);
                     rawByDate[date].push({
                         id: 'sch_grid_' + Date.now() + Math.random().toString(36).substr(2, 5),
                         name: clean,
@@ -3431,19 +3483,26 @@ window.saveGridSchedule = async () => {
     let totalSavedSlots = 0;
     Object.keys(rawByDate).forEach(dStr => {
         const dayScheds = rawByDate[dStr];
-        let merged = [];
-        locKeys.forEach(locId => {
-            const uniqueNames = Array.from(new Set(dayScheds.filter(s => s.locationId === locId).map(s => s.name)));
-            uniqueNames.forEach(name => {
-                let slots = dayScheds.filter(s => s.locationId === locId && s.name === name).sort((a, b) => a.start.localeCompare(b.start));
-                let cur = null;
-                slots.forEach(s => { 
-                    if (!cur) cur = { ...s }; 
-                    else if (cur.end >= s.start) { if (s.end > cur.end) cur.end = s.end; } 
-                    else { merged.push(cur); cur = { ...s }; } 
-                });
-                if (cur) merged.push(cur);
-            });
+        const grouped = new Map();
+        for (let i = 0; i < dayScheds.length; i++) {
+            const s = dayScheds[i];
+            if (!s || !locKeySet.has(s.locationId)) continue;
+            const gk = `${s.locationId}\x1f${s.name}`;
+            let arr = grouped.get(gk);
+            if (!arr) { arr = []; grouped.set(gk, arr); }
+            arr.push(s);
+        }
+        const merged = [];
+        grouped.forEach(slots => {
+            slots.sort((a, b) => a.start.localeCompare(b.start));
+            let cur = null;
+            for (let i = 0; i < slots.length; i++) {
+                const s = slots[i];
+                if (!cur) cur = { ...s };
+                else if (cur.end >= s.start) { if (s.end > cur.end) cur.end = s.end; }
+                else { merged.push(cur); cur = { ...s }; }
+            }
+            if (cur) merged.push(cur);
         });
         multiStore[dStr] = merged;
         totalSavedSlots += merged.length;
@@ -4371,36 +4430,53 @@ window.setScheduleViewLayout = (mode) => {
 
 window.syncDualTableScroll = (sourceEl, targetId) => {
             if (window._activeDualScrollSource && window._activeDualScrollSource !== sourceEl) return;
-            const targetEl = document.getElementById(targetId);
-            if (!targetEl) return;
             window._activeDualScrollSource = sourceEl;
-            targetEl.scrollLeft = sourceEl.scrollLeft;
+            window._pendingDualScrollTargetId = targetId;
+            if (!window._dualScrollRaf) {
+                window._dualScrollRaf = requestAnimationFrame(() => {
+                    window._dualScrollRaf = 0;
+                    const src = window._activeDualScrollSource;
+                    const tId = window._pendingDualScrollTargetId;
+                    if (!src || !tId) return;
+                    const targetEl = document.getElementById(tId);
+                    if (targetEl && targetEl.scrollLeft !== src.scrollLeft) {
+                        targetEl.scrollLeft = src.scrollLeft;
+                    }
+                });
+            }
             clearTimeout(window._dualScrollUnlockTimer);
             window._dualScrollUnlockTimer = setTimeout(() => {
                 window._activeDualScrollSource = null;
             }, 80);
         };
 
+        const _shiftWinToM = (t) => {
+            const cleanT = String(t || '00:00').replace(/[^\d:：]/g, '').replace(/：/g, ':');
+            const [h, m] = cleanT.split(':').map(Number);
+            return (h || 0) * 60 + (m || 0);
+        };
+        const _shiftWinPairsCache = new Map();
+        const _shiftWinParsePairs = (str) => {
+            if (!str) return [];
+            const key = String(str);
+            const cached = _shiftWinPairsCache.get(key);
+            if (cached) return cached;
+            if (_shiftWinPairsCache.size > 256) _shiftWinPairsCache.clear();
+            const norm = key.replace(/[～~—–－至到]/g, '-').replace(/：/g, ':');
+            const regex = /(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/g;
+            const res = [];
+            let m;
+            while ((m = regex.exec(norm)) !== null) {
+                const s = _shiftWinToM(m[1]), e = _shiftWinToM(m[2]);
+                if (!isNaN(s) && !isNaN(e) && e > s) res.push([s, e, `${m[1]}-${m[2]}`]);
+            }
+            _shiftWinPairsCache.set(key, res);
+            return res;
+        };
+
         window.getMemberShiftWindowOnDate = (memberName, dStr, isCleanRole) => {
             const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(memberName) : memberName;
             const prof = window.getMemberProfile ? window.getMemberProfile(canon) : {};
-            const toM = (t) => {
-                const cleanT = String(t || '00:00').replace(/[^\d:：]/g, '').replace(/：/g, ':');
-                const [h, m] = cleanT.split(':').map(Number);
-                return (h || 0) * 60 + (m || 0);
-            };
-            const parsePairs = (str) => {
-                if (!str) return [];
-                const norm = String(str).replace(/[～~—–－至到]/g, '-').replace(/：/g, ':');
-                const regex = /(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/g;
-                const res = [];
-                let m;
-                while ((m = regex.exec(norm)) !== null) {
-                    const s = toM(m[1]), e = toM(m[2]);
-                    if (!isNaN(s) && !isNaN(e) && e > s) res.push([s, e, `${m[1]}-${m[2]}`]);
-                }
-                return res;
-            };
 
             const special = (prof.futureSchedules || []).find(sc => sc.date === dStr);
             if (!isCleanRole) {
@@ -4412,21 +4488,21 @@ window.syncDualTableScroll = (sourceEl, targetId) => {
                 const presets = window.getCsShiftPresets ? window.getCsShiftPresets() : [];
                 const matchedP = presets.find(p => p.id === shiftId);
                 if (matchedP && matchedP.time) {
-                    const pairs = parsePairs(matchedP.time);
+                    const pairs = _shiftWinParsePairs(matchedP.time);
                     if (pairs.length) return { isOff: false, label: `${matchedP.code} ${pairs[0][2]}`, intervals: pairs };
                 }
             }
 
             if (special && special.shiftTime) {
-                const pairs = parsePairs(special.shiftTime);
+                const pairs = _shiftWinParsePairs(special.shiftTime);
                 if (pairs.length) return { isOff: false, label: pairs.map(p => p[2]).join(','), intervals: pairs };
             }
             if (prof.fixedShiftTime) {
-                const pairs = parsePairs(prof.fixedShiftTime);
+                const pairs = _shiftWinParsePairs(prof.fixedShiftTime);
                 if (pairs.length) return { isOff: false, label: pairs.map(p => p[2]).join(','), intervals: pairs };
             }
 
-            const idealRestPairs = parsePairs(prof.idealRestTime);
+            const idealRestPairs = _shiftWinParsePairs(prof.idealRestTime);
             if (isCleanRole && idealRestPairs.length >= 2) {
                 return { isOff: false, label: '06:30-20:00', intervals: [[390, 1200, '06:30-20:00']] };
             }
@@ -4498,7 +4574,9 @@ window.handleExcelRightCellClick = (dStr, locId, startStr, endStr, forcedMode = 
                     if (forcedMode === null) window.showToast('👉 請點擊或拖曳「有排班人員」的那一列來抹休息！', true);
                     return;
                 }
-                window.captureAll5DayDomValues();
+                if (forcedMode === null) {
+                    window.captureAll5DayDomValues();
+                }
                 window.ensureDateSeededInTempGrid(dStr);
                 window.SmartSched?.pushUndoDebounced?.('Excel抹休息');
                 const isCleanRole = window.currentMapRole === 'clean';
@@ -4551,7 +4629,11 @@ window.handleExcelRightCellClick = (dStr, locId, startStr, endStr, forcedMode = 
                 });
 
                 window._hasUnsavedGridEdits = true;
-                window.refreshRightExcelStationPane(dStr);
+                if (window.scheduleRightExcelStationPaneRefresh) {
+                    window.scheduleRightExcelStationPaneRefresh(dStr);
+                } else {
+                    window.refreshRightExcelStationPane(dStr);
+                }
                 window.SmartSchedUI?.scheduleBannerRefresh?.();
                 return;
             }
@@ -4561,7 +4643,9 @@ window.handleExcelRightCellClick = (dStr, locId, startStr, endStr, forcedMode = 
                 return;
             }
 
-            window.captureAll5DayDomValues();
+            if (forcedMode === null) {
+                window.captureAll5DayDomValues();
+            }
             window.ensureDateSeededInTempGrid(dStr);
             window.SmartSched?.pushUndoDebounced?.('Excel總覽編輯');
             const isCleanRole = window.currentMapRole === 'clean';
@@ -5066,6 +5150,20 @@ if (cell) {
             const extraLocIds = Object.keys((mapData && mapData.points) || {});
             const locIds = Array.from(new Set([...baseLocIds, ...extraLocIds]));
 
+            // 預先單次解析當日所有班次並依 locationId 分桶，將複雜度從 O(S×L×D) 降至 O(D + S×L)
+            const parsedByLoc = new Map();
+            for (let i = 0; i < daySchedules.length; i++) {
+                const s = daySchedules[i];
+                if (!s || !s.locationId || !s.name || !s.start || !s.end) continue;
+                const [sh, sm] = s.start.split(':').map(Number);
+                const [eh, em] = s.end.split(':').map(Number);
+                const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(String(s.name).trim()) : String(s.name).trim();
+                if (!canon) continue;
+                let bucket = parsedByLoc.get(s.locationId);
+                if (!bucket) { bucket = []; parsedByLoc.set(s.locationId, bucket); }
+                bucket.push({ sM: (sh || 0) * 60 + (sm || 0), eM: (eh || 0) * 60 + (em || 0), canon });
+            }
+
             const details = slots.map(slot => {
                 const [sH, sM] = slot.start.split(':').map(Number);
                 const [eH, eM] = slot.end.split(':').map(Number);
@@ -5074,29 +5172,35 @@ if (cell) {
                 const workSet = new Set();
                 const restSet = new Set();
 
-                locIds.forEach(locId => {
+                for (let li = 0; li < locIds.length; li++) {
+                    const locId = locIds[li];
                     const cKey = `${dStr}_${locId}_${slot.start}_${slot.end}`;
-                    let names = [];
                     if (domVals[cKey] !== undefined) {
-                        names = String(domVals[cKey] || '').split('\n').map(n => n.trim()).filter(Boolean);
+                        const rawVal = String(domVals[cKey] || '');
+                        if (rawVal) {
+                            const parts = rawVal.split('\n');
+                            for (let pi = 0; pi < parts.length; pi++) {
+                                const raw = parts[pi].trim();
+                                if (!raw) continue;
+                                const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(raw) : raw;
+                                if (!canon) continue;
+                                if (locId === 'pt_7') restSet.add(canon);
+                                else workSet.add(canon);
+                            }
+                        }
                     } else {
-                        daySchedules.forEach(s => {
-                            if (s && s.locationId === locId && s.name && s.start && s.end) {
-                                const [sh, sm] = s.start.split(':').map(Number);
-                                const [eh, em] = s.end.split(':').map(Number);
-                                if ((sh * 60 + sm) <= sTot && (eh * 60 + em) >= eTot) {
-                                    names.push(String(s.name).trim());
+                        const bucket = parsedByLoc.get(locId);
+                        if (bucket) {
+                            for (let bi = 0; bi < bucket.length; bi++) {
+                                const item = bucket[bi];
+                                if (item.sM <= sTot && item.eM >= eTot) {
+                                    if (locId === 'pt_7') restSet.add(item.canon);
+                                    else workSet.add(item.canon);
                                 }
                             }
-                        });
+                        }
                     }
-                    names.forEach(raw => {
-                        const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(raw) : raw;
-                        if (!canon) return;
-                        if (locId === 'pt_7') restSet.add(canon);
-                        else workSet.add(canon);
-                    });
-                });
+                }
 
                 const unionSet = new Set([...workSet, ...restSet]);
                 const workCount = workSet.size;
@@ -5789,7 +5893,7 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
 
                             <div class="h-4 w-[1px] bg-slate-300/90 mx-0.5"></div>
 
-                            <button type="button" onclick="window.cancelScheduleEdits()" class="px-2.5 py-1 rounded-lg text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 font-bold text-[11px] transition-colors flex items-center active:scale-95" title="放棄尚未儲存的修改並還原">取消</button>
+                            <button type="button" onclick="window.cancelScheduleEdits()" class="px-2.5 py-1 rounded-lg text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 font-bold text-[11px] transition-colors flex items-center active:scale-95" title="放棄尚未儲存的修改並還原">取消改動</button>
                             <button type="button" onclick="window.saveGridSchedule()" class="save-mint-bezel-btn font-black text-[11.5px]">
                                 <span class="save-mint-bezel-inner">
                                     <i data-lucide="save" class="w-3.5 h-3.5"></i><span>儲存排班</span>
@@ -5952,9 +6056,21 @@ const getExcelActionForCell = (cellEl) => {
                         paintTarget(e.target);
                     }
                 });
+                let _paintMoveRaf = 0;
+                let _pendingPaintMouseTarget = null;
+                let _lastPaintedEl = null;
                 newScrollArea.addEventListener('mousemove', (e) => {
                     if (window.isMobileSchedViewMode && window.isMobileSchedViewMode()) return;
-                    if (ps.isPainting) paintTarget(e.target);
+                    if (!ps.isPainting) return;
+                    if (e.target === _lastPaintedEl) return;
+                    _pendingPaintMouseTarget = e.target;
+                    if (_paintMoveRaf) return;
+                    _paintMoveRaf = requestAnimationFrame(() => {
+                        _paintMoveRaf = 0;
+                        if (!ps.isPainting || !_pendingPaintMouseTarget) return;
+                        _lastPaintedEl = _pendingPaintMouseTarget;
+                        paintTarget(_pendingPaintMouseTarget);
+                    });
                 });
 
                 // 手機版停用滑動連塗（手指滑動 100% 拿來捲動畫面），改由明確單點操作
@@ -5975,15 +6091,24 @@ const getExcelActionForCell = (cellEl) => {
                     }
                 }, { passive: true });
 
+                let _paintTouchRaf = 0;
+                let _paintTouchX = 0;
+                let _paintTouchY = 0;
                 newScrollArea.addEventListener('touchmove', (e) => {
                     if (window.isMobileSchedViewport && window.isMobileSchedViewport()) return;
                     if (!ps.isPainting || (!window.excelRestBrushActive && (!activeGridMember || activeGridMember === 'SPLITTER'))) return;
                     const touch = e.touches[0];
-                    const el = document.elementFromPoint(touch.clientX, touch.clientY);
-                    if (el?.closest && el.closest('td[data-excel-cell="1"]') && e.cancelable) {
-                        e.preventDefault();
-                    }
-                    paintTarget(el);
+                    if (!touch) return;
+                    if (e.cancelable) e.preventDefault();
+                    _paintTouchX = touch.clientX;
+                    _paintTouchY = touch.clientY;
+                    if (_paintTouchRaf) return;
+                    _paintTouchRaf = requestAnimationFrame(() => {
+                        _paintTouchRaf = 0;
+                        if (!ps.isPainting) return;
+                        const el = document.elementFromPoint(_paintTouchX, _paintTouchY);
+                        if (el) paintTarget(el);
+                    });
                 }, { passive: false });
 
                 // 手機版雙指捏合平滑縮放（僅作用於表格容器，不影響頂列與底部工具列）

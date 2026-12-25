@@ -298,6 +298,9 @@
                 }
             },
 
+            _memberStatsCache: new Map(),
+            _memberStatsCacheEpoch: '',
+
             getMemberStats(roleKey, memberName) {
                 const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(memberName) : memberName;
                 const b = window.schedLearningModel?.roles?.[roleKey]?.members?.[canon];
@@ -310,6 +313,15 @@
                         manualCorrections: b?.manualCorrections || {}
                     };
                 }
+
+                const epoch = String(window.schedLearningModel?.updatedAt || 0);
+                if (this._memberStatsCacheEpoch !== epoch) {
+                    this._memberStatsCache.clear();
+                    this._memberStatsCacheEpoch = epoch;
+                }
+                const cacheKey = `${roleKey}|${canon}|${b.totalMins}|${b.rawDays || 0}`;
+                const cached = this._memberStatsCache.get(cacheKey);
+                if (cached) return cached;
 
                 const topStations = Object.entries(b.stations || {})
                     .filter(([locId, mins]) => locId !== 'pt_7' && mins > 0)
@@ -340,7 +352,7 @@
                 const focusScore = topStations.length ? Math.min(1, topStations[0].pct / 75) * 30 : 0;
                 const confidence = Math.round(Math.min(99, dayScore + focusScore));
 
-                return {
+                const result = {
                     canon,
                     rawDays: b.rawDays || 0,
                     totalMins: b.totalMins || 0,
@@ -351,6 +363,8 @@
                     favoriteRestHour,
                     manualCorrections: b.manualCorrections || {}
                 };
+                this._memberStatsCache.set(cacheKey, result);
+                return result;
             },
 
             getRoleSummary(roleKey) {
@@ -775,6 +789,15 @@
                 }).join('') : '<div class="col-span-full py-12 text-center text-xs font-bold text-slate-400">找不到符合條件的成員</div>';
             },
 
+            _modalSearchTimer: null,
+            debouncedUpdateModalCardsOnly() {
+                clearTimeout(this._modalSearchTimer);
+                this._modalSearchTimer = setTimeout(() => {
+                    this._modalSearchTimer = null;
+                    this.updateModalCardsOnly();
+                }, 150);
+            },
+
             updateModalCardsOnly() {
                 const cardListEl = document.getElementById('learningInsightsCardList');
                 if (!cardListEl) return this.renderModal();
@@ -865,7 +888,7 @@
                         <div class="relative flex-1 min-w-[180px] max-w-[300px]">
                             <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"></i>
                             <input id="learningInsightsSearchInput" type="text" value="${window.escAttr(this._modalSearch || '')}" placeholder="搜尋成員姓名或編號..."
-                                oninput="window.SchedLearning._modalSearch=this.value; window.SchedLearning.updateModalCardsOnly();"
+                                oninput="window.SchedLearning._modalSearch=this.value; window.SchedLearning.debouncedUpdateModalCardsOnly();"
                                 class="w-full pl-8 ${this._modalSearch ? 'pr-14' : 'pr-3'} py-1 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold focus:outline-none focus:border-indigo-500">
                             <button type="button" data-clear-learning-search="1" onclick="window.SchedLearning._modalSearch=''; const inp=document.getElementById('learningInsightsSearchInput'); if(inp){ inp.value=''; inp.focus(); } window.SchedLearning.updateModalCardsOnly();" class="${this._modalSearch ? '' : 'hidden'} absolute right-1.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-black">全部</button>
                         </div>
@@ -1000,9 +1023,9 @@
                 this.undoStack.push({
                     label,
                     roleKey,
-                    tempGrid: JSON.parse(JSON.stringify(window._tempGridValues || {})),
-                    seeded: JSON.parse(JSON.stringify(window._seededTempDates || {})),
-                    splitState: JSON.parse(JSON.stringify(splitHoursState || {}))
+                    tempGrid: { ...(window._tempGridValues || {}) },
+                    seeded: { ...(window._seededTempDates || {}) },
+                    splitState: { ...(splitHoursState || {}) }
                 });
                 if (this.undoStack.length > 30) this.undoStack.shift();
                 this.redoStack = [];
@@ -1020,9 +1043,9 @@
                 this.redoStack.push({
                     label: snap.label,
                     roleKey,
-                    tempGrid: JSON.parse(JSON.stringify(window._tempGridValues || {})),
-                    seeded: JSON.parse(JSON.stringify(window._seededTempDates || {})),
-                    splitState: JSON.parse(JSON.stringify(splitHoursState || {}))
+                    tempGrid: { ...(window._tempGridValues || {}) },
+                    seeded: { ...(window._seededTempDates || {}) },
+                    splitState: { ...(splitHoursState || {}) }
                 });
                 window._tempGridValues = snap.tempGrid;
                 window._seededTempDates = snap.seeded;
@@ -1044,9 +1067,9 @@
                 this.undoStack.push({
                     label: snap.label,
                     roleKey,
-                    tempGrid: JSON.parse(JSON.stringify(window._tempGridValues || {})),
-                    seeded: JSON.parse(JSON.stringify(window._seededTempDates || {})),
-                    splitState: JSON.parse(JSON.stringify(splitHoursState || {}))
+                    tempGrid: { ...(window._tempGridValues || {}) },
+                    seeded: { ...(window._seededTempDates || {}) },
+                    splitState: { ...(splitHoursState || {}) }
                 });
                 window._tempGridValues = snap.tempGrid;
                 window._seededTempDates = snap.seeded;
@@ -1218,31 +1241,74 @@
                 this.pushUndoSnapshot(`複製 ${prevDateStr} 排班`);
                 window.ensureDateSeededInTempGrid(targetDateStr);
                 const slots = prevMatrix.slots;
+                const syncRoleKey = isClean ? 'clean' : 'cs';
 
+                // 先於記憶體按 (locId, sIdx) 聚合全員名單，一次寫入 _tempGridValues 與同步佇列（取代原本上千次逐人 writeMemberSubSlot）
+                const cellNamesByLocSlot = new Map();
                 prevMatrix.allLocs.forEach(locId => {
-                    slots.forEach(sl => {
-                        const k = `${targetDateStr}_${locId}_${sl.start}_${sl.end}`;
-                        window._tempGridValues[k] = '';
-                    });
-                    if (!isClean) {
-                        for (let h = 7; h < 22; h++) {
-                            const hStr = `${pad(h)}:00`, hEnd = `${pad(h + 1)}:00`;
-                            delete splitHoursState[`cs_${targetDateStr}_${locId}_${hStr}`];
-                            window._tempGridValues[`${targetDateStr}_${locId}_${hStr}_${hEnd}`] = '';
-                        }
-                    }
+                    cellNamesByLocSlot.set(locId, slots.map(() => []));
                 });
-
                 prevMatrix.members.forEach(canon => {
                     const row = prevMatrix.memberSlots.get(canon) || [];
                     row.forEach((locs, sIdx) => {
                         if (!locs.length) return;
-                        const sl = slots[sIdx];
-                        locs.forEach((locId, li) => {
-                            this.writeMemberSubSlot(targetDateStr, canon, sl.start, sl.end, locId, isClean, li === 0);
+                        locs.forEach(locId => {
+                            const locArr = cellNamesByLocSlot.get(locId);
+                            if (locArr && locArr[sIdx] && !locArr[sIdx].includes(canon)) {
+                                locArr[sIdx].push(canon);
+                            }
                         });
                     });
                 });
+
+                if (isClean) {
+                    prevMatrix.allLocs.forEach(locId => {
+                        const locArr = cellNamesByLocSlot.get(locId) || [];
+                        slots.forEach((sl, sIdx) => {
+                            const nextVal = (locArr[sIdx] || []).join('\n');
+                            const k = `${targetDateStr}_${locId}_${sl.start}_${sl.end}`;
+                            window._tempGridValues[k] = nextVal;
+                            window.queueScheduleCellSync?.(targetDateStr, locId, sl.start, sl.end, nextVal, syncRoleKey);
+                        });
+                    });
+                } else {
+                    const setsEqual = (a, b) => {
+                        if (a.length !== b.length) return false;
+                        const s = new Set(a);
+                        return b.every(x => s.has(x));
+                    };
+                    const slotIdxByStart = new Map(slots.map((sl, i) => [sl.start, i]));
+                    prevMatrix.allLocs.forEach(locId => {
+                        const locArr = cellNamesByLocSlot.get(locId) || [];
+                        for (let h = 7; h < 22; h++) {
+                            const hStart = `${pad(h)}:00`, hMid = `${pad(h)}:30`, hEnd = `${pad(h + 1)}:00`;
+                            const idxA = slotIdxByStart.get(hStart);
+                            const idxB = slotIdxByStart.get(hMid);
+                            const listA = idxA !== undefined ? (locArr[idxA] || []) : [];
+                            const listB = idxB !== undefined ? (locArr[idxB] || []) : [];
+                            const nextA = listA.join('\n');
+                            const nextB = listB.join('\n');
+                            const stateKey = `cs_${targetDateStr}_${locId}_${hStart}`;
+                            const kWhole = `${targetDateStr}_${locId}_${hStart}_${hEnd}`;
+                            const kA = `${targetDateStr}_${locId}_${hStart}_${hMid}`;
+                            const kB = `${targetDateStr}_${locId}_${hMid}_${hEnd}`;
+                            if (setsEqual(listA, listB)) {
+                                delete splitHoursState[stateKey];
+                                delete window._tempGridValues[kA];
+                                delete window._tempGridValues[kB];
+                                window._tempGridValues[kWhole] = nextA;
+                                window.queueScheduleCellSync?.(targetDateStr, locId, hStart, hEnd, nextA, syncRoleKey);
+                            } else {
+                                splitHoursState[stateKey] = true;
+                                delete window._tempGridValues[kWhole];
+                                window._tempGridValues[kA] = nextA;
+                                window._tempGridValues[kB] = nextB;
+                                window.queueScheduleCellSync?.(targetDateStr, locId, hStart, hMid, nextA, syncRoleKey);
+                                window.queueScheduleCellSync?.(targetDateStr, locId, hMid, hEnd, nextB, syncRoleKey);
+                            }
+                        }
+                    });
+                }
 
                 window._hasUnsavedGridEdits = true;
                 window.SmartSchedUI?.refreshActiveView();
@@ -1928,11 +1994,13 @@
                 const rawSteps = [];
 
                 try {
+                    let curHealth = health0;
                     for (let step = 0; step < 30; step++) {
-                        const health = this.analyzeDayHealth(dStr, isClean);
+                        const health = step === 0 ? curHealth : this.analyzeDayHealth(dStr, isClean);
+                        curHealth = health;
                         const gap = health.issues.find(i => i.type === 'gap');
                         if (!gap) break;
-                        const matrix = this.buildDayStateMatrix(dStr, isClean);
+                        const matrix = health.matrix || this.buildDayStateMatrix(dStr, isClean);
                         const slots = matrix.slots;
                         const pKey = getSmartPeriodKey(smartToMins(slots[gap.sIdx].start));
                         let best = null;
@@ -3515,19 +3583,26 @@
                                 const anchor1 = Math.max(shMin + 120, 10 * 60, minAllowedRestStart);
                                 const anchor2 = Math.min(shMax - seg2 - 60, 16 * 60);
 
-                                starts1.forEach(s1 => {
+                                // 預先計算各單段評分，避免內層雙迴圈重複計算 scores2 達 starts1.length 倍
+                                const scores1 = starts1.map(s1 => scoreSingleSegment(s1, seg1, anchor1, true));
+                                const scores2 = starts2.map(s2 => scoreSingleSegment(s2, seg2, anchor2, false));
+
+                                for (let i1 = 0; i1 < starts1.length; i1++) {
+                                    const s1 = starts1[i1];
                                     const e1 = s1 + seg1;
-                                    const sc1 = scoreSingleSegment(s1, seg1, anchor1, true);
-                                    starts2.forEach(s2 => {
-                                        if (s2 < e1 + tier.minGap) return;
-                                        let sc = sc1 + scoreSingleSegment(s2, seg2, anchor2, false) + tier.tierPenalty;
+                                    const sc1 = scores1[i1];
+                                    const minS2 = e1 + tier.minGap;
+                                    for (let i2 = 0; i2 < starts2.length; i2++) {
+                                        const s2 = starts2[i2];
+                                        if (s2 < minS2) continue;
+                                        let sc = sc1 + scores2[i2] + tier.tierPenalty;
                                         if (e1 <= 13 * 60 && s2 >= 15 * 60) sc -= 18;
                                         if (sc < globalBestScore) {
                                             globalBestScore = sc;
                                             globalBestPair = [[s1, e1], [s2, s2 + seg2]];
                                         }
-                                    });
-                                });
+                                    }
+                                }
                             });
                         });
 
@@ -4621,7 +4696,30 @@
                 this.applyAiWizardSchedule();
             },
 
+            _dayHealthCache: new Map(),
+
+            _computeDayHealthCacheKey(dStr, isClean) {
+                const domVals = window._tempGridValues || {};
+                const prefix = dStr + '_';
+                const parts = [dStr, isClean ? '1' : '0', String(window.schedLearningModel?.updatedAt || 0)];
+                const domKeys = Object.keys(domVals);
+                for (let i = 0; i < domKeys.length; i++) {
+                    const k = domKeys[i];
+                    if (k.startsWith(prefix)) parts.push(k + '=' + String(domVals[k] || ''));
+                }
+                const multiStore = (isClean ? cleanMultiDaySchedules : csMultiDaySchedules) || {};
+                const dayList = multiStore[dStr] || [];
+                parts.push('dl:' + dayList.length);
+                const duty = this.getDutyMembers(isClean);
+                parts.push('dm:' + duty.join(','));
+                return parts.join('|');
+            },
+
             analyzeDayHealth(dStr, isClean = (window.currentMapRole === 'clean')) {
+                const cacheKey = this._computeDayHealthCacheKey(dStr, isClean);
+                const cachedHealth = this._dayHealthCache.get(cacheKey);
+                if (cachedHealth) return cachedHealth;
+                if (this._dayHealthCache.size > 24) this._dayHealthCache.clear();
                 const roleKey = isClean ? 'clean' : 'cs';
                 const matrix = this.buildDayStateMatrix(dStr, isClean);
                 const { slots, members, memberSlots, stationCounts } = matrix;
@@ -4833,7 +4931,7 @@
                 const errCount = issues.filter(i => i.severity === 'err').length;
                 const warnCount = issues.filter(i => i.severity === 'warn').length;
 
-                return {
+                const healthResult = {
                     dStr,
                     isClean,
                     onDutyCount,
@@ -4845,15 +4943,18 @@
                     issues,
                     slotStatus,
                     memberSummaries,
+                    matrix,
                     hasAnyData: members.some(m => (memberSlots.get(m) || []).some(a => a.length > 0))
                 };
+                this._dayHealthCache.set(cacheKey, healthResult);
+                return healthResult;
             },
 
             autoFixIssue(dStr, issueIdx, opts = {}) {
-                const { batch = false } = opts || {};
+                const { batch = false, precomputedHealth = null } = opts || {};
                 const isClean = window.currentMapRole === 'clean';
                 const roleKey = isClean ? 'clean' : 'cs';
-                const health = this.analyzeDayHealth(dStr, isClean);
+                const health = precomputedHealth || this.analyzeDayHealth(dStr, isClean);
                 const iss = health.issues[issueIdx];
                 if (!iss) return false;
                 const slots = this.getRoleSlots(isClean);
@@ -4927,21 +5028,23 @@
                 this.pushUndoSnapshot(`一鍵自動修復 (${dStr})`);
                 const seenSigs = new Set();
                 let fixed = 0;
+                let curHealth = initHealth;
 
                 for (let step = 0; step < 25; step++) {
-                    const health = this.analyzeDayHealth(dStr, isClean);
+                    const health = curHealth;
                     const sigBefore = buildSig(health);
                     const fixableIdx = findFixableIdx(health, skippedKeys);
                     if (fixableIdx === -1) break;
                     const targetIss = health.issues[fixableIdx];
                     const issKey = `${targetIss.type}:${targetIss.canon || ''}:${targetIss.locId || ''}:${targetIss.sIdx ?? ''}:${targetIss.eIdx ?? ''}`;
 
-                    const applied = this.autoFixIssue(dStr, fixableIdx, { batch: true });
+                    const applied = this.autoFixIssue(dStr, fixableIdx, { batch: true, precomputedHealth: health });
                     if (!applied) {
                         skippedKeys.add(issKey);
                         continue;
                     }
                     const afterHealth = this.analyzeDayHealth(dStr, isClean);
+                    curHealth = afterHealth;
                     const sigAfter = buildSig(afterHealth);
                     if (sigAfter === sigBefore || seenSigs.has(sigAfter)) {
                         skippedKeys.add(issKey);
@@ -6397,16 +6500,26 @@
                 const disp = window.getScheduleDisplayLabel ? window.getScheduleDisplayLabel(preview.member) : preview.member;
                 const escId = (id) => (window.CSS && typeof window.CSS.escape === 'function') ? window.CSS.escape(id) : String(id).replace(/["\\]/g, '\\$&');
                 const dateSel = targetDateStr ? `[data-date="${escId(targetDateStr)}"]` : '';
+                const rowCellsCache = new Map();
                 const findCellsCovering = (locId, slotIdx) => {
-                    const rowEl = root.querySelector(`tr[data-matrix-row="1"]${dateSel}[data-drop-station="${escId(locId)}"]`)
-                        || root.querySelector(`tr[data-matrix-row="1"][data-drop-station="${escId(locId)}"]`);
-                    if (!rowEl) return [];
+                    let cachedCells = rowCellsCache.get(locId);
+                    if (cachedCells === undefined) {
+                        const rowEl = root.querySelector(`tr[data-matrix-row="1"]${dateSel}[data-drop-station="${escId(locId)}"]`)
+                            || root.querySelector(`tr[data-matrix-row="1"][data-drop-station="${escId(locId)}"]`);
+                        cachedCells = rowEl
+                            ? Array.from(rowEl.querySelectorAll('[data-matrix-cell="1"]')).map(cell => {
+                                const s = Number(cell.dataset.slotIdx);
+                                const e = Number(cell.dataset.slotEndIdx ?? s);
+                                return { cell, s, e };
+                            })
+                            : [];
+                        rowCellsCache.set(locId, cachedCells);
+                    }
                     const matched = [];
-                    rowEl.querySelectorAll('[data-matrix-cell="1"]').forEach(cell => {
-                        const s = Number(cell.dataset.slotIdx);
-                        const e = Number(cell.dataset.slotEndIdx ?? s);
-                        if (!Number.isNaN(s) && slotIdx >= s && slotIdx <= e) matched.push(cell);
-                    });
+                    for (let i = 0; i < cachedCells.length; i++) {
+                        const it = cachedCells[i];
+                        if (!Number.isNaN(it.s) && slotIdx >= it.s && slotIdx <= it.e) matched.push(it.cell);
+                    }
                     return matched;
                 };
 
@@ -6765,15 +6878,31 @@
                     applyDragGuidance(info);
                 });
 
+                let _studioDragOverRaf = 0;
+                let _studioLastHoverTarget = null;
                 container.addEventListener('dragover', (e) => {
                     const info = window.SmartSchedUI._studioDrag;
                     if (!info) return;
-                    updateDragHoverAndPreview(info, e.target, e);
+                    if (e.target?.closest && e.target.closest('[data-matrix-cell="1"], [data-drop-station], [data-drop-member], [data-drop-remove]')) {
+                        e.preventDefault();
+                        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                    }
+                    if (e.target === _studioLastHoverTarget) return;
+                    _studioLastHoverTarget = e.target;
+                    if (_studioDragOverRaf) return;
+                    _studioDragOverRaf = requestAnimationFrame(() => {
+                        _studioDragOverRaf = 0;
+                        const curInfo = window.SmartSchedUI._studioDrag;
+                        if (!curInfo || !_studioLastHoverTarget) return;
+                        updateDragHoverAndPreview(curInfo, _studioLastHoverTarget, null);
+                    });
                 });
 
                 container.addEventListener('dragleave', (e) => {
                     if (!window.SmartSchedUI._studioDrag) return;
                     if (e.relatedTarget && container.contains(e.relatedTarget)) return;
+                    _studioLastHoverTarget = null;
+                    if (_studioDragOverRaf) { cancelAnimationFrame(_studioDragOverRaf); _studioDragOverRaf = 0; }
                     clearHoverOnly(null);
                     window.SmartSchedUI.clearLiveDragPreview(container);
                 });
@@ -6786,6 +6915,8 @@
                     if (!info) return;
                     e.preventDefault();
                     e.stopPropagation();
+                    _studioLastHoverTarget = null;
+                    if (_studioDragOverRaf) { cancelAnimationFrame(_studioDragOverRaf); _studioDragOverRaf = 0; }
                     window.SmartSchedUI._studioDrag = null;
                     clearVisualDragStates();
                     setDrawerOpenDuringDrag(false);
@@ -6793,6 +6924,8 @@
                 });
 
                 container.addEventListener('dragend', () => {
+                    _studioLastHoverTarget = null;
+                    if (_studioDragOverRaf) { cancelAnimationFrame(_studioDragOverRaf); _studioDragOverRaf = 0; }
                     window.SmartSchedUI._studioDrag = null;
                     clearVisualDragStates();
                     setDrawerOpenDuringDrag(false);
@@ -6829,6 +6962,9 @@
                     };
                 }, { passive: true });
 
+                let _touchDragRaf = 0;
+                let _touchDragX = 0;
+                let _touchDragY = 0;
                 container.addEventListener('touchmove', (e) => {
                     if (window.isMobileSchedViewport && window.isMobileSchedViewport()) return;
                     if (!touchDrag) return;
@@ -6839,6 +6975,9 @@
                         touchDrag.active = true;
                         const g = document.createElement('div');
                         g.className = 'studio-touch-ghost px-3 py-1.5 rounded-full bg-indigo-600 text-white text-xs font-black';
+                        g.style.left = '0px';
+                        g.style.top = '0px';
+                        g.style.willChange = 'transform';
                         g.textContent = touchDrag.info.type === 'station' ? `🎯 ${touchDrag.info.label}` : `👤 ${touchDrag.info.member}`;
                         document.body.appendChild(g);
                         touchDrag.ghost = g;
@@ -6846,19 +6985,26 @@
                     }
                     if (touchDrag.active && touchDrag.ghost) {
                         if (e.cancelable) e.preventDefault();
-                        touchDrag.ghost.style.left = `${t.clientX}px`;
-                        touchDrag.ghost.style.top = `${t.clientY}px`;
-                        const overEl = document.elementFromPoint(t.clientX, t.clientY);
-                        if (overEl && container.contains(overEl)) {
-                            updateDragHoverAndPreview(touchDrag.info, overEl, null);
-                        } else {
-                            clearHoverOnly(null);
-                            window.SmartSchedUI.clearLiveDragPreview(container);
-                        }
+                        _touchDragX = t.clientX;
+                        _touchDragY = t.clientY;
+                        if (_touchDragRaf) return;
+                        _touchDragRaf = requestAnimationFrame(() => {
+                            _touchDragRaf = 0;
+                            if (!touchDrag || !touchDrag.active || !touchDrag.ghost) return;
+                            touchDrag.ghost.style.transform = `translate3d(${_touchDragX}px, ${_touchDragY}px, 0) translate(-50%, -115%)`;
+                            const overEl = document.elementFromPoint(_touchDragX, _touchDragY);
+                            if (overEl && container.contains(overEl)) {
+                                updateDragHoverAndPreview(touchDrag.info, overEl, null);
+                            } else {
+                                clearHoverOnly(null);
+                                window.SmartSchedUI.clearLiveDragPreview(container);
+                            }
+                        });
                     }
                 }, { passive: false });
 
                 const cancelTouchDrag = () => {
+                    if (_touchDragRaf) { cancelAnimationFrame(_touchDragRaf); _touchDragRaf = 0; }
                     if (!touchDrag) return;
                     const st = touchDrag;
                     touchDrag = null;

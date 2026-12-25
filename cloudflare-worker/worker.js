@@ -43,12 +43,11 @@ export default {
         if (request.method === 'GET') {
             if (url.searchParams.get('diag') === '1') {
                 const diag = await runCloudReminders(env, { dryRun: true });
-                return jsonResponse(diag, 200);
+                return jsonResponse(diag, 200, true);
             }
             if (url.pathname === '/sent-status' || url.searchParams.get('sent') === '1') {
                 const hasKv = !!env.REMINDER_KV;
-                const sentMap = await readSentMap(env);
-                const snap = await readSnapshot(env);
+                const [sentMap, snap] = await Promise.all([readSentMap(env), readSnapshot(env)]);
                 return jsonResponse({
                     ok: true,
                     hasKv,
@@ -129,11 +128,38 @@ export default {
     }
 };
 
-function jsonResponse(payload, status = 200) {
-    return new Response(JSON.stringify(payload, null, 2), {
+function jsonResponse(payload, status = 200, pretty = false) {
+    return new Response(pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload), {
         status,
         headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
     });
+}
+
+async function computeSha256Hex(str) {
+    try {
+        const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+        return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+    } catch (_) {
+        let h = 2166136261;
+        for (let i = 0; i < str.length; i++) {
+            h ^= str.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return 'fnv_' + (h >>> 0).toString(16);
+    }
+}
+
+function pruneOldSchedules(rawSchedules) {
+    const out = {};
+    if (!rawSchedules || typeof rawSchedules !== 'object') return out;
+    const yesterdayHk = new Date(Date.now() + 8 * 3600 * 1000 - 24 * 3600 * 1000);
+    const minDate = `${yesterdayHk.getUTCFullYear()}-${String(yesterdayHk.getUTCMonth() + 1).padStart(2, '0')}-${String(yesterdayHk.getUTCDate()).padStart(2, '0')}`;
+    for (const [dateKey, list] of Object.entries(rawSchedules)) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateKey) && dateKey >= minDate) {
+            out[dateKey] = list;
+        }
+    }
+    return out;
 }
 
 // === KV 讀寫工具 ===
@@ -160,8 +186,8 @@ async function readSentMap(env) {
     }
 }
 
-async function writeSentMap(env, map) {
-    const cleaned = pruneSentMap(map);
+async function writeSentMap(env, map, alreadyPruned = false) {
+    const cleaned = alreadyPruned ? map : pruneSentMap(map);
     _memSentMap = cleaned;
     if (!env.REMINDER_KV) return false;
     try {
@@ -190,9 +216,13 @@ async function isKeyAlreadySent(env, key, sentMap = null) {
 }
 
 // 發送前先搶佔獨立 KV 鍵與記憶體鎖，防止並發雙發或整包 JSON 讀寫互蓋
-async function claimSentLock(env, key, sentMap = null) {
+async function claimSentLock(env, key, sentMap = null, skipKvRead = false) {
     if (!key) return false;
-    if (await isKeyAlreadySent(env, key, sentMap)) return false;
+    if (skipKvRead) {
+        if (_inFlightKeys.has(key) || _memSentMap[key] || (sentMap && sentMap[key])) return false;
+    } else if (await isKeyAlreadySent(env, key, sentMap)) {
+        return false;
+    }
     const ts = Date.now();
     _inFlightKeys.add(key);
     _memSentMap[key] = ts;
@@ -241,8 +271,8 @@ function pruneSentMap(map) {
 // === 網頁自動同步處理 ===
 async function handleSyncReminders(env, body) {
     const hasKv = !!env.REMINDER_KV;
-    const sentMap = await readSentMap(env);
     if (!hasKv) {
+        const sentMap = await readSentMap(env);
         return jsonResponse({
             ok: false,
             hasKv: false,
@@ -251,15 +281,19 @@ async function handleSyncReminders(env, body) {
         }, 200);
     }
 
-    const schedules = (body?.schedules && typeof body.schedules === 'object') ? body.schedules : {};
+    const schedules = pruneOldSchedules(body?.schedules);
     const config = normalizeConfig(body?.config || {});
-    const signature = String(body?.signature || '').trim() || JSON.stringify({ schedules, config });
+    const rawSig = String(body?.signature || '').trim();
+    const signature = (rawSig && rawSig.length <= 128)
+        ? rawSig
+        : await computeSha256Hex(rawSig || JSON.stringify({ schedules, config }));
 
     if (_lastSyncSig && _lastSyncSig === signature) {
+        const sentMap = await readSentMap(env);
         return jsonResponse({ ok: true, hasKv: true, unchanged: true, sent: sentMap }, 200);
     }
 
-    const existing = await readSnapshot(env);
+    const [sentMap, existing] = await Promise.all([readSentMap(env), readSnapshot(env)]);
     if (existing && existing.signature === signature) {
         _lastSyncSig = signature;
         return jsonResponse({
@@ -334,7 +368,7 @@ async function runCloudReminders(env, opts = {}) {
         return diag;
     }
 
-    const snap = await readSnapshot(env);
+    const [snap, sentMap] = await Promise.all([readSnapshot(env), readSentMap(env)]);
     if (!snap) {
         diag.snapshot.exists = false;
         diag.error = 'KV 尚未收到網頁同步資料，請打開一次網頁即會自動同步';
@@ -351,11 +385,10 @@ async function runCloudReminders(env, opts = {}) {
 
     const rawTodayList = Array.isArray(rawSchedules[today]) ? rawSchedules[today] : [];
     const allShifts = mergeCsShifts(rawTodayList);
-    const { fieldShifts, handoverShifts, restShifts } = getEligibleShifts(allShifts);
+    const { fieldShifts, fieldByLoc, handoverShifts, restShifts } = getEligibleShifts(allShifts);
 
     const cfg = normalizeConfig(snap.config || {});
     const overrides = cfg.overrides || {};
-    const sentMap = await readSentMap(env);
 
     diag.shifts = {
         rawTodayCount: rawTodayList.length,
@@ -367,7 +400,7 @@ async function runCloudReminders(env, opts = {}) {
         todaySentKeys: Object.keys(sentMap).filter(k => k.startsWith(today))
     };
 
-    const toSend = [];
+    const candidates = [];
 
     // 1. 換崗提醒
     const handoverByStart = new Map();
@@ -384,18 +417,7 @@ async function runCloudReminders(env, opts = {}) {
         handoverByStart.get(s.start).push(s);
     });
     for (const [startStr, list] of handoverByStart.entries()) {
-        const sentKey = `${today}|${startStr}`;
-        const alreadySent = await isKeyAlreadySent(env, sentKey, sentMap);
-        diag.dueNow.handover.push({ sentKey, alreadySent, count: list.length });
-        if (!alreadySent) {
-            const ov = overrides[sentKey];
-            const built = buildHandoverPayload(startStr, list, fieldShifts, cfg);
-            toSend.push({
-                sentKey,
-                content: (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content,
-                mentionedList: built.mentionedList
-            });
-        }
+        candidates.push({ type: 'handover', sentKey: `${today}|${startStr}`, startStr, list });
     }
 
     // 2. 休息提醒（獨立發送）
@@ -413,18 +435,7 @@ async function runCloudReminders(env, opts = {}) {
         restByStart.get(s.start).push(s);
     });
     for (const [startStr, list] of restByStart.entries()) {
-        const sentKey = `${today}|rest|${startStr}`;
-        const alreadySent = await isKeyAlreadySent(env, sentKey, sentMap);
-        diag.dueNow.rest.push({ sentKey, alreadySent, count: list.length });
-        if (!alreadySent) {
-            const ov = overrides[sentKey];
-            const built = buildHandoverPayload(startStr, list, fieldShifts, cfg);
-            toSend.push({
-                sentKey,
-                content: (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content,
-                mentionedList: built.mentionedList
-            });
-        }
+        candidates.push({ type: 'rest', sentKey: `${today}|rest|${startStr}`, startStr, list });
     }
 
     // 3. 自訂提醒
@@ -440,39 +451,75 @@ async function runCloudReminders(env, opts = {}) {
             }
             if (ov?.disabled) continue;
             if (!isDueCronMinute(curMins, tm)) continue;
-            const alreadySent = await isKeyAlreadySent(env, sentKey, sentMap);
-            diag.dueNow.custom.push({ sentKey, alreadySent, activeTime });
-            if (alreadySent) continue;
-            const built = buildCustomPayload(cr, allShifts, cfg, timeStr);
-            toSend.push({
-                sentKey,
-                content: (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content,
-                mentionedList: built.mentionedList
-            });
+            candidates.push({ type: 'custom', sentKey, cr, timeStr, activeTime });
         }
     }
 
-    // 真正發送：先佔獨立鍵鎖定再發送，並寫入彙整紀錄供網頁顯示
+    // 並行檢查所有候選鍵是否已發送（消除 N+1 循序 KV 讀取）
+    const alreadySentFlags = candidates.length
+        ? await Promise.all(candidates.map(c => isKeyAlreadySent(env, c.sentKey, sentMap)))
+        : [];
+
+    const toSend = [];
+    candidates.forEach((c, idx) => {
+        const alreadySent = !!alreadySentFlags[idx];
+        const ov = overrides[c.sentKey];
+        if (c.type === 'handover') {
+            diag.dueNow.handover.push({ sentKey: c.sentKey, alreadySent, count: c.list.length });
+            if (!alreadySent) {
+                const built = buildHandoverPayload(c.startStr, c.list, fieldShifts, cfg, fieldByLoc);
+                toSend.push({
+                    sentKey: c.sentKey,
+                    content: (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content,
+                    mentionedList: built.mentionedList
+                });
+            }
+        } else if (c.type === 'rest') {
+            diag.dueNow.rest.push({ sentKey: c.sentKey, alreadySent, count: c.list.length });
+            if (!alreadySent) {
+                const built = buildHandoverPayload(c.startStr, c.list, fieldShifts, cfg, fieldByLoc);
+                toSend.push({
+                    sentKey: c.sentKey,
+                    content: (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content,
+                    mentionedList: built.mentionedList
+                });
+            }
+        } else {
+            diag.dueNow.custom.push({ sentKey: c.sentKey, alreadySent, activeTime: c.activeTime });
+            if (!alreadySent) {
+                const built = buildCustomPayload(c.cr, allShifts, cfg, c.timeStr);
+                toSend.push({
+                    sentKey: c.sentKey,
+                    content: (ov?.customContent && ov.customContent.trim()) ? ov.customContent : built.content,
+                    mentionedList: built.mentionedList
+                });
+            }
+        }
+    });
+
+    // 真正發送：並行搶鎖與發送，避免單筆卡頓阻塞後續提醒
     if (!dryRun && toSend.length > 0) {
         let dirty = false;
-        for (const job of toSend) {
-            const claimed = await claimSentLock(env, job.sentKey, sentMap);
-            if (!claimed) continue;
-            const res = await sendToWecom(env, job.content, job.mentionedList);
-            diag.sentResults.push({ sentKey: job.sentKey, ok: res.ok, status: res.status, data: res.data });
-            if (res.ok) {
-                const ts = Date.now();
-                sentMap[job.sentKey] = ts;
-                _memSentMap[job.sentKey] = ts;
-                dirty = true;
-            } else {
-                await releaseSentLock(env, job.sentKey);
+        await Promise.allSettled(toSend.map(async (job) => {
+            const claimed = await claimSentLock(env, job.sentKey, sentMap, true);
+            if (!claimed) return;
+            try {
+                const res = await sendToWecom(env, job.content, job.mentionedList);
+                diag.sentResults.push({ sentKey: job.sentKey, ok: res.ok, status: res.status, data: res.data });
+                if (res.ok) {
+                    const ts = Date.now();
+                    sentMap[job.sentKey] = ts;
+                    _memSentMap[job.sentKey] = ts;
+                    dirty = true;
+                } else {
+                    await releaseSentLock(env, job.sentKey);
+                }
+            } finally {
+                _inFlightKeys.delete(job.sentKey);
             }
-            _inFlightKeys.delete(job.sentKey);
-        }
+        }));
         if (dirty) {
-            const latestMap = await readSentMap(env);
-            await writeSentMap(env, { ...latestMap, ...sentMap });
+            await writeSentMap(env, sentMap, true);
         }
     }
 
@@ -495,17 +542,26 @@ async function sendToWecom(env, content, mentionedList = []) {
     const users = Array.from(new Set((mentionedList || []).map(v => String(v || '').trim()).filter(Boolean)));
     if (users.length) payload.text.mentioned_list = users;
 
-    const res = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-    });
-    const data = await res.json().catch(() => ({}));
-    const ok = res.ok && (typeof data.errcode !== 'number' || data.errcode === 0);
-    if (!ok) {
-        console.error('[WeCom] 發送失敗：', res.status, data);
+    try {
+        const fetchOpts = {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        };
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            fetchOpts.signal = AbortSignal.timeout(8000);
+        }
+        const res = await fetch(webhookUrl, fetchOpts);
+        const data = await res.json().catch(() => ({}));
+        const ok = res.ok && (typeof data.errcode !== 'number' || data.errcode === 0);
+        if (!ok) {
+            console.error('[WeCom] 發送失敗：', res.status, data);
+        }
+        return { ok, status: res.status, data };
+    } catch (err) {
+        console.error('[WeCom] 發送逾時或網路異常：', err);
+        return { ok: false, status: 504, data: { errcode: -1, errmsg: String(err?.message || err) } };
     }
-    return { ok, status: res.status, data };
 }
 
 // === 時間與排班規則（與前端完全同步） ===
@@ -603,21 +659,37 @@ function mergeCsShifts(rawList) {
     return merged.sort((a, b) => a.sM - b.sM);
 }
 
+function findPrevShiftAtLoc(fieldByLoc, s) {
+    const locList = fieldByLoc.get(s.loc);
+    if (!locList) return null;
+    for (let i = 0; i < locList.length; i++) {
+        const o = locList[i];
+        if (o.name !== s.name && Math.abs(o.eM - s.sM) <= 1) return o;
+    }
+    return null;
+}
+
 function getEligibleShifts(allShifts) {
     const fieldShifts = allShifts.filter(s => s && s.loc !== 'pt_7' && s.loc !== 'pt_1');
     const restShifts = allShifts.filter(s => s && s.loc === 'pt_7');
-    const firstStart = fieldShifts.length ? Math.min(...fieldShifts.map(s => s.sM)) : null;
+    const fieldByLoc = new Map();
+    let firstStart = null;
+    for (const s of fieldShifts) {
+        if (firstStart === null || s.sM < firstStart) firstStart = s.sM;
+        let arr = fieldByLoc.get(s.loc);
+        if (!arr) { arr = []; fieldByLoc.set(s.loc, arr); }
+        arr.push(s);
+    }
     const handoverShifts = fieldShifts.filter(s => {
         if (firstStart !== null && s.sM === firstStart) {
-            const prev = fieldShifts.find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
-            if (!prev) return false;
+            if (!findPrevShiftAtLoc(fieldByLoc, s)) return false;
         }
         return true;
     });
-    return { fieldShifts, handoverShifts, restShifts };
+    return { fieldShifts, fieldByLoc, handoverShifts, restShifts };
 }
 
-function buildHandoverPayload(startStr, list, allFieldShifts, cfg) {
+function buildHandoverPayload(startStr, list, allFieldShifts, cfg, fieldByLoc = null) {
     const blocks = [];
     const mentionIds = new Set();
     let hasHandover = false;
@@ -642,7 +714,9 @@ function buildHandoverPayload(startStr, list, allFieldShifts, cfg) {
         }
         hasHandover = true;
         const locName = LOC_NAMES[s.loc] || s.loc;
-        const prev = allFieldShifts.find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
+        const prev = fieldByLoc
+            ? findPrevShiftAtLoc(fieldByLoc, s)
+            : allFieldShifts.find(o => o.loc === s.loc && o.name !== s.name && Math.abs(o.eM - s.sM) <= 1);
         addUid(s.name);
         let personLine = `👤 ${s.name}`;
         if (prev) {

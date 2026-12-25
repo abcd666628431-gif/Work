@@ -476,7 +476,7 @@ html += '</div>';
             scrollTargetToCenter();
             if (timelineUpdateInterval) clearInterval(timelineUpdateInterval);
             if (!window.conveyorInterval) {
-                window.conveyorInterval = setInterval(() => { if (!isFastForwarding) window.updateConveyorBelt(); }, 1000);
+                window.conveyorInterval = setInterval(() => { if (!document.hidden && !isFastForwarding) window.updateConveyorBelt(); }, 1000);
             }
             setTimeout(() => window.updateCurrentTimeIndicator(true), 100);
         };
@@ -590,8 +590,8 @@ html += '</div>';
                         </div>
                     </div>`;
                 }).join('');
-                if (container.dataset.renderSig !== `active|${activeHtml}`) {
-                    container.dataset.renderSig = `active|${activeHtml}`;
+                if (container._renderSig !== `active|${activeHtml}`) {
+                    container._renderSig = `active|${activeHtml}`;
                     container.innerHTML = activeHtml;
                     if (window.lucide) lucide.createIcons({ root: container });
                 }
@@ -634,8 +634,8 @@ html += '</div>';
                     </div>
                 </div>`;
             }).join(''));
-            if (container.dataset.renderSig !== `history|${histFullHtml}`) {
-                container.dataset.renderSig = `history|${histFullHtml}`;
+            if (container._renderSig !== `history|${histFullHtml}`) {
+                container._renderSig = `history|${histFullHtml}`;
                 container.innerHTML = histFullHtml;
                 if (window.lucide) lucide.createIcons({ root: container });
             }
@@ -1671,6 +1671,19 @@ const prevScrollTop = bodyEl.scrollTop;
         window._cfReminderSyncInFlight = false;
         window._lastCfReminderSyncSig = '';
 
+        const _fastWecomHash = (str) => {
+            let h1 = 0x811c9dc5;
+            let h2 = 0x811c9dc5;
+            for (let i = 0; i < str.length; i++) {
+                const c = str.charCodeAt(i);
+                h1 ^= c;
+                h1 = Math.imul(h1, 0x01000193);
+                h2 ^= (c + i);
+                h2 = Math.imul(h2, 0x01000193);
+            }
+            return `v2_${str.length}_${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+        };
+
         window.buildCloudflareReminderSnapshot = () => {
             const baseDateStr = getNowInputStrs().date;
             const [y, m, d] = baseDateStr.split('-').map(Number);
@@ -1686,7 +1699,7 @@ const prevScrollTop = bodyEl.scrollTop;
                 if (list.length) schedules[ds] = list;
             }
             const config = window.getWecomNotifyConfig();
-            const signature = JSON.stringify({ schedules, config });
+            const signature = _fastWecomHash(JSON.stringify({ schedules, config }));
             return { schedules, config, signature };
         };
 
@@ -2778,7 +2791,13 @@ const prevScrollTop = bodyEl.scrollTop;
                 draft.customReminders = normalizeWecomCustomReminders(draft.customReminders);
                 window.renderWecomCustomRemindersList();
             }
-            window.refreshWecomFormatPreview(false);
+            if (window._wecomModalActiveTab === 'preview') {
+                if (typeof window.debouncedRefreshWecomPreview === 'function') {
+                    window.debouncedRefreshWecomPreview();
+                } else {
+                    window.refreshWecomFormatPreview(false);
+                }
+            }
         };
 
         window.deleteWecomCustomReminder = (id) => {
@@ -3289,6 +3308,38 @@ const prevScrollTop = bodyEl.scrollTop;
             }
         };
 
+        window.sendWecomMemberTest = async (btnEl) => {
+            const row = btnEl?.closest?.('[data-wecom-member]');
+            const name = row?.getAttribute?.('data-wecom-member') || '';
+            const input = row?.querySelector?.('.wecom-member-userid');
+            const uid = String(input?.value || '').trim().replace(/^@+/, '');
+            if (!uid) {
+                window.showToast?.(`⚠️ 請先輸入「${name}」的企微帳號`, true);
+                input?.focus?.();
+                return;
+            }
+            if (btnEl) {
+                btnEl.disabled = true;
+                btnEl.classList.add('opacity-60');
+            }
+            try {
+                const now = window.getNow ? window.getNow() : new Date();
+                const hh = String(now.getHours()).padStart(2, '0');
+                const mm = String(now.getMinutes()).padStart(2, '0');
+                const ss = String(now.getSeconds()).padStart(2, '0');
+                const testText = `🔔【測試提醒】單人 @ 測試\n👤 對象：${name}\n🪪 帳號：${uid}\n🕒 測試時間：${hh}:${mm}:${ss}`;
+                const ok = await window.sendWecomNotification(testText, [uid], '', { manualTest: true });
+                if (ok) {
+                    window.showToast?.(`✅ 已送出「${name}」(${uid}) 的測試 @ 提醒，請查看群組`);
+                }
+            } finally {
+                if (btnEl) {
+                    btnEl.disabled = false;
+                    btnEl.classList.remove('opacity-60');
+                }
+            }
+        };
+
         window.saveWecomFormatFromModal = () => {
             // 若上方新增表單有填寫內容但尚未按「加入」，儲存時自動幫使用者一併加入
             const pendingMsg = (document.getElementById('wecomNewMessage')?.value || '').trim();
@@ -3334,6 +3385,7 @@ const prevScrollTop = bodyEl.scrollTop;
                         <div data-wecom-member="${window.escAttr(n)}" class="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
                             <span class="text-xs font-black text-slate-800 w-16 truncate shrink-0">${window.esc(n)}</span>
                             <input type="text" value="${uidVal}" placeholder="企微帳號，例如：CS011-2" oninput="window._wecomModalDirty=true; window.debouncedRefreshWecomPreview()" class="wecom-member-userid flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono focus:border-blue-400 focus:outline-none">
+                            <button type="button" onclick="window.sendWecomMemberTest(this)" class="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-black shrink-0 cursor-pointer transition-colors active:scale-95" title="測試原生 @ ${window.escAttr(n)}">測試</button>
                         </div>`;
                 }).join('')
                 : '<div class="text-xs text-slate-400 py-3 text-center">目前無客服成員名單</div>';
@@ -3510,11 +3562,12 @@ const prevScrollTop = bodyEl.scrollTop;
             window.updateWecomCustomBadge();
             window.renderWecomCustomRemindersList();
             window.switchWecomModalTab(window._wecomModalActiveTab);
-            window.syncRemindersToCloudflare?.(true);
+            window.syncRemindersToCloudflare?.(false);
         };
 
         if (!window._wecomHandoverTimer) {
             window._wecomHandoverTimer = setInterval(() => {
+                if (document.hidden) return;
                 window.checkCsWecomHandoverReminders();
             }, 30000);
             setTimeout(async () => {

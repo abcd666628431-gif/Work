@@ -331,7 +331,7 @@ window.updateMapSimulation = () => {
                             }
                         }
                         box.dataset.structSig = extStructSig;
-                        box.dataset.renderSig = nextBoxHtml;
+                        box._renderSig = nextBoxHtml;
                         box.innerHTML = nextBoxHtml;
                         window.safeCreateIcons({ root: box });
                     }
@@ -383,8 +383,8 @@ window.updateMapSimulation = () => {
                 const uniqueScheduled = Array.from(new Set((mergedSchedules || []).filter(s => s.name && !s.name.includes('休')).map(s => s.name)));
                 if (uniqueScheduled.length === 0) {
                     const emptyHtml = '<div class="text-[10px] text-slate-400 text-center py-3 font-bold">今日尚無排班資料</div>';
-                    if (staffStatusListEl.dataset.renderSig !== emptyHtml) {
-                        staffStatusListEl.dataset.renderSig = emptyHtml;
+                    if (staffStatusListEl._renderSig !== emptyHtml) {
+                        staffStatusListEl._renderSig = emptyHtml;
                         staffStatusListEl.innerHTML = emptyHtml;
                     }
                     return;
@@ -474,7 +474,7 @@ window.updateMapSimulation = () => {
                     </div>`;
                 }).join('');
                 staffStatusListEl.dataset.structSig = staffStructSig;
-                staffStatusListEl.dataset.renderSig = nextStaffHtml;
+                staffStatusListEl._renderSig = nextStaffHtml;
                 staffStatusListEl.innerHTML = nextStaffHtml;
                 window.safeCreateIcons({ root: staffStatusListEl });
             };
@@ -507,7 +507,7 @@ if (!isCleanRole) {
                         } else {
                             const nextCsHtml = `<div class="flex flex-col items-center justify-end ${floatCls} pointer-events-none" style="animation-delay:${floatDelay};"><div class="flex flex-col items-center -space-y-[1px] mb-1 pointer-events-none">${topStackHtml}<div class="bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded-md shadow-lg whitespace-nowrap tracking-wider border border-white/80 flex items-center"><i data-lucide="user" class="w-3 h-3 mr-1 text-white"></i>${window.esc(name)}</div></div><div class="relative flex items-center justify-center pointer-events-none"><div data-map-dot="1" class="p-[3px] rounded-full z-10 relative inline-flex items-center justify-center pointer-events-auto cursor-pointer"><div class="w-5 h-5 bg-blue-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center pointer-events-none"><i data-lucide="user" class="w-3 h-3 text-white pointer-events-none"></i></div></div><div class="absolute w-8 h-8 bg-blue-400/40 rounded-full radar-slow z-0 pointer-events-none"></div></div></div>`;
                             marker.dataset.structSig = csStructSig;
-                            marker.dataset.renderSig = nextCsHtml;
+                            marker._renderSig = nextCsHtml;
                             marker.innerHTML = nextCsHtml;
                             window.safeCreateIcons({ root: marker });
                             const csDot = marker.querySelector('[data-map-dot="1"]');
@@ -553,7 +553,7 @@ if (!isCleanRole) {
                                 </div>
                                 <div data-map-dot="1" class="p-[3px] inline-flex items-center justify-center rounded-full pointer-events-auto cursor-pointer active:scale-95 transition-transform">${window.buildMapAvatarHtml(name, 'lg')}</div>`;
                             marker.dataset.structSig = cleanStructSig;
-                            marker.dataset.renderSig = nextCleanHtml;
+                            marker._renderSig = nextCleanHtml;
                             marker.innerHTML = nextCleanHtml;
                             window.safeCreateIcons({ root: marker });
                             const cleanDot = marker.querySelector('[data-map-dot="1"]');
@@ -609,8 +609,8 @@ if (!isCleanRole) {
                                 </div>
                                 ${window.buildMapAvatarHtml(name, 'md')}`;
                         }
-                        if (marker.dataset.renderSig !== nextIncHtml) {
-                            marker.dataset.renderSig = nextIncHtml;
+                        if (marker._renderSig !== nextIncHtml) {
+                            marker._renderSig = nextIncHtml;
                             marker.innerHTML = nextIncHtml;
                             window.safeCreateIcons({ root: marker });
                         }
@@ -733,8 +733,11 @@ if (!isCleanRole) {
             const leftCol = mapBox?.parentElement;
             const rowHost = leftCol?.parentElement;
             if (!rowHost) return null;
-            if (getComputedStyle(rowHost).position === 'static') {
-                rowHost.style.position = 'relative';
+            if (!rowHost.dataset.posReady) {
+                if (getComputedStyle(rowHost).position === 'static') {
+                    rowHost.style.position = 'relative';
+                }
+                rowHost.dataset.posReady = '1';
             }
             return { rowHost, mapBox };
         };
@@ -928,8 +931,8 @@ if (!isCleanRole) {
 
             const cardPointerCls = window._mapRoutePinned ? 'pointer-events-auto' : 'pointer-events-none';
             const cardHtml = `
-                <div id="mapRouteFloatingCard" class="${cardPointerCls} absolute bg-white/60 backdrop-blur-lg backdrop-saturate-150 border border-white/75 ring-1 ring-slate-900/5 rounded-xl shadow-[0_8px_24px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.85)] px-2.5 py-1.5 space-y-1"
-                     style="top:0px; left:0px; max-width:${cardMaxW.toFixed(0)}px; visibility:hidden;"
+                <div id="mapRouteFloatingCard" class="${cardPointerCls} absolute bg-white/95 border border-white/85 ring-1 ring-slate-900/5 rounded-xl shadow-[0_8px_24px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.85)] px-2.5 py-1.5 space-y-1"
+                     style="top:0px; left:0px; max-width:${cardMaxW.toFixed(0)}px; visibility:hidden; will-change:transform;"
                      onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between gap-2">
                         <div class="flex items-center gap-1.5 min-w-0">

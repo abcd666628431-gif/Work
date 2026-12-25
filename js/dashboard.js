@@ -271,21 +271,34 @@ window.renderDashboard = () => {
                 const totalStallsCount = patrolStalls.length || 105;
                 const totalTempCount = tempPoints.length || 12;
 
-                const getSlotPatrolFilled = (slot) => {
-                    return patrolStalls.filter(s => {
-                        const k = window.getPatrolKey ? window.getPatrolKey(s) : `${s.floor}-${s.id}`;
-                        return !!dayRecords[k]?.[slot];
-                    }).length;
-                };
+                // 單次遍歷計算全部 4 個時段的巡查與溫度填寫數（取代原本單次渲染重複掃描 9 次）
+                const patrolFilledBySlot = {};
+                allFourSlots.forEach(s => { patrolFilledBySlot[s] = 0; });
+                for (let i = 0; i < patrolStalls.length; i++) {
+                    const s = patrolStalls[i];
+                    const k = window.getPatrolKey ? window.getPatrolKey(s) : `${s.floor}-${s.id}`;
+                    const rec = dayRecords[k];
+                    if (!rec) continue;
+                    for (let j = 0; j < allFourSlots.length; j++) {
+                        const sl = allFourSlots[j];
+                        if (rec[sl]) patrolFilledBySlot[sl]++;
+                    }
+                }
+                const getSlotPatrolFilled = (slot) => patrolFilledBySlot[slot] || 0;
 
                 const dayTempRecords = (typeof patrolTempRecords !== 'undefined' && patrolTempRecords[todayStr]) ? patrolTempRecords[todayStr] : {};
-                const getSlotTempFilled = (slot) => {
-                    const slotTemps = dayTempRecords[slot] || {};
-                    return tempPoints.filter(pt => {
-                        const v = slotTemps[pt.id];
-                        return v !== undefined && v !== null && String(v).trim() !== '';
-                    }).length;
-                };
+                const tempFilledBySlot = {};
+                for (let j = 0; j < allFourSlots.length; j++) {
+                    const sl = allFourSlots[j];
+                    const slotTemps = dayTempRecords[sl] || {};
+                    let cnt = 0;
+                    for (let i = 0; i < tempPoints.length; i++) {
+                        const v = slotTemps[tempPoints[i].id];
+                        if (v !== undefined && v !== null && String(v).trim() !== '') cnt++;
+                    }
+                    tempFilledBySlot[sl] = cnt;
+                }
+                const getSlotTempFilled = (slot) => tempFilledBySlot[slot] || 0;
 
                 const dashCoreSig = JSON.stringify({
                     todayStr,
@@ -656,8 +669,8 @@ ${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.len
                         </div>
                     </div>`;
 
-                if (container.dataset.renderSig !== nextDashHtml) {
-                    container.dataset.renderSig = nextDashHtml;
+                if (container._renderSig !== nextDashHtml) {
+                    container._renderSig = nextDashHtml;
                     container.innerHTML = nextDashHtml;
                     if (window.lucide) lucide.createIcons({ root: container });
                 }

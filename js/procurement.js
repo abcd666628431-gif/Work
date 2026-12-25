@@ -253,10 +253,27 @@
             wmAlert: `<svg class="w-12 h-12 doodle-wm" viewBox="0 0 48 48" fill="none" stroke="#d6894b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="15" fill="#fdecd6"/><path d="M24 16 V26 M24 31.5 V32"/></svg>`
         };
 
+        let _prAnalyticsCacheKey = '';
+        let _prAnalyticsCacheVal = null;
+
         window.computeProcurementAnalytics = (recordsInput = null, todayOverride = '') => {
             const todayStr = todayOverride || _prGetTodayStr();
             const curMonthPrefix = todayStr.slice(0, 7);
             const rawList = Array.isArray(recordsInput) ? recordsInput : (Array.isArray(window.procurementRecords) ? window.procurementRecords : []);
+
+            // 當使用全域 procurementRecords 時，以輕量簽章快取分析結果，避免切換分頁/搜尋/開關操作按鈕重複全量重算
+            let cacheKey = '';
+            if (!Array.isArray(recordsInput)) {
+                let sig = `${todayStr}|${rawList.length}`;
+                for (let i = 0; i < rawList.length; i++) {
+                    const r = rawList[i];
+                    if (r) sig += `|${r.id}:${r.updatedAt || r.createdAt || 0}:${r.remainQty ?? r.remainingQty ?? ''}:${r.qty ?? ''}:${r.usedUpDate || ''}:${r.arrivedAt || ''}`;
+                }
+                cacheKey = sig;
+                if (_prAnalyticsCacheKey === cacheKey && _prAnalyticsCacheVal) {
+                    return _prAnalyticsCacheVal;
+                }
+            }
 
             const validList = rawList.map(_prNormalizeRecord).filter(Boolean);
 
@@ -486,7 +503,7 @@
             const alertItems = itemSummaries.filter(it => it.alertLevel === 'urgent' || it.alertLevel === 'soon');
             const pendingRecords = enrichedAll.filter(r => r.isPendingArrival);
 
-            return {
+            const analyticsResult = {
                 todayStr,
                 enrichedAll,
                 itemSummaries,
@@ -502,6 +519,11 @@
                     monthCount: monthRecords.length
                 }
             };
+            if (cacheKey) {
+                _prAnalyticsCacheKey = cacheKey;
+                _prAnalyticsCacheVal = analyticsResult;
+            }
+            return analyticsResult;
         };
 
         // === 狀態切換與篩選控制 ===
@@ -1044,6 +1066,15 @@
             }
         };
 
+        window._prUnitHintTimer = null;
+        window._prDebouncedCheckUnitHint = () => {
+            clearTimeout(window._prUnitHintTimer);
+            window._prUnitHintTimer = setTimeout(() => {
+                window._prUnitHintTimer = null;
+                window._prCheckUnitConsistencyHint();
+            }, 150);
+        };
+
         window._prCheckUnitConsistencyHint = () => {
             const hintEl = $('prUnitMismatchHint');
             if (!hintEl) return;
@@ -1054,10 +1085,19 @@
                 return;
             }
             const norm = _prNormKey(nameVal);
-            const prev = [...(window.procurementRecords || [])]
-                .map(_prNormalizeRecord)
-                .filter(r => r && _prNormKey(r.name) === norm && r.id !== (window._prEditingId || ''))
-                .sort((a, b) => String(b.buyDate || '').localeCompare(String(a.buyDate || '')))[0];
+            const editId = window._prEditingId || '';
+            const rawList = window.procurementRecords || [];
+            let prev = null;
+            for (let i = 0; i < rawList.length; i++) {
+                const raw = rawList[i];
+                if (!raw || raw.id === editId) continue;
+                if (_prNormKey(raw.name) !== norm) continue;
+                const r = _prNormalizeRecord(raw);
+                if (!r) continue;
+                if (!prev || String(r.buyDate || '').localeCompare(String(prev.buyDate || '')) > 0) {
+                    prev = r;
+                }
+            }
             if (prev && prev.unit && prev.unit !== unitVal) {
                 hintEl.textContent = `💡 提醒：「${prev.name}」上次使用的單位是「${prev.unit}」，不同單位不會合併計算平均用量`;
                 hintEl.classList.remove('hidden');
@@ -1138,7 +1178,7 @@
                         <div>
                             <label class="text-[11px] font-bold text-slate-500 block mb-1">物品名稱</label>
                             <input type="text" id="prEditName" list="prItemNameDatalist" value="${window.escAttr(initName)}"
-                                oninput="window._prCheckUnitConsistencyHint()"
+                                oninput="window._prDebouncedCheckUnitHint()"
                                 placeholder="輸入或選擇物品名稱"
                                 class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm font-bold text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
                             <datalist id="prItemNameDatalist">${datalistHtml}</datalist>
@@ -1155,7 +1195,7 @@
                                 <div>
                                     <label class="text-[11px] font-bold text-slate-500 block mb-1">單位</label>
                                     <input type="text" id="prEditUnit" value="${window.escAttr(initUnit)}"
-                                        oninput="window._prCheckUnitConsistencyHint()"
+                                        oninput="window._prDebouncedCheckUnitHint()"
                                         placeholder="箱 / 包 / 支"
                                         class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm font-bold text-center text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
                                 </div>

@@ -942,7 +942,10 @@ window._isRotatingFullscreen = false;
                         ctx.translate(cvs.width / 2, cvs.height / 2);
                         ctx.rotate((angleDeg * Math.PI) / 180);
                         ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
-                        resolve(cvs.toDataURL('image/jpeg', 0.92));
+                        const out = cvs.toDataURL('image/jpeg', 0.92);
+                        cvs.width = 0;
+                        cvs.height = 0;
+                        resolve(out);
                     };
                     img.onerror = reject;
                     img.src = sourceToRotate;
@@ -2003,12 +2006,11 @@ window.resetGalleryFanTimer = (stackId) => {
             const headTitle = items[0].title || '無標題';
             const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='80' fill='%23e2e8f0'><rect width='80' height='80'/></svg>";
 
-            const rowsHtml = (await Promise.all(items.map(async (item, idx) => {
+            const missingThumbItems = [];
+            const rowsHtml = items.map((item, idx) => {
                 const thumbKey = `thumb_${item.id}_v_${window.getGalleryImgVer(item)}`;
-                let thumbSrc = thumbImageCache.get(thumbKey) || '';
-                if (!thumbSrc) {
-                    try { thumbSrc = await getLowResThumbUrlAsync(item); } catch (_) {}
-                }
+                const thumbSrc = thumbImageCache.get(thumbKey) || (item.thumb && item.thumb.startsWith('data:image/') ? item.thumb : '');
+                if (!thumbSrc) missingThumbItems.push(item);
                 const safeId = window.jsAttr(item.id);
                 const normCat = item.category === '收工' ? '提早收工' : (item.category || '未分類');
                 const catCls = window.getGalleryCategoryBadgeClass ? window.getGalleryCategoryBadgeClass(normCat) : 'bg-slate-100 text-slate-700 border-slate-200';
@@ -2016,7 +2018,7 @@ window.resetGalleryFanTimer = (stackId) => {
                 <div class="p-2 bg-slate-50/90 hover:bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2 transition-colors">
                     <div class="flex items-center gap-2.5 min-w-0 flex-1">
                         <div class="relative shrink-0 cursor-zoom-in" onclick="window.viewHdImage('${safeId}', event)" title="點擊放大檢視">
-                            <img src="${thumbSrc || fallbackSvg}" class="w-12 h-12 rounded-lg object-cover border border-slate-300 shadow-2xs bg-slate-100">
+                            <img data-stack-thumb-id="${window.escAttr(String(item.id))}" loading="lazy" decoding="async" src="${thumbSrc || fallbackSvg}" class="w-12 h-12 rounded-lg object-cover border border-slate-300 shadow-2xs bg-slate-100">
                             <span class="absolute -top-1 -left-1 bg-slate-800 text-white text-[9px] font-mono font-black px-1 py-[1px] rounded-md leading-none">#${idx + 1}</span>
                         </div>
                         <div class="min-w-0 flex-1">
@@ -2037,7 +2039,7 @@ window.resetGalleryFanTimer = (stackId) => {
                         </button>
                     </div>
                 </div>`;
-            }))).join('');
+            }).join('');
 
             const innerHtml = `
                 <div class="bg-white rounded-2xl p-3.5 sm:p-4 w-full max-w-[380px] max-h-[86dvh] shadow-2xl border border-slate-200 flex flex-col ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
@@ -2070,6 +2072,24 @@ window.resetGalleryFanTimer = (stackId) => {
                 document.body.appendChild(wrap);
             }
             if (window.lucide) lucide.createIcons({ root: $('galleryStackManageModal') });
+            if (missingThumbItems.length > 0) {
+                let cIdx = 0;
+                const loadNext = async () => {
+                    while (cIdx < missingThumbItems.length) {
+                        const modalEl = $('galleryStackManageModal');
+                        if (!modalEl) return;
+                        const it = missingThumbItems[cIdx++];
+                        try {
+                            const src = await getLowResThumbUrlAsync(it);
+                            if (src) {
+                                const imgEl = modalEl.querySelector(`img[data-stack-thumb-id="${CSS.escape(String(it.id))}"]`);
+                                if (imgEl) imgEl.src = src;
+                            }
+                        } catch (_) {}
+                    }
+                };
+                for (let w = 0; w < Math.min(4, missingThumbItems.length); w++) loadNext();
+            }
         };
 
         window.closeGalleryStackManageModal = () => {
@@ -2112,20 +2132,27 @@ window.resetGalleryFanTimer = (stackId) => {
                 }
             });
 
+            let _fanMoveRaf = null;
             const handleFanPhotoMove = (e) => {
-                if (!window._activeFanStackId) return;
-                const activeCard = document.getElementById(`stack-card-${window._activeFanStackId}`);
-                if (!activeCard) return;
-                const targetEl = e.touches?.[0]
-                    ? document.elementFromPoint(e.touches[0].clientX, e.touches[0].clientY)
-                    : e.target;
-                const fanItem = targetEl?.closest?.('.stack-fan-item');
-                if (fanItem && activeCard.contains(fanItem)) {
-                    window.resetGalleryFanTimer(window._activeFanStackId);
-                }
+                if (!window._activeFanStackId || _fanMoveRaf) return;
+                const cx = e.clientX;
+                const cy = e.clientY;
+                const target = e.target;
+                _fanMoveRaf = requestAnimationFrame(() => {
+                    _fanMoveRaf = null;
+                    if (!window._activeFanStackId) return;
+                    const activeCard = document.getElementById(`stack-card-${window._activeFanStackId}`);
+                    if (!activeCard) return;
+                    const targetEl = (e.pointerType === 'touch' && typeof cx === 'number')
+                        ? document.elementFromPoint(cx, cy)
+                        : target;
+                    const fanItem = targetEl?.closest?.('.stack-fan-item');
+                    if (fanItem && activeCard.contains(fanItem)) {
+                        window.resetGalleryFanTimer(window._activeFanStackId);
+                    }
+                });
             };
             document.addEventListener('pointermove', handleFanPhotoMove, { passive: true });
-            document.addEventListener('touchmove', handleFanPhotoMove, { passive: true });
         }
 
         window.toggleSelectAllGallery = () => {
@@ -2418,7 +2445,10 @@ window.showConfirm(
                 cvs.height = h;
                 const ctx = cvs.getContext('2d');
                 ctx.drawImage(img, 0, 0, w, h);
-                resolve(cvs.toDataURL('image/jpeg', 0.88));
+                const out = cvs.toDataURL('image/jpeg', 0.88);
+                cvs.width = 0;
+                cvs.height = 0;
+                resolve(out);
             };
             img.onerror = () => resolve(dataUrl);
             img.src = dataUrl;
@@ -2692,18 +2722,23 @@ const oldTitle = item.title || '無標題';
             if (!list.length) return window.showToast('✅ 目前沒有待處理的異常檔號');
 
             const fixableCount = list.filter(w => w.suggested).length;
+            const galleryById = new Map((galleryItems || []).map(x => [x.id, x]));
+            const auditFallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='80' fill='%23fecdd3'><rect width='80' height='80'/></svg>";
+            const missingAuditThumbs = [];
 
-            const rowsHtml = (await Promise.all(list.map(async (warn) => {
-                const item = galleryItems.find(x => x.id === warn.itemId);
+            const rowsHtml = list.map((warn) => {
+                const item = galleryById.get(warn.itemId);
                 if (!item) return '';
-                const thumb = await getLowResThumbUrlAsync(item);
+                const thumbKey = `thumb_${item.id}_v_${window.getGalleryImgVer(item)}`;
+                const thumb = thumbImageCache.get(thumbKey) || (item.thumb && item.thumb.startsWith('data:image/') ? item.thumb : '');
+                if (!thumb) missingAuditThumbs.push(item);
                 const safeId = window.jsAttr(item.id);
                 const safeSug = window.jsAttr(warn.suggested || '');
 
                 return `
                 <div id="audit-row-${item.id}" class="p-2.5 bg-rose-50/60 border border-rose-200 rounded-xl flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2.5 min-w-0 flex-1">
-                        <img src="${thumb}" onclick="window.viewHdImage('${safeId}', event)" class="w-12 h-12 rounded-lg object-cover border border-rose-300 shrink-0 cursor-zoom-in" title="點擊放大檢查">
+                        <img data-audit-thumb-id="${window.escAttr(String(item.id))}" loading="lazy" decoding="async" src="${thumb || auditFallbackSvg}" onclick="window.viewHdImage('${safeId}', event)" class="w-12 h-12 rounded-lg object-cover border border-rose-300 shrink-0 cursor-zoom-in" title="點擊放大檢查">
                         <div class="min-w-0 flex-1">
                             <div class="flex items-center gap-1 text-xs font-black">
                                 <span class="text-slate-500 line-through">${window.esc(warn.currentTitle)}</span>
@@ -2718,7 +2753,7 @@ const oldTitle = item.title || '無標題';
                         <button type="button" onclick="window.dismissStallAuditWarning('${safeId}')" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded-lg text-[10.5px] font-bold active:scale-95">忽略</button>
                     </div>
                 </div>`;
-            }))).join('');
+            }).join('');
 
             const modalHtml = `
             <div id="stallAuditResultModal" class="fixed inset-0 bg-slate-900/65 backdrop-blur-sm z-[10055] flex items-center justify-center p-2.5 sm:p-4" onclick="if(event.target===this)this.remove()">
@@ -2743,6 +2778,24 @@ const oldTitle = item.title || '無標題';
             </div>`;
             document.body.insertAdjacentHTML('beforeend', modalHtml);
             if (window.lucide) lucide.createIcons({ root: $('stallAuditResultModal') });
+            if (missingAuditThumbs.length > 0) {
+                let aIdx = 0;
+                const loadNextAudit = async () => {
+                    while (aIdx < missingAuditThumbs.length) {
+                        const modalEl = $('stallAuditResultModal');
+                        if (!modalEl) return;
+                        const it = missingAuditThumbs[aIdx++];
+                        try {
+                            const src = await getLowResThumbUrlAsync(it);
+                            if (src) {
+                                const imgEl = modalEl.querySelector(`img[data-audit-thumb-id="${CSS.escape(String(it.id))}"]`);
+                                if (imgEl) imgEl.src = src;
+                            }
+                        } catch (_) {}
+                    }
+                };
+                for (let w = 0; w < Math.min(4, missingAuditThumbs.length); w++) loadNextAudit();
+            }
         };
 
         window.applyStallAuditFix = async (itemId, newTitle) => {
@@ -3400,32 +3453,72 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                 </div>`;
 
             grid.innerHTML = `${overlayHtml}<div class="grid grid-cols-3 gap-1.5 pb-8">${cameraSlotHtml}${renderedCards.join('')}</div>`;
+            if (window._galleryThumbObserver) {
+                window._galleryThumbObserver.disconnect();
+                window._galleryThumbObserver = null;
+            }
             const needThumbs = filtered.filter(i => !thumbImageCache.has(`thumb_${i.id}_v_${window.getGalleryImgVer(i)}`) && !(i.thumb && i.thumb.startsWith('data:image/')));
             if (needThumbs.length > 0) {
-                let cursor = 0;
-                const runWorker = async () => {
-                    while (cursor < needThumbs.length) {
-                        const target = needThumbs[cursor++];
-                        try {
-                            const src = await getLowResThumbUrlAsync(target);
-                            if (!src) {
+                const needById = new Map(needThumbs.map(i => [String(i.id), i]));
+                const lazyQueue = [];
+                const enqueuedIds = new Set();
+                let activeWorkers = 0;
+                const MAX_LAZY_WORKERS = 4;
+
+                const pumpLazyQueue = () => {
+                    while (activeWorkers < MAX_LAZY_WORKERS && lazyQueue.length > 0) {
+                        const target = lazyQueue.shift();
+                        if (!target) continue;
+                        activeWorkers++;
+                        (async () => {
+                            try {
+                                const src = await getLowResThumbUrlAsync(target);
+                                if (!src) {
+                                    window.markGalleryThumbFailed(target.id);
+                                    return;
+                                }
+                                const img = document.getElementById(`gallery-img-${target.id}`);
+                                if (img) {
+                                    if (img.src !== src) img.src = src;
+                                    img.dataset.thumbLoaded = '1';
+                                }
+                                window.updateGalleryThumbProgress(target.id, 100);
+                            } catch (err) {
                                 window.markGalleryThumbFailed(target.id);
-                                continue;
+                                console.error('縮圖載入失敗：', target.id, err);
+                            } finally {
+                                activeWorkers--;
+                                pumpLazyQueue();
                             }
-                            const img = document.getElementById(`gallery-img-${target.id}`);
-                            if (img) {
-                                if (img.src !== src) img.src = src;
-                                img.dataset.thumbLoaded = '1';
-                            }
-                            window.updateGalleryThumbProgress(target.id, 100);
-                        } catch (err) {
-                            window.markGalleryThumbFailed(target.id);
-                            console.error('縮圖載入失敗：', target.id, err);
-                        }
+                        })();
                     }
                 };
-                const workers = Math.min(6, needThumbs.length);
-                for (let w = 0; w < workers; w++) runWorker();
+
+                if (typeof IntersectionObserver === 'function') {
+                    const obs = new IntersectionObserver((entries) => {
+                        for (let i = 0; i < entries.length; i++) {
+                            const ent = entries[i];
+                            if (!ent.isIntersecting) continue;
+                            const id = ent.target.dataset.itemId || ent.target.id.replace(/^gallery-img-/, '');
+                            obs.unobserve(ent.target);
+                            if (enqueuedIds.has(id)) continue;
+                            const item = needById.get(id);
+                            if (item) {
+                                enqueuedIds.add(id);
+                                lazyQueue.push(item);
+                            }
+                        }
+                        pumpLazyQueue();
+                    }, { rootMargin: '260px 0px' });
+                    window._galleryThumbObserver = obs;
+                    needThumbs.forEach(item => {
+                        const imgEl = document.getElementById(`gallery-img-${item.id}`);
+                        if (imgEl) obs.observe(imgEl);
+                    });
+                } else {
+                    needThumbs.forEach(item => lazyQueue.push(item));
+                    pumpLazyQueue();
+                }
             }
             window.safeCreateIcons({ root: grid });
             window.applyGallerySelectModeUI();
@@ -3891,7 +3984,10 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
                 ctx.translate(cvs.width / 2, cvs.height / 2);
                 ctx.rotate((normDeg * Math.PI) / 180);
                 ctx.drawImage(img, -iw / 2, -ih / 2);
-                resolve(cvs.toDataURL('image/jpeg', 0.92));
+                const out = cvs.toDataURL('image/jpeg', 0.92);
+                cvs.width = 0;
+                cvs.height = 0;
+                resolve(out);
             };
             img.onerror = reject;
             img.src = dataUrl;
@@ -4169,12 +4265,13 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
 
             const modal = $('uploadBatchModal');
             if (modal) {
-                window._autoQrUploadObserver = new MutationObserver(scheduleScan);
+                if (window._autoQrUploadObserver) window._autoQrUploadObserver.disconnect();
+                window._autoQrUploadObserver = new MutationObserver(() => {
+                    if (!modal.classList.contains('hidden')) scheduleScan();
+                });
                 window._autoQrUploadObserver.observe(modal, {
                     attributes: true,
-                    attributeFilter: ['class'],
-                    childList: true,
-                    subtree: true
+                    attributeFilter: ['class']
                 });
             }
         };
@@ -4822,9 +4919,14 @@ ${window.pendingUploadImages.slice(0, 5).map((img) => `
                     setTimeout(() => window.setKeypadTarget(curId), 50);
                 }
             }
-list.querySelectorAll('img[data-temp-id]').forEach(img => {
-                const it = window.pendingUploadImages.find(x => x.tempId === img.dataset.tempId);
-                if (it && it.src) img.src = it.src;
+            const pendingByTempId = new Map((window.pendingUploadImages || []).map(x => [String(x.tempId), x]));
+            list.querySelectorAll('img[data-temp-id]').forEach(img => {
+                const it = pendingByTempId.get(String(img.dataset.tempId));
+                if (!it) return;
+                img.decoding = 'async';
+                const isSmallDeck = !!img.closest('.deck-card');
+                const targetSrc = isSmallDeck ? (it.thumb || it.src) : (it.src || it.thumb);
+                if (targetSrc) img.src = targetSrc;
             });
             window.safeCreateIcons({ root: list });
             window.updateBatchEarlyCloseBtnState?.();
@@ -5019,7 +5121,11 @@ window.resumeBatchUploadQueue = async () => {
                     window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
                     processedInThisRun++;
                     window._uploadRetryCount = 0;
-                    persistSafeUploadQueue();
+                    clearTimeout(window._uploadQueuePersistTimer);
+                    window._uploadQueuePersistTimer = setTimeout(() => {
+                        window._uploadQueuePersistTimer = null;
+                        persistSafeUploadQueue();
+                    }, 900);
 
                     const totalInRun = processedInThisRun + window._uploadQueue.length;
                     const currentPercent = Math.min(100, Math.max(0, Math.round((processedInThisRun / Math.max(1, totalInRun)) * 100)));
@@ -5047,6 +5153,11 @@ window.resumeBatchUploadQueue = async () => {
 
                 const workerCnt = Math.min(UPLOAD_CONCURRENCY, Math.max(1, (window._uploadQueue || []).length));
                 await Promise.all(Array.from({ length: workerCnt }, () => runUploadWorker()));
+                if (window._uploadQueuePersistTimer) {
+                    clearTimeout(window._uploadQueuePersistTimer);
+                    window._uploadQueuePersistTimer = null;
+                }
+                persistSafeUploadQueue();
                 if (firstFatalErr) throw firstFatalErr;
 
                 if (window._uploadQueue.length === 0) {

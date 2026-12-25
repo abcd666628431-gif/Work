@@ -2,6 +2,35 @@
         let patrolHistoryStore = getLocal('work_cache_patrol_history', {});
         localStorage.removeItem('work_cache_patrol_records');
 
+        window._patrolTempSaveTimer = null;
+        window._patrolHistorySaveTimer = null;
+        window._schedulePatrolTempCacheSave = () => {
+            clearTimeout(window._patrolTempSaveTimer);
+            window._patrolTempSaveTimer = setTimeout(() => {
+                window._patrolTempSaveTimer = null;
+                safeSetLocal('work_cache_patrol_temp_records', patrolTempRecords);
+            }, 300);
+        };
+        window._schedulePatrolHistoryCacheSave = () => {
+            clearTimeout(window._patrolHistorySaveTimer);
+            window._patrolHistorySaveTimer = setTimeout(() => {
+                window._patrolHistorySaveTimer = null;
+                safeSetLocal('work_cache_patrol_history', patrolHistoryStore);
+            }, 300);
+        };
+        window.addEventListener('pagehide', () => {
+            if (window._patrolTempSaveTimer) {
+                clearTimeout(window._patrolTempSaveTimer);
+                window._patrolTempSaveTimer = null;
+                safeSetLocal('work_cache_patrol_temp_records', patrolTempRecords);
+            }
+            if (window._patrolHistorySaveTimer) {
+                clearTimeout(window._patrolHistorySaveTimer);
+                window._patrolHistorySaveTimer = null;
+                safeSetLocal('work_cache_patrol_history', patrolHistoryStore);
+            }
+        });
+
         let patrolState = patrolHistoryStore[currentPatrolDate] || {};
         const _initPatrolDateParts = currentPatrolDate.split('-').map(Number);
         let patrolCalViewYear = _initPatrolDateParts[0] || new Date().getFullYear();
@@ -322,7 +351,7 @@ if (val === '') {
             }
             patrolTempRecords[date][slot][`${pointId}_ts`] = nowTs;
 
-            safeSetLocal('work_cache_patrol_temp_records', patrolTempRecords);
+            window._schedulePatrolTempCacheSave?.();
 
 const ptObj = RAW_TEMPERATURE_POINTS.find(p => p.id === pointId);
             const ptName = ptObj ? ptObj.name : pointId;
@@ -385,7 +414,7 @@ const syncVal = val;
             const cleanRecorder = String(val || '').trim();
             patrolTempRecords[date][slot]['recorder'] = cleanRecorder;
             patrolTempRecords[date][slot]['recorder_ts'] = nowTs;
-            safeSetLocal('work_cache_patrol_temp_records', patrolTempRecords);
+            window._schedulePatrolTempCacheSave?.();
 
             const queueKey = `${date}||${slot}`;
             window._pendingTempFields[queueKey] = {
@@ -1105,7 +1134,7 @@ window._speechSpeakTimer = setTimeout(applyVoiceAndSpeak, 50);
     }
 
 patrolState = patrolHistoryStore[currentPatrolDate] || {};
-    safeSetLocal('work_cache_patrol_history', patrolHistoryStore);
+    window._schedulePatrolHistoryCacheSave?.();
 
     window.enqueuePatrolSync(currentPatrolDate, key, targetSlot);
     if (typeof window.updateSinglePatrolCardUI === 'function') {
@@ -1326,11 +1355,14 @@ window.renderPatrol();
                 track._swipeBound = true;
                 const floors = ['ALL', '花園仔', '地下', '一樓'];
 
-                const handleSwipe = (e) => {
-                    const touch = e.touches ? e.touches[0] : e;
-                    if (!touch) return;
-                    const rect = track.getBoundingClientRect();
-                    const offsetX = touch.clientX - rect.left;
+                let cachedTrackRect = null;
+                let swipeRaf = 0;
+                let lastSwipeX = 0;
+
+                const applySwipeAtX = (clientX) => {
+                    const rect = cachedTrackRect || track.getBoundingClientRect();
+                    if (!rect || !rect.width) return;
+                    const offsetX = clientX - rect.left;
                     let idx = Math.floor((offsetX / rect.width) * 4);
                     idx = Math.max(0, Math.min(3, idx));
                     if (floors[idx] && patrolFloor !== floors[idx]) {
@@ -1338,8 +1370,28 @@ window.renderPatrol();
                     }
                 };
 
-                track.addEventListener('touchmove', handleSwipe, { passive: true });
-                track.addEventListener('touchstart', handleSwipe, { passive: true });
+                track.addEventListener('touchstart', (e) => {
+                    const touch = e.touches ? e.touches[0] : e;
+                    if (!touch) return;
+                    cachedTrackRect = track.getBoundingClientRect();
+                    applySwipeAtX(touch.clientX);
+                }, { passive: true });
+
+                track.addEventListener('touchmove', (e) => {
+                    const touch = e.touches ? e.touches[0] : e;
+                    if (!touch) return;
+                    lastSwipeX = touch.clientX;
+                    if (swipeRaf) return;
+                    swipeRaf = requestAnimationFrame(() => {
+                        swipeRaf = 0;
+                        applySwipeAtX(lastSwipeX);
+                    });
+                }, { passive: true });
+
+                track.addEventListener('touchend', () => {
+                    cachedTrackRect = null;
+                    if (swipeRaf) { cancelAnimationFrame(swipeRaf); swipeRaf = 0; }
+                }, { passive: true });
             };
 
             if (document.readyState === 'loading') {
@@ -1729,11 +1781,11 @@ return `
                     btn1.className = `${baseBtn} ${status === '1' ? 'bg-amber-500 text-white border-amber-500 shadow-sm ring-1 ring-amber-300' : 'bg-white text-amber-700 border-amber-300 hover:bg-amber-50 shadow-2xs'}`;
                     btn0.className = `${baseBtn} ${status === '0' ? 'bg-slate-700 text-white border-slate-700 shadow-sm ring-1 ring-slate-400' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 shadow-2xs'}`;
                     const listEl = $('patrolCardList');
-                    if (listEl) listEl.dataset.renderSig = '';
+                    if (listEl) listEl._renderSig = '';
                 } else {
                     cardEl.outerHTML = window.buildPatrolCardHtml(stalls[idx], idx);
                     const listEl = $('patrolCardList');
-                    if (listEl) listEl.dataset.renderSig = '';
+                    if (listEl) listEl._renderSig = '';
                 }
             } else if (idx !== -1) {
                 window.renderPatrol();
@@ -1750,8 +1802,8 @@ window.renderPatrol = () => {
             if (!container) return;
             const nextHtml = stalls.map((stall, idx) => window.buildPatrolCardHtml(stall, idx)).join('');
             const nextSig = `${currentPatrolDate}|${patrolSlot}|${patrolFloor}|${patrolCardScale}|${nextHtml.length}|${nextHtml}`;
-            if (container.dataset.renderSig !== nextSig) {
-                container.dataset.renderSig = nextSig;
+            if (container._renderSig !== nextSig) {
+                container._renderSig = nextSig;
                 container.innerHTML = nextHtml;
             }
             window.updatePatrolCardScaleUI();

@@ -307,7 +307,22 @@ window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], lo
                     dragEl.style.opacity = '0.28';
                     dragEl.style.transform = 'scale(0.95)';
                     document.body.style.userSelect = 'none';
+                    dropCellRects = Array.from(document.querySelectorAll('[data-cf-drop-date]')).map(el => ({
+                        el,
+                        rect: el.getBoundingClientRect()
+                    }));
                     if (isTouch && navigator.vibrate) navigator.vibrate(15);
+                };
+
+                let dropCellRects = [];
+                const findDropCellAtPoint = (x, y) => {
+                    for (let i = 0; i < dropCellRects.length; i++) {
+                        const r = dropCellRects[i].rect;
+                        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                            return dropCellRects[i].el;
+                        }
+                    }
+                    return null;
                 };
 
                 const blockTouchScroll = (ev) => { if (active) ev.preventDefault(); };
@@ -337,8 +352,7 @@ window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], lo
                         const dy = (lastY - offY) - originTop;
                         ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.06) rotate(-1.5deg)`;
 
-                        const under = document.elementFromPoint(lastX, lastY);
-                        const cell = under?.closest('[data-cf-drop-date]') || null;
+                        const cell = findDropCellAtPoint(lastX, lastY);
                         if (cell !== hoveredCell) {
                             clearCellHighlight(hoveredCell);
                             if (cell && cell.dataset.cfDropDate !== fromDate) {
@@ -466,32 +480,62 @@ const wds = (task.weekdays || []).map(w => wdMap[w]).filter(Boolean);
             return `rgba(${r}, ${g}, ${b}, ${alpha})`;
         };
 
+        let _cfColorCacheSig = '';
+        let _cfTitleHexMap = null;
+        const _cfStyleCache = new Map();
+
+        const _ensureCfColorCache = (tasks) => {
+            let sig = String(tasks.length);
+            for (let i = 0; i < tasks.length; i++) {
+                sig += '|' + (tasks[i]?.title || '') + ':' + (tasks[i]?.color || '');
+            }
+            if (_cfColorCacheSig === sig && _cfTitleHexMap) return;
+            _cfColorCacheSig = sig;
+            _cfTitleHexMap = new Map();
+            const uniqueTitles = [];
+            const seenTitles = new Set();
+            for (let i = 0; i < tasks.length; i++) {
+                const k = String(tasks[i]?.title || '').trim();
+                if (!k) continue;
+                if (!seenTitles.has(k)) {
+                    seenTitles.add(k);
+                    uniqueTitles.push(k);
+                }
+                const c = tasks[i]?.color || '';
+                if (!_cfTitleHexMap.has(k) && /^#[0-9a-fA-F]{6}$/.test(c)) {
+                    _cfTitleHexMap.set(k, c);
+                }
+            }
+            const presets = window.CLEANER_TASK_COLOR_PRESETS;
+            for (let i = 0; i < uniqueTitles.length; i++) {
+                const k = uniqueTitles[i];
+                if (!_cfTitleHexMap.has(k)) {
+                    _cfTitleHexMap.set(k, presets[i % presets.length]);
+                }
+            }
+        };
+
         window.getCleanerTaskColor = (taskOrTitle) => {
             const isObj = taskOrTitle && typeof taskOrTitle === 'object';
             const key = String(isObj ? taskOrTitle.title : taskOrTitle || '').trim();
             const tasks = window.cleanerFlowData?.tasks || [];
 
             let hex = (isObj && /^#[0-9a-fA-F]{6}$/.test(taskOrTitle.color || '')) ? taskOrTitle.color : '';
-            if (!hex && key) {
-                const sameTitled = tasks.find(t => String(t?.title || '').trim() === key && /^#[0-9a-fA-F]{6}$/.test(t?.color || ''));
-                if (sameTitled) hex = sameTitled.color;
-            }
             if (!hex) {
-                const uniqueTitles = [];
-                tasks.forEach(t => {
-                    const k = String(t?.title || '').trim();
-                    if (k && !uniqueTitles.includes(k)) uniqueTitles.push(k);
-                });
-                const idx = uniqueTitles.indexOf(key);
-                const presets = window.CLEANER_TASK_COLOR_PRESETS;
-                hex = presets[(idx >= 0 ? idx : 0) % presets.length];
+                _ensureCfColorCache(tasks);
+                hex = _cfTitleHexMap.get(key) || window.CLEANER_TASK_COLOR_PRESETS[0];
             }
 
-            return {
-                hex,
-                pillStyle: `background-color:${window._cfHexToRgba(hex, 0.16)};border-color:${window._cfHexToRgba(hex, 0.55)};border-left:3px solid ${hex};color:#0f172a;`,
-                cardStyle: `background-color:${window._cfHexToRgba(hex, 0.11)};border-color:${window._cfHexToRgba(hex, 0.4)};border-left-color:${hex};`
-            };
+            let styleObj = _cfStyleCache.get(hex);
+            if (!styleObj) {
+                styleObj = {
+                    hex,
+                    pillStyle: `background-color:${window._cfHexToRgba(hex, 0.16)};border-color:${window._cfHexToRgba(hex, 0.55)};border-left:3px solid ${hex};color:#0f172a;`,
+                    cardStyle: `background-color:${window._cfHexToRgba(hex, 0.11)};border-color:${window._cfHexToRgba(hex, 0.4)};border-left-color:${hex};`
+                };
+                _cfStyleCache.set(hex, styleObj);
+            }
+            return styleObj;
         };
 
         window.toggleCleanerTaskDone = (taskId, dateStr) => {
@@ -928,9 +972,9 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
             const bodyEl = card.querySelector('#cfModalBody');
             if (bodyEl) {
                 const nextBodyHtml = `${searchResultHtml}${overdueBannerHtml}${mainBodyHtml}`;
-                if (bodyEl.dataset.renderSig !== nextBodyHtml) {
+                if (bodyEl._renderSig !== nextBodyHtml) {
                     const prevScroll = bodyEl.scrollTop;
-                    bodyEl.dataset.renderSig = nextBodyHtml;
+                    bodyEl._renderSig = nextBodyHtml;
                     bodyEl.innerHTML = nextBodyHtml;
                     bodyEl.scrollTop = prevScroll;
                     if (window.lucide) lucide.createIcons({ root: bodyEl });

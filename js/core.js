@@ -188,9 +188,34 @@ const _hwSig = (() => {
                 const cached = JSON.parse(localStorage.getItem('work_cached_hw_sig') || 'null');
                 if (cached && cached.hwKey && cached.fixedDefaultName) return cached;
             } catch (e) {}
-            const fresh = window.computeDeviceHardwareSignature();
-            try { localStorage.setItem('work_cached_hw_sig', JSON.stringify(fresh)); } catch (e) {}
-            return fresh;
+            const fallbackSeed = Math.floor(100 + Math.random() * 900);
+            const fallbackObj = {
+                hwKey: 'hw_init_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7),
+                fixedDefaultName: `成員_${fallbackSeed}`,
+                _deferred: true
+            };
+            const scheduleCompute = () => {
+                try {
+                    const fresh = window.computeDeviceHardwareSignature();
+                    try { localStorage.setItem('work_cached_hw_sig', JSON.stringify(fresh)); } catch (e) {}
+                    const prevHwKey = window.deviceHwKey;
+                    window.deviceHwKey = fresh.hwKey;
+                    if (window.clientDeviceId === prevHwKey) {
+                        window.clientDeviceId = fresh.hwKey;
+                        try { localStorage.setItem('work_client_device_id', fresh.hwKey); } catch (e) {}
+                        window.setIdentityCookie?.('work_cid', fresh.hwKey);
+                    }
+                    window._tryCloudAutoClaimIdentity?.();
+                } catch (err) {
+                    console.warn('延後計算裝置指紋失敗:', err);
+                }
+            };
+            if (typeof requestIdleCallback === 'function') {
+                requestIdleCallback(scheduleCompute, { timeout: 2500 });
+            } else {
+                setTimeout(scheduleCompute, 1200);
+            }
+            return fallbackObj;
         })();
         window.deviceHwKey = _hwSig.hwKey;
 
@@ -878,12 +903,17 @@ if (userBtn && userBtn.parentElement && !document.getElementById('btnOpenDeviceI
         };
         window.closeLogsModal = () => $('galleryLogsModal')?.classList.replace('flex', 'hidden');
 
+        const _hkLogTimeFmt = (typeof Intl !== 'undefined' && Intl.DateTimeFormat)
+            ? new Intl.DateTimeFormat('en-GB', {
+                timeZone: 'Asia/Hong_Kong', month: '2-digit', day: '2-digit',
+                hour: '2-digit', minute: '2-digit', hour12: false
+            })
+            : null;
+
         window.formatLogTime = (ts) => {
             try {
-                const parts = new Intl.DateTimeFormat('en-GB', {
-                    timeZone: 'Asia/Hong_Kong', month: '2-digit', day: '2-digit',
-                    hour: '2-digit', minute: '2-digit', hour12: false
-                }).formatToParts(new Date(ts));
+                if (!_hkLogTimeFmt) throw new Error('no Intl');
+                const parts = _hkLogTimeFmt.formatToParts(new Date(ts));
                 const get = (t) => (parts.find(p => p.type === t) || {}).value || '';
                 return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
             } catch (e) {
@@ -1626,21 +1656,41 @@ if (localStorage.getItem('work_last_ls_purge_day') !== new Date().toISOString().
             else setTimeout(runPurge, 2500);
         }
 
+        const _fastFpHash = (str) => {
+            const s = String(str || '');
+            let h1 = 0x811c9dc5;
+            let h2 = 0x811c9dc5;
+            for (let i = 0; i < s.length; i++) {
+                const c = s.charCodeAt(i);
+                h1 ^= c;
+                h1 = Math.imul(h1, 0x01000193);
+                h2 ^= (c + i);
+                h2 = Math.imul(h2, 0x01000193);
+            }
+            return `${s.length}_${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+        };
+        const _safeLocalHashMap = new Map();
+
         const safeSetLocal = (k, d) => {
             if (k === 'market_reports_all_data') {
                 localStorage.removeItem('market_reports_all_data');
+                _safeLocalHashMap.delete('market_reports_all_data');
                 return true;
             }
-const slimData = window.shrinkDataForLocalStorage(k, d);
+            const slimData = window.shrinkDataForLocalStorage(k, d);
             const jsonStr = JSON.stringify(slimData);
+            const hash = _fastFpHash(jsonStr);
+            if (_safeLocalHashMap.get(k) === hash) return true;
             try {
-                if (localStorage.getItem(k) === jsonStr) return true;
                 localStorage.setItem(k, jsonStr);
+                _safeLocalHashMap.set(k, hash);
                 return true;
             } catch (e) {
                 window.purgeObsoleteLocalStorage(true);
+                _safeLocalHashMap.clear();
                 try {
                     localStorage.setItem(k, jsonStr);
+                    _safeLocalHashMap.set(k, hash);
                     return true;
                 } catch (retryErr) {
                     try {
@@ -1648,6 +1698,7 @@ const slimData = window.shrinkDataForLocalStorage(k, d);
                             if (ck !== k) localStorage.removeItem(ck);
                         });
                         localStorage.setItem(k, jsonStr);
+                        _safeLocalHashMap.set(k, hash);
                         return true;
                     } catch (finalErr) {
                         console.warn('localStorage 已達手機瀏覽器硬性上限，自動轉存 IndexedDB：', k);
@@ -1718,7 +1769,8 @@ window.isRestoreItemExpired = (it) => {
                         expired.slice(i, i + 80).forEach(it => {
                             const idStr = String(it.id);
                             batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr));
-                            for (let p = 0; p < Math.max(4, Number(it.chunkCount) || 4); p++) {
+                            const chunkCount = Number(it.chunkCount) || 0;
+                            for (let p = 0; p < chunkCount; p++) {
                                 batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr, 'chunks', `part_${p}`));
                             }
                         });
@@ -1918,12 +1970,17 @@ window.syncConfig = syncConfig; // 👈 必備：開放給 iframe 雲端同步�
                 const txResult = await runTransaction(db, async (tx) => {
                     const snap = await tx.get(ref);
                     const fallbackMulti = isClean ? (cleanMultiDaySchedules || {}) : (csMultiDaySchedules || {});
-                    let multiDay = {};
-                    if (snap.exists() && snap.data()?.multiDay && typeof snap.data().multiDay === 'object') {
-                        multiDay = JSON.parse(JSON.stringify(snap.data().multiDay));
-                    } else {
-                        multiDay = JSON.parse(JSON.stringify(fallbackMulti));
-                    }
+                    const hasRemoteMulti = snap.exists() && snap.data()?.multiDay && typeof snap.data().multiDay === 'object';
+                    const sourceMulti = hasRemoteMulti ? snap.data().multiDay : fallbackMulti;
+                    // 僅淺拷貝頂層日期映射，只針對受影響日期克隆陣列，避免每格編輯深拷貝整份 90 天資料
+                    const multiDay = { ...sourceMulti };
+                    const clonedDates = new Set();
+                    const ensureDayCloned = (dStr) => {
+                        if (clonedDates.has(dStr)) return;
+                        clonedDates.add(dStr);
+                        const orig = multiDay[dStr];
+                        multiDay[dStr] = Array.isArray(orig) ? orig.map(item => (item && typeof item === 'object' ? { ...item } : item)) : [];
+                    };
 
                     const touchedDates = new Set();
                     cellPatches.forEach(patch => {
@@ -1934,6 +1991,7 @@ window.syncConfig = syncConfig; // 👈 必備：開放給 iframe 雲端同步�
                         if (pS < 0 || pE < 0) return;
                         if (pE <= pS) pE += 1440;
                         touchedDates.add(dateStr);
+                        ensureDayCloned(dateStr);
 
                         const rawDay = Array.isArray(multiDay[dateStr]) ? multiDay[dateStr] : [];
                         const nextDay = [];
@@ -2011,7 +2069,7 @@ window.syncConfig = syncConfig; // 👈 必備：開放給 iframe 雲端同步�
                         multiDay[dStr] = merged;
                     });
 
-                    window.pruneDateMapInPlace(multiDay, CLOUD_HISTORY_KEEP_DAYS);
+                    const prunedDates = window.pruneDateMapInPlace(multiDay, CLOUD_HISTORY_KEEP_DAYS);
                     const todaySchedules = multiDay[todayStr] || [];
                     const lastCellEdit = {
                         clientId: window._schedCollabClientId,
@@ -2019,12 +2077,27 @@ window.syncConfig = syncConfig; // 👈 必備：開放給 iframe 雲端同步�
                         cells: touchedCellKeys,
                         ts: nowTs
                     };
-                    tx.set(ref, {
-                        schedules: todaySchedules,
-                        multiDay,
-                        date: todayStr,
-                        lastCellEdit
-                    }, { merge: true });
+                    if (hasRemoteMulti && prunedDates.length === 0) {
+                        // 局部點路徑寫入：僅上傳本次異動的日期欄位，不再重傳整份 90 天 multiDay
+                        const updatePayload = {
+                            date: todayStr,
+                            lastCellEdit
+                        };
+                        if (touchedDates.has(todayStr) || snap.data()?.date !== todayStr) {
+                            updatePayload.schedules = todaySchedules;
+                        }
+                        touchedDates.forEach(dStr => {
+                            updatePayload[`multiDay.${dStr}`] = multiDay[dStr];
+                        });
+                        tx.update(ref, updatePayload);
+                    } else {
+                        tx.set(ref, {
+                            schedules: todaySchedules,
+                            multiDay,
+                            date: todayStr,
+                            lastCellEdit
+                        }, { merge: true });
+                    }
                     return { multiDay, todaySchedules, lastCellEdit };
                 });
 
@@ -3203,30 +3276,62 @@ const defaultCleanMapPoints = {
         window.dutyFilterModeEnabled = { cs: true, clean: true };
         window.rosterOnlyCheckedMode = getLocal('work_cache_roster_only_checked', { cs: true, clean: true });
 
+        let _resolveIdxSig = '';
+        let _resolveExactSet = null;
+        let _resolveIdMap = null;
+        let _resolveCleanUpperMap = null;
+        let _resolveCsUpperMap = null;
+        const _ensureResolveMemberIndex = () => {
+            const csArr = Array.isArray(csMembersStore) ? csMembersStore : [];
+            const clArr = Array.isArray(cleanMembersStore) ? cleanMembersStore : [];
+            const profObj = memberProfilesStore || {};
+            const profKeys = Object.keys(profObj);
+            const sig = `${csArr.length}|${clArr.length}|${profKeys.length}|${csArr[0] || ''}|${csArr[csArr.length - 1] || ''}|${clArr[0] || ''}|${clArr[clArr.length - 1] || ''}`;
+            if (_resolveIdxSig === sig && _resolveExactSet) return;
+            _resolveIdxSig = sig;
+            _resolveExactSet = new Set();
+            _resolveCleanUpperMap = new Map();
+            _resolveCsUpperMap = new Map();
+            const idBuckets = new Map();
+            for (let i = 0; i < clArr.length; i++) {
+                const n = clArr[i];
+                if (!n) continue;
+                _resolveExactSet.add(n);
+                const u = n.trim().toUpperCase();
+                if (!_resolveCleanUpperMap.has(u)) _resolveCleanUpperMap.set(u, n);
+            }
+            for (let i = 0; i < csArr.length; i++) {
+                const n = csArr[i];
+                if (!n) continue;
+                _resolveExactSet.add(n);
+                const u = n.trim().toUpperCase();
+                if (!_resolveCsUpperMap.has(u)) _resolveCsUpperMap.set(u, n);
+            }
+            _resolveExactSet.forEach(mName => {
+                const prof = profObj[mName];
+                const rawId = prof && prof.id ? prof.id.trim().replace(/^#/, '').toUpperCase() : '';
+                if (!rawId) return;
+                if (!idBuckets.has(rawId)) idBuckets.set(rawId, mName);
+                else idBuckets.set(rawId, null);
+            });
+            _resolveIdMap = idBuckets;
+        };
+
         window.resolveMemberIdentity = (rawInput) => {
             if (!rawInput) return '';
-            const clean = rawInput.trim().replace(/^#/, '');
+            const clean = String(rawInput).trim().replace(/^#/, '');
             if (!clean) return '';
-            const upper = clean.toUpperCase();
-
-            if (csMembersStore.includes(clean) || cleanMembersStore.includes(clean)) {
+            _ensureResolveMemberIndex();
+            if (_resolveExactSet.has(clean)) {
                 return clean;
             }
+            const upper = clean.toUpperCase();
+            const byId = _resolveIdMap.get(upper);
+            if (byId) return byId;
 
-            const allCurrentMembers = Array.from(new Set([...cleanMembersStore, ...csMembersStore]));
-            const matchedById = allCurrentMembers.filter(mName => {
-                const prof = memberProfilesStore[mName];
-                return prof && prof.id && prof.id.trim().replace(/^#/, '').toUpperCase() === upper;
-            });
-            if (matchedById.length === 1) {
-                return matchedById[0];
-            }
-
-            const inClean = cleanMembersStore.includes(clean);
-            const inCs = csMembersStore.includes(clean);
-            const isClean = inClean ? true : (inCs ? false : (window.currentMapRole === 'clean'));
-            let list = isClean ? cleanMembersStore : csMembersStore;
-            const matchedName = (list || []).find(m => m.trim().toUpperCase() === upper);
+            const isClean = window.currentMapRole === 'clean';
+            const primaryMap = isClean ? _resolveCleanUpperMap : _resolveCsUpperMap;
+            const matchedName = primaryMap.get(upper);
             if (matchedName) {
                 return matchedName;
             }
@@ -3378,7 +3483,7 @@ if (!cur) cur = { ...s };
             return prof;
         };
 
-window.saveMemberProfile = (name, profileData, skipCloudSync = false) => {
+window.saveMemberProfile = (name, profileData, skipCloudSync = false, skipLocalSave = false) => {
             if (!name) return;
             let hasMergedDuplicates = false;
             if (profileData && typeof profileData.id === 'string') {
@@ -3455,14 +3560,21 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
                 profileData,
                 incomingAvatar ? { avatar: incomingAvatar } : {}
             );
-            safeSetLocal('work_cache_member_profiles', memberProfilesStore);
+            if (!skipLocalSave) {
+                safeSetLocal('work_cache_member_profiles', memberProfilesStore);
+            }
 
             if (hasNewAvatar && !skipCloudSync) {
                 window.syncAvatarToCloud({ [name]: incomingAvatar });
             }
             if (!skipCloudSync) {
-                const cloudSlimProfiles = window.shrinkDataForLocalStorage('work_cache_member_profiles', memberProfilesStore);
-                syncConfig('member_profiles', { profiles: cloudSlimProfiles });
+                if (hasMergedDuplicates) {
+                    const cloudSlimProfiles = window.shrinkDataForLocalStorage('work_cache_member_profiles', memberProfilesStore);
+                    syncConfig('member_profiles', { profiles: cloudSlimProfiles });
+                } else {
+                    const slimSingle = window.shrinkDataForLocalStorage('work_cache_member_profiles', { [name]: memberProfilesStore[name] })[name];
+                    syncConfig('member_profiles', { profiles: { [name]: slimSingle } }, true);
+                }
             }
 
             if (hasMergedDuplicates) {
@@ -3977,13 +4089,13 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
                     profileUpdates.id = item.rawId.toUpperCase();
                 }
 
-                window.saveMemberProfile(canonical, profileUpdates, true);
+                window.saveMemberProfile(canonical, profileUpdates, true, true);
 
                 if (!cleanMembersStore.includes(canonical)) {
                     cleanMembersStore.push(canonical);
                 }
 
-if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !== 'object') {
+                if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !== 'object') {
                     window.activeDutyMembersFilter = { cs: [...csMembersStore], clean: [...cleanMembersStore] };
                 }
                 if (!Array.isArray(window.activeDutyMembersFilter.clean)) {
@@ -3992,11 +4104,12 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
                 if (!window.activeDutyMembersFilter.clean.includes(canonical)) {
                     window.activeDutyMembersFilter.clean.push(canonical);
                 }
-                safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
 
                 updatedCount++;
             });
 
+            safeSetLocal('work_cache_member_profiles', memberProfilesStore);
+            safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
             safeSetLocal('work_cache_clean_members', cleanMembersStore);
             const cloudSlimBatchProfiles = window.shrinkDataForLocalStorage('work_cache_member_profiles', memberProfilesStore);
             syncConfig('member_profiles', { profiles: cloudSlimBatchProfiles });
@@ -4066,10 +4179,15 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
         };
 
         window._rosterSearchQuery = '';
+        window._rosterSearchDebounceTimer = null;
 
         window.filterMemberRosterSearch = (val) => {
             window._rosterSearchQuery = (val || '').trim().toLowerCase();
-            window.renderMemberRosterListsOnly();
+            clearTimeout(window._rosterSearchDebounceTimer);
+            window._rosterSearchDebounceTimer = setTimeout(() => {
+                window._rosterSearchDebounceTimer = null;
+                window.renderMemberRosterListsOnly();
+            }, 150);
         };
 
         window.getCleanAttendanceStats = () => {
@@ -4231,9 +4349,9 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
 
             if (maleListEl) {
                 const nextMaleHtml = maleMembers.length ? maleMembers.map(m => renderMemberCard(m)).join('') : '<div class="text-center py-8 text-xs font-bold text-slate-400">無相符男性成員</div>';
-                if (maleListEl.dataset.renderSig !== nextMaleHtml) {
+                if (maleListEl._renderSig !== nextMaleHtml) {
                     const prevMaleScroll = maleListEl.scrollTop;
-                    maleListEl.dataset.renderSig = nextMaleHtml;
+                    maleListEl._renderSig = nextMaleHtml;
                     maleListEl.innerHTML = nextMaleHtml;
                     if (prevMaleScroll > 0) maleListEl.scrollTop = prevMaleScroll;
                     if (window.lucide) lucide.createIcons({ root: maleListEl });
@@ -4241,9 +4359,9 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
             }
             if (femaleListEl) {
                 const nextFemaleHtml = femaleMembers.length ? femaleMembers.map(m => renderMemberCard(m)).join('') : '<div class="text-center py-8 text-xs font-bold text-slate-400">無相符女性成員</div>';
-                if (femaleListEl.dataset.renderSig !== nextFemaleHtml) {
+                if (femaleListEl._renderSig !== nextFemaleHtml) {
                     const prevFemaleScroll = femaleListEl.scrollTop;
-                    femaleListEl.dataset.renderSig = nextFemaleHtml;
+                    femaleListEl._renderSig = nextFemaleHtml;
                     femaleListEl.innerHTML = nextFemaleHtml;
                     if (prevFemaleScroll > 0) femaleListEl.scrollTop = prevFemaleScroll;
                     if (window.lucide) lucide.createIcons({ root: femaleListEl });
@@ -4940,13 +5058,13 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
 
         if (!window._globalTimeWheelBound) {
             window._globalTimeWheelBound = true;
-            document.addEventListener('wheel', (e) => {
-                const el = e.target?.closest?.('input');
+            const _pad2Wheel = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
+            const _onTimeInputWheel = function (e) {
+                const el = this;
                 if (!el || el.disabled || el.readOnly) return;
                 const inlineWheel = el.getAttribute('onwheel') || '';
                 if (inlineWheel.includes('handleTimeInputWheel')) return;
 
-                const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
                 const adjustHHMM = (rawStr) => {
                     e.preventDefault();
                     const dir = e.deltaY < 0 ? 1 : -1;
@@ -4956,7 +5074,7 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
                     const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
                     const step = relX < 0.48 ? 60 : (e.shiftKey ? 5 : 1);
                     totalMins = ((totalMins + dir * step) % 1440 + 1440) % 1440;
-                    const nextVal = `${pad2(Math.floor(totalMins / 60))}:${pad2(totalMins % 60)}`;
+                    const nextVal = `${_pad2Wheel(Math.floor(totalMins / 60))}:${_pad2Wheel(totalMins % 60)}`;
                     if (el.value !== nextVal) {
                         el.value = nextVal;
                         el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -4984,7 +5102,26 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
                         adjustHHMM(raw);
                     }
                 }
-            }, { passive: false });
+            };
+            // 僅在指標移入或聚焦時間欄位時動態掛載於該 input 元素本身，徹底消除 document 層級非被動 wheel 監聽對全站合成器滾動的阻塞
+            const _attachTimeWheelIfEligible = (e) => {
+                const el = e.target;
+                if (!el || el.tagName !== 'INPUT' || el._timeWheelAttached) return;
+                if (el.type !== 'time' && el.type !== 'text') return;
+                const inlineWheel = el.getAttribute('onwheel') || '';
+                if (inlineWheel.includes('handleTimeInputWheel')) return;
+                if (el.type === 'text') {
+                    const wk = el.dataset.wheelTime || '';
+                    const raw = String(el.value || '').trim().replace(/[～~—–－]/g, '-').replace(/：/g, ':');
+                    const looksTime = wk === 'rest' || wk === 'range' || wk === 'time'
+                        || /^\d{1,2}:\d{2}(?:\s*-\s*\d{1,2}:\d{2})?$/.test(raw);
+                    if (!looksTime) return;
+                }
+                el._timeWheelAttached = true;
+                el.addEventListener('wheel', _onTimeInputWheel, { passive: false });
+            };
+            document.addEventListener('pointerover', _attachTimeWheelIfEligible, { passive: true });
+            document.addEventListener('focusin', _attachTimeWheelIfEligible, { passive: true });
         }
 
         // === 全站精簡浮動數字鍵盤（支援檔號搜尋、修改圖片與時間輸入，保留一鍵切換文字鍵盤） ===
@@ -5596,16 +5733,24 @@ const modal = $('scheduleManageModal');
             return new Date(window.getRealNow().getTime() + (Number(window.timeOffset) || 0));
         };
 
+const _hkDateStrFmt = (typeof Intl !== 'undefined' && Intl.DateTimeFormat)
+    ? new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Hong_Kong',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    })
+    : null;
+
 window.formatDateStrHK = (msOrDate) => {
             const d = msOrDate !== undefined && msOrDate !== null ? new Date(msOrDate) : new Date();
-            const parts = new Intl.DateTimeFormat('en-CA', {
-                timeZone: 'Asia/Hong_Kong',
-                year: 'numeric',
-                month: '2-digit',
-                day: '2-digit'
-            }).formatToParts(d);
-            const get = (t) => (parts.find(p => p.type === t) || {}).value || '';
-            return `${get('year')}-${get('month')}-${get('day')}`;
+            if (_hkDateStrFmt) {
+                const parts = _hkDateStrFmt.formatToParts(d);
+                const get = (t) => (parts.find(p => p.type === t) || {}).value || '';
+                return `${get('year')}-${get('month')}-${get('day')}`;
+            }
+            const hk = new Date(d.getTime() + 8 * 3600000);
+            return `${hk.getUTCFullYear()}-${String(hk.getUTCMonth() + 1).padStart(2, '0')}-${String(hk.getUTCDate()).padStart(2, '0')}`;
         };
 
         const getTodayDateStr = () => window.formatDateStrHK(Date.now());
@@ -6014,7 +6159,6 @@ window.flushPendingGalleryLogs?.();
             taskCompletionState = getLocal('work_cache_task_states', {});
             subTaskCompletionState = getLocal('work_cache_subtask_states', {});
             galleryCategories = window.sanitizeGalleryCategories(getLocal('work_cache_gallery_categories', DEFAULT_GALLERY_CATS));
-            safeSetLocal('work_cache_gallery_categories', galleryCategories);
 
             splitHoursState = getLocal('work_cache_split_hours', {});
             futureMemos = getLocal('work_cache_future_memos', []);
@@ -6062,15 +6206,20 @@ window.flushPendingGalleryLogs?.();
             if (!tabOrderList.includes('dashboard')) tabOrderList.unshift('dashboard');
 
             let idbGallery;
-            try {
-                idbGallery = await idbGet('app_gallery_metadata_list');
-            } catch (e) {
-                console.error('讀取 IndexedDB 圖庫索引失敗，改讀 localStorage：', e);
+            let cachedRestore5d;
+            const [galRes, restRes] = await Promise.allSettled([
+                idbGet('app_gallery_metadata_list'),
+                idbGet('app_restore_list_5d_cache')
+            ]);
+            if (galRes.status === 'fulfilled') {
+                idbGallery = galRes.value;
+            } else {
+                console.error('讀取 IndexedDB 圖庫索引失敗，改讀 localStorage：', galRes.reason);
                 window.showToast('⚠️ 圖庫本機索引讀取失敗，暫以備用快取載入', true);
             }
             galleryItems = Array.isArray(idbGallery) ? idbGallery : getLocal('work_cache_gallery_items', []);
-            try {
-                const cachedRestore5d = await idbGet('app_restore_list_5d_cache');
+            if (restRes.status === 'fulfilled') {
+                cachedRestore5d = restRes.value;
                 if (Array.isArray(cachedRestore5d) && cachedRestore5d.length) {
                     const map = new Map();
                     galleryItems.forEach(x => { if (x?.id) map.set(String(x.id), x); });
@@ -6081,8 +6230,8 @@ window.flushPendingGalleryLogs?.();
                     });
                     galleryItems = Array.from(map.values());
                 }
-            } catch (e) {
-                console.error('讀取本機 5 日還原清單記憶失敗:', e);
+            } else {
+                console.error('讀取本機 5 日還原清單記憶失敗:', restRes.reason);
             }
             galleryItems.forEach(i => { delete i.src; delete i.chunks; });
             galleryItems.sort((a, b) => (b.id || '').localeCompare(a.id || ''));
@@ -6194,11 +6343,33 @@ onSnapshot(cfgDoc('device_identities'), (snap) => {
             });
 window._bindSyncFpMap = window._bindSyncFpMap || {};
             window._deferredSyncQueue = window._deferredSyncQueue || [];
-            window.flushDeferredSync = () => {
-                window._deferredSyncFlushed = true;
-                while (window._deferredSyncQueue.length) {
-                    try { window._deferredSyncQueue.shift()(); } catch (e) { console.error(e); }
+            window.flushDeferredSync = (immediate = false) => {
+                if (immediate) {
+                    window._deferredSyncFlushed = true;
+                    while (window._deferredSyncQueue.length) {
+                        try { window._deferredSyncQueue.shift()(); } catch (e) { console.error(e); }
+                    }
+                    return;
                 }
+                if (window._deferredSyncFlushing) return;
+                window._deferredSyncFlushing = true;
+                // 分批錯峰啟動非首屏即時監聽（每次 4 條），避免開機 1.5 秒瞬間建立 30+ 條快照造成主執行緒凍結
+                const pumpNextBatch = () => {
+                    const BATCH_SIZE = 4;
+                    let ran = 0;
+                    while (ran < BATCH_SIZE && window._deferredSyncQueue.length) {
+                        ran++;
+                        try { window._deferredSyncQueue.shift()(); } catch (e) { console.error(e); }
+                    }
+                    if (window._deferredSyncQueue.length) {
+                        if ('requestIdleCallback' in window) requestIdleCallback(pumpNextBatch, { timeout: 220 });
+                        else setTimeout(pumpNextBatch, 90);
+                    } else {
+                        window._deferredSyncFlushing = false;
+                        window._deferredSyncFlushed = true;
+                    }
+                };
+                pumpNextBatch();
             };
             const IMMEDIATE_SYNC_KEYS = new Set(['gallery_categories', 'tab_visibility', 'member_profiles', 'stall_database', 'wecom_notify_config', 'wecom_handover_sent', 'user_access_passwords']);
 
@@ -6207,7 +6378,7 @@ window._bindSyncFpMap = window._bindSyncFpMap || {};
                     onSnapshot(cfgDoc(key), (snap) => {
                         if (!snap.exists()) return;
                         const data = snap.data();
-                        const fp = JSON.stringify(data);
+                        const fp = _fastFpHash(JSON.stringify(data));
                         if (window._bindSyncFpMap[key] === fp) return;
                         window._bindSyncFpMap[key] = fp;
                         onUpdate(data);
@@ -6442,9 +6613,9 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 } else if (d.schedules && d.date) {
                     csMultiDaySchedules[d.date] = d.schedules;
                 }
+                if (isSelfEcho) return;
                 const prunedCs = window.pruneDateMapInPlace(csMultiDaySchedules, CLOUD_HISTORY_KEEP_DAYS);
                 safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
-                if (isSelfEcho) return;
                 if (prunedCs.length > 0 && currentUser && db && navigator.onLine && !window._didPruneCloudCsSched) {
                     window._didPruneCloudCsSched = true;
                     syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: getNowInputStrs().date });
@@ -6507,9 +6678,9 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 } else if (d.schedules && d.date) {
                     cleanMultiDaySchedules[d.date] = d.schedules;
                 }
+                if (isSelfEcho) return;
                 const prunedClean = window.pruneDateMapInPlace(cleanMultiDaySchedules, CLOUD_HISTORY_KEEP_DAYS);
                 safeSetLocal('work_cache_clean_multiday_schedules', cleanMultiDaySchedules);
-                if (isSelfEcho) return;
                 if (prunedClean.length > 0 && currentUser && db && navigator.onLine && !window._didPruneCloudCleanSched) {
                     window._didPruneCloudCleanSched = true;
                     syncConfig('clean_member_schedules', { schedules: cleanSchedulesStore, multiDay: cleanMultiDaySchedules, date: getNowInputStrs().date });
@@ -6538,7 +6709,7 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
 
             bindSync('member_profiles', 'work_cache_member_profiles', d => {
                 if (d.profiles) {
-                    const nextFp = JSON.stringify(d.profiles);
+                    const nextFp = _fastFpHash(JSON.stringify(d.profiles));
                     const isSameData = (nextFp === window._lastProfilesSyncFp);
                     window._lastProfilesSyncFp = nextFp;
 
@@ -6709,13 +6880,17 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                             changedKeys.push(k);
                         }
                     });
+                    const idbBatchEntries = [];
                     Object.entries(remotePhotos).forEach(([k, val]) => {
                         if (typeof val === 'string' && val.startsWith('data:image') && window._stallOwnerPhotosMap[k] !== val) {
                             window._stallOwnerPhotosMap[k] = val;
-                            idbSet(`stall_photo_${k}`, val).catch(() => {});
+                            idbBatchEntries.push([`stall_photo_${k}`, val]);
                             changedKeys.push(k);
                         }
                     });
+                    if (idbBatchEntries.length > 0 && typeof idbSetMany === 'function') {
+                        idbSetMany(idbBatchEntries).catch(() => {});
+                    }
 
 if (changedKeys.length > 0) {
                         if (!$('closingPage')?.classList.contains('hidden') && $('stallQueryInput')?.value.trim()) {
@@ -6901,7 +7076,6 @@ if (hasUpdated) {
                         safeSetLocal('work_cache_patrol_history', patrolHistoryStore);
                         if (currentPatrolDate === dateKey) {
                             patrolState = patrolHistoryStore[currentPatrolDate] || {};
-                            safeSetLocal('work_cache_patrol_records', patrolState);
                             if (!$('patrolPage')?.classList.contains('hidden')) {
                                 if (!patrolNeedFullRender && changedPatrolKeys.size > 0 && changedPatrolKeys.size <= 8 && typeof window.updateSinglePatrolCardUI === 'function' && typeof window.getPatrolStalls === 'function') {
                                     const allStalls = window.getPatrolStalls();
@@ -6964,6 +7138,8 @@ if (hasUpdated) {
 
             window.flushPendingTempSync?.();
 
+            const _ALL_PATROL_TEMP_FIELDS = [...RAW_TEMPERATURE_POINTS.map(p => p.id), 'recorder'];
+
             onSnapshot(cfgDoc('patrol_temp_records'), (snap) => {
                 if (!snap.exists()) return;
                 const remoteRecords = snap.data()?.records || {};
@@ -6978,8 +7154,8 @@ if (hasUpdated) {
                         if (!patrolTempRecords[dKey][sName]) patrolTempRecords[dKey][sName] = {};
                         const lSlotObj = patrolTempRecords[dKey][sName];
 
-                        const allFields = [...RAW_TEMPERATURE_POINTS.map(p => p.id), 'recorder'];
-                        allFields.forEach(fKey => {
+                        for (let fi = 0; fi < _ALL_PATROL_TEMP_FIELDS.length; fi++) {
+                            const fKey = _ALL_PATROL_TEMP_FIELDS[fi];
                             const rTs = Number(rSlotObj[`${fKey}_ts`]) || 0;
                             const lTs = Number(lSlotObj[`${fKey}_ts`]) || 0;
 
@@ -6996,7 +7172,7 @@ if (hasUpdated) {
                                     tempUpdated = true;
                                 }
                             }
-                        });
+                        }
                     });
                 });
 
@@ -7060,21 +7236,27 @@ const galleryItemsQuery = query(
                 orderBy('id', 'desc'),
                 limit(400)
             );
+            const _galleryRemoteMap = new Map();
+            let _gallerySnapshotInited = false;
+            let _galleryIdbSaveTimer = null;
             onSnapshot(galleryItemsQuery, (snap) => {
-                const remoteMap = new Map();
+                const changes = _gallerySnapshotInited && typeof snap.docChanges === 'function' ? snap.docChanges() : null;
+                if (changes && changes.length === 0) return;
+
                 const currentLocalMap = new Map();
                 const currentLocalDeleted = new Map();
-                galleryItems.forEach(it => {
-                    if (!it?.id) return;
+                for (let i = 0; i < galleryItems.length; i++) {
+                    const it = galleryItems[i];
+                    if (!it?.id) continue;
                     const idStr = String(it.id);
                     currentLocalMap.set(idStr, it);
                     if (it.isDeleted) currentLocalDeleted.set(idStr, it);
-                });
+                }
 
                 let newIncomingCount = 0;
                 window._notifiedPhotoIds = window._notifiedPhotoIds || new Set();
 
-                snap.docs.forEach(d => {
+                const processRemoteDoc = (d) => {
                     const it = d.data();
                     if (!it?.id) return;
                     const idStr = String(it.id);
@@ -7110,8 +7292,24 @@ const galleryItemsQuery = query(
                         newIncomingCount++;
                     }
 
-                    remoteMap.set(idStr, it);
-                });
+                    _galleryRemoteMap.set(idStr, it);
+                };
+
+                if (!_gallerySnapshotInited || !changes) {
+                    _galleryRemoteMap.clear();
+                    snap.docs.forEach(processRemoteDoc);
+                    _gallerySnapshotInited = true;
+                } else {
+                    for (let ci = 0; ci < changes.length; ci++) {
+                        const ch = changes[ci];
+                        if (ch.type === 'removed') {
+                            _galleryRemoteMap.delete(String(ch.doc.id));
+                        } else {
+                            processRemoteDoc(ch.doc);
+                        }
+                    }
+                }
+                const remoteMap = _galleryRemoteMap;
 
                 const pendingUploadIdSet = new Set();
                 (window._uploadQueue || []).forEach(q => { if (q) pendingUploadIdSet.add(String(q.tempId || q.id || '')); });
@@ -7148,7 +7346,11 @@ const _makeGallerySig = (arr) => (arr || []).map(x => `${x.id}_${x.title || ''}_
 
                 galleryItems = _nextGalleryList;
                 if (_galleryChanged) {
-                    saveGalleryItemsSafe(galleryItems);
+                    clearTimeout(_galleryIdbSaveTimer);
+                    _galleryIdbSaveTimer = setTimeout(() => {
+                        _galleryIdbSaveTimer = null;
+                        saveGalleryItemsSafe(galleryItems);
+                    }, 300);
                 }
 
                 window._galleryCloudLoaded = true;
@@ -7230,6 +7432,11 @@ if (_galleryChanged) {
             };
             if ($('galleryLogsModal') && !$('galleryLogsModal').classList.contains('hidden')) {
                 window.ensureGalleryLogsSubscribed();
+            } else if (window._deferredSyncFlushed) {
+                window.ensureGalleryLogsSubscribed();
+            } else {
+                // 排入開機閒置佇列自動背景同步，讓儀表板「最近操作日誌」即時更新，且點開操作日誌時不會再出現補刪跳動
+                window._deferredSyncQueue.push(() => window.ensureGalleryLogsSubscribed());
             }
 
 }
@@ -7815,6 +8022,7 @@ window.syncVisibleTimeViews = (force = false) => {
 
 window.startAlignedClockLoop = () => {
     clearTimeout(window._globalClockTimeout);
+    if (document.hidden) return;
     window.syncVisibleTimeViews(false);
     const delayMs = Math.max(50, 1000 - (Date.now() % 1000) + 15);
     window._globalClockTimeout = setTimeout(window.startAlignedClockLoop, delayMs);
@@ -8481,3 +8689,149 @@ window.pushMeetingReportsToAllIframes = (reports) => {
             window._lastPingResult = { ok: false, ms: null, offline: true, at: Date.now(), reason: '裝置目前處於離線狀態' };
             if (document.getElementById('connectionStatusModal')) window.renderConnectionStatusModal();
         });
+
+        // === 全站按鍵觸覺音效引擎（輕音・風鈴雙音，預設關閉，零外部檔案、支援離線） ===
+        (function initGlobalClickSoundEngine() {
+            const SOUND_STORAGE_KEY = 'work_ui_click_sound_style';
+            const VOL_STORAGE_KEY = 'work_ui_click_sound_vol';
+
+            const PRESETS = [
+                { id: 'chime', name: '輕音・風鈴雙音', desc: '空靈柔和的極短五度輕鳴' },
+                { id: 'off',   name: '關閉音效',       desc: '預設靜音模式' }
+            ];
+
+            let currentStyle = 'off';
+            let currentVol = 0.55;
+            try {
+                const savedStyle = localStorage.getItem(SOUND_STORAGE_KEY);
+                if (savedStyle === 'chime' || savedStyle === 'off') currentStyle = savedStyle;
+                const savedVol = parseFloat(localStorage.getItem(VOL_STORAGE_KEY));
+                if (!isNaN(savedVol) && savedVol >= 0.1 && savedVol <= 1) currentVol = savedVol;
+            } catch (_) {}
+
+            let audioCtx = null;
+            const getCtx = () => {
+                const AC = window.AudioContext || window.webkitAudioContext;
+                if (!AC) return null;
+                if (!audioCtx) audioCtx = new AC();
+                if (audioCtx.state === 'suspended') {
+                    audioCtx.resume().catch(() => {});
+                }
+                return audioCtx;
+            };
+
+            let lastPlayTs = 0;
+            window.playUiClickSound = (overrideStyle = null, force = false) => {
+                const style = overrideStyle || currentStyle;
+                if (style !== 'chime') return;
+                const nowMs = performance.now();
+                if (!force && nowMs - lastPlayTs < 38) return;
+                lastPlayTs = nowMs;
+
+                const ctx = getCtx();
+                if (!ctx) return;
+                const t = ctx.currentTime;
+                const v = currentVol;
+
+                try {
+                    [[1046.5, 0, 0.16, 0.12], [1567.98, 0.016, 0.11, 0.11]].forEach(([f, delay, amp, dur]) => {
+                        const osc = ctx.createOscillator();
+                        const g = ctx.createGain();
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(f, t + delay);
+                        g.gain.setValueAtTime(0.001, t + delay);
+                        g.gain.linearRampToValueAtTime(amp * v, t + delay + 0.004);
+                        g.gain.exponentialRampToValueAtTime(0.001, t + delay + dur);
+                        osc.connect(g).connect(ctx.destination);
+                        osc.start(t + delay);
+                        osc.stop(t + delay + dur + 0.01);
+                    });
+                } catch (_) {}
+            };
+
+            window.setUiClickSoundStyle = (styleId) => {
+                if (!PRESETS.some(p => p.id === styleId)) return;
+                currentStyle = styleId;
+                try { localStorage.setItem(SOUND_STORAGE_KEY, styleId); } catch (_) {}
+                if (styleId !== 'off') window.playUiClickSound(styleId, true);
+                window.renderClickSoundModal?.();
+            };
+
+            window.setUiClickSoundVolume = (volVal) => {
+                const n = Math.max(0.1, Math.min(1, parseFloat(volVal) || 0.55));
+                currentVol = n;
+                try { localStorage.setItem(VOL_STORAGE_KEY, String(n)); } catch (_) {}
+                const lbl = document.getElementById('clickSoundVolLabel');
+                if (lbl) lbl.textContent = `${Math.round(n * 100)}%`;
+            };
+
+            window.renderClickSoundModal = () => {
+                const modal = document.getElementById('clickSoundModal');
+                if (!modal) return;
+                const rowsHtml = PRESETS.map(p => {
+                    const active = p.id === currentStyle;
+                    return `
+                        <div onclick="window.setUiClickSoundStyle('${p.id}')" class="no-click-sound flex items-center justify-between gap-2 px-3 py-2 rounded-xl border cursor-pointer transition-colors ${active ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-300' : 'bg-white border-slate-200 hover:bg-slate-50'}">
+                            <div class="min-w-0">
+                                <div class="text-xs font-black ${active ? 'text-emerald-800' : 'text-slate-800'} flex items-center gap-1.5">
+                                    <span>${p.name}</span>
+                                    ${active ? '<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-600 text-white">使用中</span>' : ''}
+                                </div>
+                                <div class="text-[10.5px] text-slate-500 mt-0.5">${p.desc}</div>
+                            </div>
+                            ${p.id !== 'off' ? `<button type="button" onclick="event.stopPropagation(); window.playUiClickSound('${p.id}', true)" class="no-click-sound px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-800 text-[11px] font-black shrink-0 active:scale-95">試聽</button>` : ''}
+                        </div>`;
+                }).join('');
+
+                modal.innerHTML = `
+                    <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[360px] shadow-2xl border border-slate-200 overflow-hidden" onclick="event.stopPropagation()">
+                        <div class="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <div class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                                    <i data-lucide="volume-2" class="w-4 h-4"></i>
+                                </div>
+                                <div>
+                                    <h3 class="text-sm font-black text-slate-800">全站按鍵音效</h3>
+                                    <p class="text-[10.5px] text-slate-500">點選項目即可切換並立即試聽</p>
+                                </div>
+                            </div>
+                            <button type="button" onclick="document.getElementById('clickSoundModal')?.remove()" class="p-1 text-slate-400 hover:text-slate-700 rounded-lg">
+                                <i data-lucide="x" class="w-4 h-4"></i>
+                            </button>
+                        </div>
+                        <div class="p-3 space-y-2 max-h-[65dvh] overflow-y-auto">${rowsHtml}</div>
+                        <div class="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center justify-between gap-3">
+                            <span class="text-xs font-bold text-slate-600 shrink-0">音量</span>
+                            <input type="range" min="0.1" max="1" step="0.05" value="${currentVol}" oninput="window.setUiClickSoundVolume(this.value)" onchange="window.playUiClickSound(null, true)" class="flex-1 accent-emerald-600 cursor-pointer">
+                            <span id="clickSoundVolLabel" class="text-xs font-mono font-black text-emerald-700 w-9 text-right">${Math.round(currentVol * 100)}%</span>
+                        </div>
+                    </div>`;
+                if (window.lucide) lucide.createIcons({ root: modal });
+            };
+
+            window.openClickSoundModal = () => {
+                let modal = document.getElementById('clickSoundModal');
+                if (!modal) {
+                    modal = document.createElement('div');
+                    modal.id = 'clickSoundModal';
+                    modal.className = 'fixed inset-0 bg-slate-900/55 z-[10095] flex items-center justify-center p-3';
+                    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+                    document.body.appendChild(modal);
+                }
+                window.renderClickSoundModal();
+            };
+
+            // 全站單一被動事件委派：點擊任何按鈕或可互動元素自動播放
+            if (!window._globalClickSoundBound) {
+                window._globalClickSoundBound = true;
+                document.addEventListener('pointerdown', (e) => {
+                    if (currentStyle === 'off') return;
+                    const t = e.target;
+                    if (!t || !t.closest) return;
+                    if (t.closest('.no-click-sound')) return;
+                    const btn = t.closest('button, [role="button"], a[href], input[type="checkbox"], input[type="radio"], select, [onclick], .cursor-pointer');
+                    if (!btn || btn.disabled) return;
+                    window.playUiClickSound();
+                }, { passive: true });
+            }
+        })();

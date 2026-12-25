@@ -7,7 +7,8 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    * { transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease; }
+    body { cursor: default; }
+    input, textarea, [contenteditable="true"], .expand-input { cursor: text; }
     body, body h1, body h2, body span, body label, body p, body div { color: #000000; }
     #toast, #toast span { color: #ffffff !important; }
     
@@ -21,16 +22,14 @@
     .expand-input.detail-input { min-width: 80px; }
     .expand-input:focus { background-color: #dbeafe; border-bottom: 2.5px solid #1d4ed8; box-shadow: 0 2px 4px rgba(59, 130, 246, 0.15); }
     .expand-input.has-text { color: #dc2626 !important; }
-    .pick-tag { display: inline-block; cursor: pointer; user-select: none; padding: 1px 5px; margin: 0 1px; border-radius: 4px; color: #000000; font-weight: 500; transition: all 0.15s ease; }
+    .pick-tag { display: inline-block; cursor: pointer; user-select: none; padding: 1px 5px; margin: 0 1px; border-radius: 4px; color: #000000; font-weight: 500; transition: background-color 0.15s ease, color 0.15s ease; }
     .pick-tag:hover { background-color: #f1f5f9; }
     .pick-tag.selected { background-color: #fde047 !important; color: #000000 !important; font-weight: 700; box-shadow: 0 1px 3px rgba(234, 179, 8, 0.3); }
-    .bracket-group { opacity: 0.35; filter: grayscale(1); transition: opacity 0.25s ease, filter 0.25s ease; }
-    .bracket-group * { color: #94a3b8 !important; }
+    .bracket-group { opacity: 0.38; transition: opacity 0.2s ease; color: #94a3b8; }
     .bracket-group:not(.active) .expand-input { border-bottom-color: #cbd5e1 !important; background-color: rgba(241, 245, 249, 0.6) !important; color: #94a3b8 !important; }
-    .bracket-group.active { opacity: 1; filter: none; }
-    .bracket-group.active *:not(.pick-tag.selected):not(.expand-input.has-text) { color: #000000 !important; }
+    .bracket-group.active { opacity: 1; color: #000000; }
     
-    .toggle-btn { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background-color: #e0f2fe; color: #0284c7; font-size: 14px; font-weight: 700; cursor: pointer; user-select: none; margin-left: 6px; vertical-align: middle; transition: all 0.15s ease; border: 1px solid #bae6fd; line-height: 1; }
+    .toggle-btn { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background-color: #e0f2fe; color: #0284c7; font-size: 14px; font-weight: 700; cursor: pointer; user-select: none; margin-left: 6px; vertical-align: middle; transition: transform 0.15s ease, background-color 0.15s ease, color 0.15s ease; border: 1px solid #bae6fd; line-height: 1; }
     .toggle-btn:hover { background-color: #0284c7; color: #ffffff; transform: scale(1.1); }
     .toggle-btn.active { background-color: #fee2e2; color: #dc2626; border-color: #fca5a5; }
     .toggle-btn.active:hover { background-color: #dc2626; color: #ffffff; }
@@ -122,7 +121,7 @@
         </div>
         <div class="flex items-center gap-2.5">
           <div id="save-status" class="text-xs text-emerald-600 flex items-center gap-1.5 font-medium">
-            <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+            <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
             <span id="save-status-text">已自動保存</span>
           </div>
           <button id="btn-open-history" type="button" class="px-2.5 py-1 text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors flex items-center gap-1">
@@ -515,7 +514,7 @@
     <span id="toast-message">提示訊息</span>
   </div>
 
-  <div id="history-modal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-2.5 sm:p-4 hidden">
+  <div id="history-modal" class="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-2.5 sm:p-4 hidden">
     <div class="bg-white w-full max-w-lg rounded-2xl shadow-xl border border-slate-200 flex flex-col max-h-[88dvh] overflow-hidden">
       <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
         <div class="flex items-center gap-2">
@@ -1004,7 +1003,6 @@ try {
           window.recalcInquiryTotal();
         }
         updateBracketStates();
-        updateToggleBtnVisibility();
         autoExpandRowInputs(e.target);
         saveCurrentDayReport();
       }
@@ -1129,14 +1127,13 @@ try {
           if (currentReport.data[legacyBaseId] !== undefined) remoteVal = currentReport.data[legacyBaseId];
         }
         if (remoteVal === undefined) remoteVal = fallback;
-        if (el.innerText !== remoteVal) {
-          el.innerText = remoteVal;
+        if (el.textContent !== remoteVal) {
+          el.textContent = remoteVal;
           updateTextColor(el);
         }
       });
 
       updateBracketStates();
-      updateToggleBtnVisibility();
       syncAllRowsMultiBoxes();
       updateHistoryCountBadge();
     });
@@ -1690,9 +1687,11 @@ window.recalcInquiryTotal = function() {
       }
 
       wrap.innerHTML = '';
+      var frag = document.createDocumentFragment();
       items.forEach(function(it, i) {
-        wrap.appendChild(window.buildInquiryBoxEl(i, it.val, it.cnt));
+        frag.appendChild(window.buildInquiryBoxEl(i, it.val, it.cnt));
       });
+      wrap.appendChild(frag);
     };
 
     window.addInquiryOption = function() {

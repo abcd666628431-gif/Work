@@ -369,6 +369,15 @@
             };
         };
 
+        window._stallSearchDebounceTimer = null;
+        window.debouncedSearchStall = () => {
+            clearTimeout(window._stallSearchDebounceTimer);
+            window._stallSearchDebounceTimer = setTimeout(() => {
+                window._stallSearchDebounceTimer = null;
+                window.searchStall();
+            }, 120);
+        };
+
         window.searchStall = () => {
             if (!window._stallPhotosHydrated) window.hydrateStallOwnerPhotosFromIDB();
 
