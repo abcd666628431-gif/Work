@@ -6595,6 +6595,7 @@
 
                 let touchDrag = null;
                 container.addEventListener('touchstart', (e) => {
+                    if (window.isMobileSchedViewport && window.isMobileSchedViewport()) return;
                     const t = e.touches?.[0];
                     if (!t) return;
                     if (typeof activeGridMember !== 'undefined' && activeGridMember && e.target?.closest && e.target.closest('[data-matrix-cell="1"]')) {
@@ -6615,6 +6616,7 @@
                 }, { passive: true });
 
                 container.addEventListener('touchmove', (e) => {
+                    if (window.isMobileSchedViewport && window.isMobileSchedViewport()) return;
                     if (!touchDrag) return;
                     const t = e.touches?.[0];
                     if (!t) return;
