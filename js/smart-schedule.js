@@ -5170,6 +5170,7 @@
             },
 
             refreshLeftDrawerOnly() {
+                window.refreshMobileBottomBar?.();
                 const drawerInner = document.getElementById('schedLeftDrawerInner');
                 if (!drawerInner) return;
                 const isClean = window.currentMapRole === 'clean';
@@ -5651,7 +5652,7 @@
                                         : (prof.avatar
                                             ? `<img src="${window.escAttr(prof.avatar)}" draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-[20px] h-[20px] rounded-full object-cover shrink-0 border border-white/70 cursor-pointer">`
                                             : `<span draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料" class="sched-avatar-trigger w-[20px] h-[20px] rounded-full bg-white/75 text-slate-800 border border-white/80 flex items-center justify-center text-[9.5px] font-black shrink-0 cursor-pointer">${window.esc(canon.slice(0, 1))}</span>`)}
-                                    <span class="truncate">${window.esc(dispName)}</span>
+                                    <span class="truncate">${window.esc(hasUniqueId ? canon : dispName)}</span>
                                     ${hasUniqueId && !topLearned ? `<span class="text-[8px] font-mono opacity-75 shrink-0">${window.esc(prof.id.trim())}</span>` : ''}
                                 </div>
                                 ${affinityPillHtml}
@@ -5747,7 +5748,7 @@
                             <div class="min-w-0 flex-1 leading-none">
                                 <div class="flex items-center justify-between gap-1 leading-[13px]">
                                     <div class="flex items-center gap-1 min-w-0">
-                                        <span class="font-black text-[10.5px] ${sel ? 'text-indigo-900' : 'text-slate-900'} truncate">${window.esc(dispName)}</span>
+                                        <span class="font-black text-[10.5px] ${sel ? 'text-indigo-900' : 'text-slate-900'} truncate">${window.esc(hasUniqueId ? canon : dispName)}</span>
                                         ${hasUniqueId ? `<span class="text-[8px] font-mono font-bold text-slate-500 shrink-0">${window.esc(prof.id.trim())}</span>` : ''}
                                     </div>
                                     ${affinityPillHtml}
@@ -5828,6 +5829,219 @@
                             ${offList.map(renderDrawerMember).join('')}
                         </div>
                     </div>` : ''}
+                </div>`;
+            },
+
+            buildMobileMemberPanelHtml() {
+                const isClean = window.currentMapRole === 'clean';
+                const roleKey = isClean ? 'clean' : 'cs';
+                const dStr = this.getActiveDateStr();
+                const isEdit = window.mobileSchedMode === 'edit';
+                const isCollapsed = !!window.mobileSchedPanelCollapsed;
+                const layoutMode = window.scheduleViewLayout || 'station';
+                const showExcelRest = isEdit && layoutMode === 'excel';
+                const filter = window.mobileSchedRosterFilter || 'all';
+                const hlName = !isEdit ? (window.mobileSchedHighlightMember || '') : '';
+
+                const matrix = window.SmartSched.buildDayStateMatrix(dStr, isClean);
+                const health = window.SmartSched.analyzeDayHealth(dStr, isClean);
+                const { slots, memberSlots } = matrix;
+                const visibleMembers = window.SmartSched.getDutyMembers(isClean);
+
+                const memberMetaList = visibleMembers.map(name => {
+                    const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(name) : name;
+                    const prof = window.getMemberProfile(canon);
+                    const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
+                    const stats = window.SchedLearning.getMemberStats(roleKey, canon);
+                    const sum = health.memberSummaries?.get(canon) || { isOff: sw.isOff, workMins: 0, restMins: 0, targetRestMins: 0, missingCount: 0, status: sw.isOff ? 'off' : 'missing' };
+                    const rowSlots = memberSlots.get(canon) || [];
+                    const restRanges = [];
+                    let curR = null;
+                    slots.forEach((sl, i) => {
+                        if ((rowSlots[i] || []).includes('pt_7')) {
+                            if (curR && curR.eIdx === i - 1) { curR.eIdx = i; curR.end = sl.end; }
+                            else { if (curR) restRanges.push(curR); curR = { start: sl.start, end: sl.end, eIdx: i }; }
+                        } else if (curR) { restRanges.push(curR); curR = null; }
+                    });
+                    if (curR) restRanges.push(curR);
+                    return { name, canon, prof, sw, stats, sum, restRanges };
+                });
+
+                const onDutyAll = memberMetaList.filter(m => !m.sw.isOff);
+                const completedCount = onDutyAll.filter(m => m.sum.status === 'ok').length;
+                const todoCount = onDutyAll.length - completedCount;
+
+                const filtered = memberMetaList.filter(item => {
+                    if (filter === 'todo' && (item.sw.isOff || item.sum.status === 'ok')) return false;
+                    if (filter === 'male' && (item.prof.gender || '女') !== '男') return false;
+                    if (filter === 'female' && (item.prof.gender || '女') === '男') return false;
+                    return true;
+                });
+
+                const maleList = filtered.filter(m => !m.sw.isOff && (m.prof.gender || '女') === '男');
+                const femaleList = filtered.filter(m => !m.sw.isOff && (m.prof.gender || '女') !== '男');
+                const offList = filtered.filter(m => m.sw.isOff);
+
+                const coffeeSvg = '<svg class="w-3 h-3 shrink-0 opacity-85" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/></svg>';
+
+                const renderMobileRow = ({ name, canon, prof, sw, stats, sum, restRanges }) => {
+                    const col = window.getMemberColorClass(canon);
+                    const isSelected = isEdit
+                        ? (activeGridMember === canon || activeGridMember === name)
+                        : (hlName === canon);
+                    const safeNameAttr = window.jsAttr(canon);
+                    const empId = (prof.id || '').trim();
+                    const hasUniqueId = !!empId && empId.toUpperCase() !== canon.trim().toUpperCase();
+                    const topLearned = stats.topStations[0];
+                    const gender = prof.gender || '女';
+
+                    const workH = parseFloat(((sum.workMins || 0) / 60).toFixed(1));
+                    const restH = parseFloat(((sum.restMins || 0) / 60).toFixed(1));
+                    const tgtH = parseFloat(((sum.targetRestMins || 0) / 60).toFixed(1));
+                    let ringCls = 'border-slate-300', dotCls = 'bg-rose-500', statusHtml = '';
+                    if (sum.isOff) {
+                        dotCls = '';
+                        statusHtml = '<span class="px-1.5 py-0.5 rounded bg-slate-200/90 text-slate-600 text-[9.5px] font-black leading-none">例休</span>';
+                    } else if (sum.status === 'ok') {
+                        ringCls = 'border-emerald-600/45';
+                        dotCls = 'bg-emerald-600/85';
+                        statusHtml = `<span class="px-1.5 py-0.5 rounded bg-emerald-100/90 text-emerald-900 text-[9.5px] font-mono font-black leading-none">上${workH}h·休${restH}h✓</span>`;
+                    } else if (sum.status === 'conflict') {
+                        ringCls = 'border-rose-500';
+                        statusHtml = '<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9.5px] font-black leading-none">衝突</span>';
+                    } else if (sum.status === 'lack_rest') {
+                        const lackH = parseFloat(Math.max(0, tgtH - restH).toFixed(1));
+                        ringCls = 'border-amber-400';
+                        statusHtml = `<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9.5px] font-mono font-black leading-none">少休${lackH}h</span>`
+                            + (isEdit ? `<button type="button" onclick="event.stopPropagation(); window.SmartSched.autoFillMemberRest('${dStr}', '${safeNameAttr}')" class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9.5px] font-black leading-none active:scale-95">補休</button>` : '');
+                    } else if (sum.status === 'over_rest') {
+                        const overH = parseFloat(Math.max(0, restH - tgtH).toFixed(1));
+                        ringCls = 'border-amber-400';
+                        dotCls = 'bg-amber-400';
+                        statusHtml = `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9.5px] font-mono font-black leading-none">多休${overH}h</span>`;
+                    } else {
+                        ringCls = 'border-rose-300';
+                        const restTxt = tgtH > 0 ? `休${restH}/${tgtH}h` : `休${restH}h`;
+                        statusHtml = `<span class="px-1.5 py-0.5 rounded bg-rose-100/90 text-rose-700 text-[9.5px] font-mono font-black leading-none">漏${sum.missingCount}·${restTxt}</span>`
+                            + (isEdit && sum.isRestLack ? `<button type="button" onclick="event.stopPropagation(); window.SmartSched.autoFillMemberRest('${dStr}', '${safeNameAttr}')" class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9.5px] font-black leading-none active:scale-95">補休</button>` : '');
+                    }
+
+                    const affinityHtml = topLearned
+                        ? `<button type="button" onclick="event.stopPropagation(); window.SchedLearning.openModal('${safeNameAttr}')" class="px-1.5 py-0.5 rounded bg-indigo-100/85 text-indigo-700 text-[9.5px] font-black leading-none shrink-0 active:scale-95">🧠${window.esc(getSmartCellShortLabel(topLearned.locId, isClean))}${topLearned.pct}%</button>`
+                        : '';
+
+                    const restChipHtml = restRanges.length
+                        ? (isEdit
+                            ? `<button type="button" onclick="event.stopPropagation(); window.SmartSchedUI.openRestPickerPopover(event, '${dStr}', '${safeNameAttr}')" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100/85 text-emerald-900 text-[9.5px] font-mono font-black leading-none shrink-0 active:scale-95">${coffeeSvg}<span>${restRanges.map(r => r.start.slice(0, 5)).join(',')}</span></button>`
+                            : `<span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100/85 text-emerald-900 text-[9.5px] font-mono font-black leading-none shrink-0">${coffeeSvg}<span>${restRanges.map(r => r.start.slice(0, 5)).join(',')}</span></span>`)
+                        : '';
+
+                    const isMaleCard = gender === '男';
+                    const rowBg = sum.isOff
+                        ? 'bg-slate-50/90 opacity-60'
+                        : (isSelected
+                            ? 'bg-indigo-100/95 ring-2 ring-inset ring-indigo-500'
+                            : (isMaleCard ? 'bg-sky-50/90' : 'bg-rose-50/90'));
+
+                    const rowClick = isEdit
+                        ? (sum.isOff ? '' : `window.selectGridMember('${safeNameAttr}'); window.refreshMobileBottomBar();`)
+                        : `window.toggleMobileSchedHighlight('${safeNameAttr}');`;
+
+                    const avatarHtml = isClean
+                        ? window.buildCleanAvatarBadgeHtml(prof, {
+                            sizeCls: 'w-7 h-7',
+                            haloInset: '-inset-[2px]',
+                            borderCls: `border-[1.5px] ${isSelected ? 'border-indigo-600' : 'border-white'}`,
+                            wrapExtra: 'shrink-0 cursor-pointer',
+                            attrs: `onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')"`,
+                            badgeHtml: dotCls ? `<span class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ${dotCls} border border-white z-20 pointer-events-none"></span>` : ''
+                        })
+                        : `<div onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" class="relative shrink-0 cursor-pointer">
+                            <div class="w-7 h-7 rounded-full overflow-hidden border-[1.5px] ${isSelected ? 'border-indigo-600' : ringCls}">
+                                ${prof.avatar
+                                    ? `<img src="${window.escAttr(prof.avatar)}" class="w-full h-full object-cover">`
+                                    : `<div class="w-full h-full ${col.bg} flex items-center justify-center text-[10px] font-black ${col.text}">${window.esc(canon.slice(0, 1))}</div>`}
+                            </div>
+                            ${dotCls ? `<span class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ${dotCls} border border-white z-10 pointer-events-none"></span>` : ''}
+                        </div>`;
+
+                    return `
+                    <div data-mobile-member-row="${window.escAttr(canon)}" onclick="${rowClick}" class="w-full px-2.5 py-1.5 flex items-center gap-2 transition-colors active:brightness-95 ${rowBg}">
+                        ${avatarHtml}
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center justify-between gap-1.5">
+                                <div class="flex items-center gap-1.5 min-w-0">
+                                    <span class="font-black text-[12px] ${isSelected ? 'text-indigo-900' : 'text-slate-900'} truncate">${window.esc(canon)}</span>
+                                    ${hasUniqueId ? `<span class="text-[10px] font-mono font-bold text-slate-500 shrink-0">${window.esc(empId)}</span>` : ''}
+                                </div>
+                                ${affinityHtml}
+                            </div>
+                            <div class="flex items-center justify-between gap-1.5 mt-1">
+                                <div class="flex items-center gap-1.5 min-w-0 overflow-hidden">
+                                    <span class="text-[10px] font-mono font-bold text-slate-600 truncate">${window.esc(sw.label || '')}</span>
+                                    ${restChipHtml}
+                                </div>
+                                <div class="inline-flex items-center gap-1 shrink-0">${statusHtml}</div>
+                            </div>
+                        </div>
+                    </div>`;
+                };
+
+                const headerBarHtml = `
+                <div class="shrink-0 px-2 py-1.5 bg-[#f7f5f0] border-b border-[#dfd8ca] flex items-center justify-between gap-1.5 overflow-x-auto scrollbar-hide">
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <span class="text-[10px] font-mono font-black px-1.5 py-0.5 rounded-full ${completedCount === onDutyAll.length && onDutyAll.length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-50 text-indigo-700'}">完排 ${completedCount}/${onDutyAll.length}</span>
+                        <div class="inline-flex bg-slate-200/80 p-0.5 rounded-lg text-[10px] font-black">
+                            ${[['all', '全'], ['todo', `待${todoCount}`], ['male', '男'], ['female', '女']].map(([k, lbl]) => `
+                                <button type="button" onclick="window.setMobileSchedRosterFilter('${k}')" class="px-1.5 py-0.5 rounded-md ${filter === k ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600'}">${lbl}</button>
+                            `).join('')}
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                        ${isEdit ? `
+                            <button type="button" onclick="window.selectGridMember('ERASER'); window.refreshMobileBottomBar();" class="px-2 py-1 rounded-lg border text-[10px] font-black active:scale-95 ${activeGridMember === 'ERASER' ? 'bg-pink-500 text-white border-pink-600' : 'bg-white text-pink-600 border-pink-200'}">橡皮擦</button>
+                            ${!isClean ? `<button type="button" onclick="window.selectGridMember('SPLITTER'); window.refreshMobileBottomBar();" class="px-2 py-1 rounded-lg border text-[10px] font-black active:scale-95 ${activeGridMember === 'SPLITTER' ? 'bg-indigo-600 text-white border-indigo-700' : 'bg-white text-indigo-700 border-indigo-200'}">拆半格</button>` : ''}
+                            ${showExcelRest ? `<button type="button" onclick="window.toggleExcelRestBrush(); window.refreshMobileBottomBar();" class="px-2 py-1 rounded-lg border text-[10px] font-black inline-flex items-center gap-0.5 active:scale-95 ${window.excelRestBrushActive ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-[#cbead6] text-[#14532d] border-[#82c59a]'}">${coffeeSvg}<span>抹休息</span></button>` : ''}
+                            <button type="button" onclick="window.saveGridSchedule()" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-black shadow-xs active:scale-95">儲存</button>
+                        ` : (hlName ? `<button type="button" onclick="window.toggleMobileSchedHighlight('')" class="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-black active:scale-95">清除高亮</button>` : '')}
+                        <button type="button" onclick="window.toggleMobileSchedPanelCollapse()" class="px-1.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-600 text-[10px] font-black active:scale-95" title="${isCollapsed ? '展開人員詳情' : '收合人員詳情'}">
+                            ${isCollapsed ? '展開' : '收合'}
+                        </button>
+                    </div>
+                </div>`;
+
+                if (isCollapsed) {
+                    return headerBarHtml;
+                }
+
+                return `
+                ${headerBarHtml}
+                <div data-mobile-panel-scroll="1" class="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-[#faf8f4]">
+                    ${maleList.length > 0 ? `
+                    <div>
+                        <div class="sticky top-0 z-10 flex items-center justify-between px-2.5 py-0.5 text-[10px] font-black text-blue-700 bg-blue-100/95 border-b border-sky-200">
+                            <span>男性成員</span>
+                            <span class="font-mono text-[9.5px]">${maleList.length}人</span>
+                        </div>
+                        <div class="divide-y divide-sky-200/80">${maleList.map(renderMobileRow).join('')}</div>
+                    </div>` : ''}
+                    ${femaleList.length > 0 ? `
+                    <div class="border-t border-rose-200/90">
+                        <div class="sticky top-0 z-10 flex items-center justify-between px-2.5 py-0.5 text-[10px] font-black text-rose-700 bg-rose-100/95 border-b border-rose-200">
+                            <span>女性成員</span>
+                            <span class="font-mono text-[9.5px]">${femaleList.length}人</span>
+                        </div>
+                        <div class="divide-y divide-rose-200/80">${femaleList.map(renderMobileRow).join('')}</div>
+                    </div>` : ''}
+                    ${offList.length > 0 ? `
+                    <div class="border-t border-slate-300/80">
+                        <div class="sticky top-0 z-10 flex items-center justify-between px-2.5 py-0.5 text-[10px] font-black text-slate-600 bg-slate-200/90 border-b border-slate-300">
+                            <span>今日例休</span>
+                            <span class="font-mono text-[9.5px]">${offList.length}人</span>
+                        </div>
+                        <div class="divide-y divide-slate-200">${offList.map(renderMobileRow).join('')}</div>
+                    </div>` : ''}
+                    ${(maleList.length + femaleList.length + offList.length) === 0 ? '<div class="py-6 text-center text-xs font-bold text-slate-400">無符合條件的人員</div>' : ''}
                 </div>`;
             },
 

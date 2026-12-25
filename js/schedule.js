@@ -2015,7 +2015,15 @@ if (currentUser && db) {
             area.scrollTo({ left: Math.max(0, targetLeft), behavior: instant ? 'auto' : 'smooth' });
         };
 
-        window.applyMobileSchedHighlightDom = () => {
+        window.mobileSchedPanelCollapsed = !!window.mobileSchedPanelCollapsed;
+
+        window.toggleMobileSchedPanelCollapse = () => {
+            window.mobileSchedPanelCollapsed = !window.mobileSchedPanelCollapsed;
+            window.refreshMobileBottomBar?.();
+            window.refreshMobileMemberInfoBar?.();
+        };
+
+        window.applyMobileSchedHighlightDom = (scrollToMemberRow = false) => {
             const area = document.getElementById('scheduleGridScrollArea');
             const name = window.isMobileSchedViewMode() ? (window.mobileSchedHighlightMember || '') : '';
             if (area) {
@@ -2030,7 +2038,15 @@ if (currentUser && db) {
                     });
                 }
             }
+            window.refreshMobileBottomBar?.();
             window.refreshMobileMemberInfoBar?.();
+            if (scrollToMemberRow && name && !window.mobileSchedPanelCollapsed) {
+                const bar = document.getElementById('schedMobileBottomBar');
+                const targetRow = bar ? Array.from(bar.querySelectorAll('[data-mobile-member-row]')).find(r => r.dataset.mobileMemberRow === name) : null;
+                if (targetRow) {
+                    targetRow.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+            }
         };
 
         window.toggleMobileSchedHighlight = (rawName) => {
@@ -2040,13 +2056,15 @@ if (currentUser && db) {
             } else {
                 window.mobileSchedHighlightMember = (window.mobileSchedHighlightMember === canon) ? '' : canon;
             }
-            window.applyMobileSchedHighlightDom();
+            window.applyMobileSchedHighlightDom(true);
         };
 
         window.refreshMobileMemberInfoBar = () => {
             const bar = document.getElementById('schedMobileMemberInfoBar');
             if (!bar) return;
-            const name = window.isMobileSchedViewMode() ? (window.mobileSchedHighlightMember || '') : '';
+            const name = (window.isMobileSchedViewMode() && window.mobileSchedPanelCollapsed)
+                ? (window.mobileSchedHighlightMember || '')
+                : '';
             if (!name) {
                 bar.classList.add('hidden');
                 bar.classList.remove('flex');
@@ -2055,7 +2073,9 @@ if (currentUser && db) {
             const isClean = window.currentMapRole === 'clean';
             const dStr = window.SmartSchedUI?.getActiveDateStr?.() || getNowInputStrs().date;
             const sw = window.getMemberShiftWindowOnDate ? window.getMemberShiftWindowOnDate(name, dStr, isClean) : { isOff: false, label: '' };
-            const dispName = window.getScheduleDisplayLabel ? window.getScheduleDisplayLabel(name) : name;
+            const prof = window.getMemberProfile ? window.getMemberProfile(name) : {};
+            const empId = (prof?.id || '').trim();
+            const hasUniqueId = !!empId && empId.toUpperCase() !== name.trim().toUpperCase();
             const safeName = window.jsAttr ? window.jsAttr(name) : name;
             const restSlots = [];
             if (window.SmartSched?.buildDayStateMatrix) {
@@ -2074,11 +2094,12 @@ if (currentUser && db) {
             const restText = restSlots.length
                 ? `<span class="inline-flex items-center gap-0.5 text-[10.5px] font-mono font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md">${coffeeSvg}${restSlots.map(r => `${r.start}-${r.end}`).join('、')}</span>`
                 : '<span class="text-[10.5px] font-bold text-slate-400">未排休息</span>';
-            bar.className = 'sm:hidden shrink-0 z-40 bg-white border-t border-indigo-200 shadow-[0_-4px_14px_rgba(15,23,42,0.12)] px-2.5 pt-2 flex items-center justify-between gap-2';
+            bar.className = 'sm:hidden shrink-0 z-40 bg-white border-t border-indigo-200 shadow-[0_-4px_14px_rgba(15,23,42,0.12)] px-2.5 py-1.5 flex items-center justify-between gap-2';
             bar.innerHTML = `
                 <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5 flex-wrap">
-                        <span class="text-[13px] font-black text-indigo-900 truncate">${window.esc(dispName)}</span>
+                        <span class="text-[12.5px] font-black text-indigo-900 truncate">${window.esc(name)}</span>
+                        ${hasUniqueId ? `<span class="text-[10px] font-mono font-bold text-slate-500">${window.esc(empId)}</span>` : ''}
                         <span class="text-[10.5px] font-mono font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded-md">${window.esc(sw.label || (sw.isOff ? '例休' : '班次未設'))}</span>
                         ${restText}
                     </div>
@@ -2097,71 +2118,26 @@ if (currentUser && db) {
         window.refreshMobileBottomBar = () => {
             const bar = document.getElementById('schedMobileBottomBar');
             if (!bar) return;
-            const isEdit = window.isMobileSchedViewport() && window.mobileSchedMode === 'edit';
-            if (!isEdit) {
+            const shellRoot = document.getElementById('schedShellRoot');
+            const isMobile = window.isMobileSchedViewport ? window.isMobileSchedViewport() : false;
+            const isCards = (window.scheduleViewLayout || 'station') === 'station' && window.SmartSchedUI?.subView === 'cards';
+            if (!isMobile || isCards || !window.SmartSchedUI?.buildMobileMemberPanelHtml) {
                 bar.classList.add('hidden');
                 bar.classList.remove('flex');
+                if (shellRoot) shellRoot.classList.add('is-mobile-panel-collapsed');
                 return;
             }
-            const isClean = window.currentMapRole === 'clean';
-            const dStr = window.SmartSchedUI?.getActiveDateStr?.() || getNowInputStrs().date;
-            const layoutMode = window.scheduleViewLayout || 'station';
-            const showExcelRest = layoutMode === 'excel';
-            const members = window.SmartSched?.getDutyMembers ? window.SmartSched.getDutyMembers(isClean) : [];
-            const health = window.SmartSched?.analyzeDayHealth ? window.SmartSched.analyzeDayHealth(dStr, isClean) : null;
-            const filter = window.mobileSchedRosterFilter || 'all';
+            const isCollapsed = !!window.mobileSchedPanelCollapsed;
+            if (shellRoot) shellRoot.classList.toggle('is-mobile-panel-collapsed', isCollapsed);
 
-            const enriched = members.map(m => {
-                const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(m) : m;
-                const prof = window.getMemberProfile ? window.getMemberProfile(canon) : {};
-                const sw = window.getMemberShiftWindowOnDate ? window.getMemberShiftWindowOnDate(canon, dStr, isClean) : { isOff: false };
-                const sum = health?.memberSummaries?.get(canon) || { isOff: sw.isOff, status: sw.isOff ? 'off' : 'missing' };
-                return { name: m, canon, prof, sw, sum };
-            }).filter(item => {
-                if (filter === 'todo') return !item.sw.isOff && item.sum.status !== 'ok';
-                if (filter === 'male') return (item.prof.gender || '女') === '男';
-                if (filter === 'female') return (item.prof.gender || '女') !== '男';
-                return true;
-            });
+            const prevScrollEl = bar.querySelector('[data-mobile-panel-scroll="1"]');
+            const prevTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
 
-            const coffeeSvg = '<svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/></svg>';
+            bar.className = 'sm:hidden z-40 bg-[#faf8f4] border-t-2 border-[#d5cfc2] shadow-[0_-4px_16px_rgba(15,23,42,0.10)] flex flex-col overflow-hidden';
+            bar.innerHTML = window.SmartSchedUI.buildMobileMemberPanelHtml();
 
-            const pillsHtml = enriched.map(({ canon, prof, sum }) => {
-                const sel = activeGridMember === canon;
-                const disp = window.getScheduleDisplayLabel ? window.getScheduleDisplayLabel(canon) : canon;
-                const safeName = window.jsAttr ? window.jsAttr(canon) : canon;
-                const col = window.getMemberColorClass ? window.getMemberColorClass(canon) : { bg: 'bg-slate-100', text: 'text-slate-800', border: 'border-slate-300' };
-                const dotCls = sum.isOff ? '' : (sum.status === 'ok' ? 'bg-emerald-500' : 'bg-amber-400');
-                const avatarHtml = isClean && window.buildCleanAvatarBadgeHtml
-                    ? window.buildCleanAvatarBadgeHtml(prof, { sizeCls: 'w-5 h-5', haloInset: '-inset-[1px]', borderCls: 'border border-white' })
-                    : (prof.avatar
-                        ? `<img src="${window.escAttr(prof.avatar)}" class="w-5 h-5 rounded-full object-cover border border-white shrink-0">`
-                        : `<span class="w-5 h-5 rounded-full bg-white/80 text-slate-800 flex items-center justify-center text-[9.5px] font-black shrink-0">${window.esc(canon.slice(0, 1))}</span>`);
-                return `<button type="button" onclick="window.selectGridMember('${safeName}'); window.refreshMobileBottomBar();" class="relative shrink-0 inline-flex items-center gap-1 pl-1 pr-2 py-1 rounded-full border text-[11.5px] font-black transition-all active:scale-95 ${sel ? 'bg-indigo-600 text-white border-indigo-700 sched-mobile-chip-active' : `${col.bg} ${col.text} ${col.border}`}">
-                    ${avatarHtml}
-                    <span class="whitespace-nowrap">${window.esc(disp)}</span>
-                    ${dotCls ? `<span class="w-1.5 h-1.5 rounded-full ${dotCls} shrink-0"></span>` : ''}
-                </button>`;
-            }).join('');
-
-            bar.className = 'sm:hidden shrink-0 z-40 bg-[#faf8f4] border-t border-[#d5cfc2] shadow-[0_-4px_16px_rgba(15,23,42,0.12)] px-2 pt-1.5 flex flex-col gap-1.5';
-            bar.innerHTML = `
-                <div class="flex items-center justify-between gap-1 overflow-x-auto scrollbar-hide">
-                    <div class="inline-flex bg-slate-200/80 p-0.5 rounded-lg text-[10.5px] font-black shrink-0">
-                        ${[['all', '全'], ['todo', '待'], ['male', '男'], ['female', '女']].map(([k, lbl]) => `
-                            <button type="button" onclick="window.setMobileSchedRosterFilter('${k}')" class="px-2 py-0.5 rounded-md ${filter === k ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600'}">${lbl}</button>
-                        `).join('')}
-                    </div>
-                    <div class="flex items-center gap-1 shrink-0">
-                        <button type="button" onclick="window.selectGridMember('ERASER'); window.refreshMobileBottomBar();" class="px-2 py-1 rounded-lg border text-[10.5px] font-black active:scale-95 ${activeGridMember === 'ERASER' ? 'bg-pink-500 text-white border-pink-600' : 'bg-white text-pink-600 border-pink-200'}">橡皮擦</button>
-                        ${!isClean ? `<button type="button" onclick="window.selectGridMember('SPLITTER'); window.refreshMobileBottomBar();" class="px-2 py-1 rounded-lg border text-[10.5px] font-black active:scale-95 ${activeGridMember === 'SPLITTER' ? 'bg-indigo-600 text-white border-indigo-700' : 'bg-white text-indigo-700 border-indigo-200'}">拆半格</button>` : ''}
-                        ${showExcelRest ? `<button type="button" onclick="window.toggleExcelRestBrush(); window.refreshMobileBottomBar();" class="px-2 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center gap-1 active:scale-95 ${window.excelRestBrushActive ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-[#cbead6] text-[#14532d] border-[#82c59a]'}">${coffeeSvg}<span>抹休息</span></button>` : ''}
-                        <button type="button" onclick="window.saveGridSchedule()" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10.5px] font-black shadow-xs active:scale-95">儲存</button>
-                    </div>
-                </div>
-                <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-hide pb-0.5">
-                    ${pillsHtml || '<span class="text-[11px] font-bold text-slate-400 px-1">無符合人員</span>'}
-                </div>`;
+            const nextScrollEl = bar.querySelector('[data-mobile-panel-scroll="1"]');
+            if (nextScrollEl && prevTop > 0) nextScrollEl.scrollTop = prevTop;
         };
 
         window.toggleMobileSchedMoreMenu = (e) => {
@@ -2169,12 +2145,14 @@ if (currentUser && db) {
             const existing = document.getElementById('mobileSchedMoreMenu');
             if (existing) { existing.remove(); return; }
             const dStr = window.SmartSchedUI?.getActiveDateStr?.() || getNowInputStrs().date;
+            const isClean = window.currentMapRole === 'clean';
+            const isIdMode = window.nonLocalDisplayMode === 'id';
             const isStation = (window.scheduleViewLayout || 'station') === 'station';
             const isCards = isStation && window.SmartSchedUI?.subView === 'cards';
             const isSingle = window.SmartSchedUI?.classicSingleDayMode !== false;
             const menu = document.createElement('div');
             menu.id = 'mobileSchedMoreMenu';
-            menu.className = 'fixed top-12 right-2 z-[10070] bg-white rounded-2xl shadow-2xl border border-slate-200 p-2 min-w-[200px] space-y-1 select-none';
+            menu.className = 'fixed top-12 right-2 z-[10070] bg-white rounded-2xl shadow-2xl border border-slate-200 p-2 min-w-[216px] max-h-[82vh] overflow-y-auto space-y-1 select-none';
             menu.onclick = (ev) => ev.stopPropagation();
             const close = "document.getElementById('mobileSchedMoreMenu')?.remove();";
             menu.innerHTML = `
@@ -2190,9 +2168,19 @@ if (currentUser && db) {
                 <div class="border-t border-slate-100 pt-1 space-y-0.5">
                     <button type="button" onclick="${close} window.saveGridSchedule();" class="w-full px-3 py-2 rounded-lg text-[12px] font-black text-emerald-700 hover:bg-emerald-50 text-left">儲存排班</button>
                     <button type="button" onclick="${close} window.SmartSched?.runLearnedAutoAssign('${dStr}');" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-indigo-700 hover:bg-indigo-50 text-left">AI 學習排班</button>
-                    <button type="button" onclick="${close} window.toggleDayCardActionMenu('${dStr}', event);" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">排班工具／匯出</button>
+                    <button type="button" onclick="event.stopPropagation(); ${close} window.toggleDayCardActionMenu('${dStr}', null);" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">排班工具／匯出</button>
                     <button type="button" onclick="${close} window.openMemberRosterModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">管理成員名單</button>
-                    <button type="button" onclick="${close} window.toggleSchedMoreSettingsMenu(event);" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">更多進階設定</button>
+                </div>
+                <div class="border-t border-slate-100 pt-1 space-y-0.5">
+                    ${!isClean ? `<button type="button" onclick="${close} window.openCsWeeklyRosterModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">7日班次更表</button>` : ''}
+                    <button type="button" onclick="${close} window.SchedLearning.openModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-indigo-700 hover:bg-indigo-50 text-left">數據學習洞察中心</button>
+                    <button type="button" onclick="${close} window.openPositionPriorityModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">優先度看板</button>
+                    <button type="button" onclick="${close} window.toggleNonLocalDisplayMode();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 flex items-center justify-between gap-2 text-left">
+                        <span>外地人顯示編號</span>
+                        <span class="w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${isIdMode ? 'bg-indigo-600 justify-end' : 'bg-slate-300 justify-start'}">
+                            <span class="w-3 h-3 rounded-full bg-white shadow-2xs block"></span>
+                        </span>
+                    </button>
                 </div>`;
             document.body.appendChild(menu);
             const onDoc = () => { menu.remove(); document.removeEventListener('click', onDoc); };
