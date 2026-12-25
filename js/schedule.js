@@ -4910,7 +4910,441 @@ if (cell) {
             document.body.insertAdjacentHTML('beforeend', modalHtml);
         };
 
+        window.MobileSchedUI = {
+            activeDateStr: '',
+            viewTab: 'station', // 'station' | 'person'
+            activeLocId: '',
+            activePerson: '',
+            quickBrushPerson: '',
+            personRangeStartIdx: null,
+
+            shouldUseMobileLayout() {
+                if (window._forceDesktopSchedOnMobile) return false;
+                return window.innerWidth < 768;
+            },
+
+            toggleDesktopFallback() {
+                window._forceDesktopSchedOnMobile = !window._forceDesktopSchedOnMobile;
+                window.renderScheduleManager(true);
+            },
+
+            getSlots(isCleanRole) {
+                if (isCleanRole) {
+                    return window.getCleanScheduleSlots ? window.getCleanScheduleSlots() : [];
+                }
+                return Array.from({ length: 15 }, (_, i) => ({
+                    start: `${pad(i + 7)}:00`,
+                    end: `${pad(i + 8)}:00`
+                }));
+            },
+
+            getSortedLocs(isCleanRole) {
+                if (!mapData || !mapData.points || Object.keys(mapData.points).length === 0) {
+                    mapData = { points: JSON.parse(JSON.stringify(isCleanRole ? defaultCleanMapPoints : defaultMapPoints)) };
+                }
+                const order = ['pt_8', 'pt_9', 'pt_3', 'pt_4', 'pt_5', 'pt_1', 'pt_2', 'pt_6', 'pt_7'];
+                return Object.entries(mapData.points || {}).sort(([a], [b]) => {
+                    const ia = order.indexOf(a) === -1 ? 999 : order.indexOf(a);
+                    const ib = order.indexOf(b) === -1 ? 999 : order.indexOf(b);
+                    return ia - ib;
+                });
+            },
+
+            getVisibleMembers(isCleanRole) {
+                const roleKey = isCleanRole ? 'clean' : 'cs';
+                const rawChecked = window.getCheckedDutyList ? window.getCheckedDutyList() : (window.activeDutyMembersFilter?.[roleKey] || teamMembers);
+                const checkedList = Array.isArray(rawChecked) ? rawChecked : [...teamMembers];
+                const isFilterOn = window.dutyFilterModeEnabled?.[roleKey] !== false;
+                return !isFilterOn ? [...teamMembers] : teamMembers.filter(m => checkedList.includes(m));
+            },
+
+            getCellNames(dStr, locId, start, end, daySchedules) {
+                const cKey = `${dStr}_${locId}_${start}_${end}`;
+                const domVals = window._tempGridValues || {};
+                if (domVals[cKey] !== undefined) {
+                    return String(domVals[cKey]).split('\n').map(s => s.trim()).filter(Boolean);
+                }
+                const [sH, sM] = start.split(':').map(Number);
+                const [eH, eM] = end.split(':').map(Number);
+                const sNum = sH * 60 + sM;
+                const eNum = eH * 60 + eM;
+                const names = [];
+                (daySchedules || []).forEach(s => {
+                    if (s.locationId === locId) {
+                        const [sh, sm] = s.start.split(':').map(Number);
+                        const [eh, em] = s.end.split(':').map(Number);
+                        if ((sh * 60 + sm) <= sNum && (eh * 60 + em) >= eNum) {
+                            if (!names.includes(s.name)) names.push(s.name);
+                        }
+                    }
+                });
+                return names;
+            },
+
+            setCellNames(dStr, locId, start, end, names) {
+                window._tempGridValues = window._tempGridValues || {};
+                const cKey = `${dStr}_${locId}_${start}_${end}`;
+                const cleanNames = names.map(s => s.trim()).filter(Boolean);
+                const rawVal = cleanNames.join('\n');
+                window._tempGridValues[cKey] = rawVal;
+                window._hasUnsavedGridEdits = true;
+                window.queueScheduleCellSync?.(dStr, locId, start, end, rawVal);
+            },
+
+            togglePersonInCell(dStr, locId, start, end, personName) {
+                const isCleanRole = window.currentMapRole === 'clean';
+                const multiStore = (isCleanRole ? cleanMultiDaySchedules : csMultiDaySchedules) || {};
+                const daySchedules = multiStore[dStr] || [];
+                const current = this.getCellNames(dStr, locId, start, end, daySchedules);
+                const exists = current.includes(personName);
+                const next = exists ? current.filter(n => n !== personName) : [...current, personName];
+                this.setCellNames(dStr, locId, start, end, next);
+                this.render();
+            },
+
+            handleStationSlotTap(dStr, locId, start, end) {
+                if (this.quickBrushPerson) {
+                    this.togglePersonInCell(dStr, locId, start, end, this.quickBrushPerson);
+                    return;
+                }
+                this.openPersonPickerSheet(dStr, locId, start, end);
+            },
+
+            openPersonPickerSheet(dStr, locId, start, end) {
+                const isCleanRole = window.currentMapRole === 'clean';
+                const multiStore = (isCleanRole ? cleanMultiDaySchedules : csMultiDaySchedules) || {};
+                const daySchedules = multiStore[dStr] || [];
+                const sortedLocs = this.getSortedLocs(isCleanRole);
+                const locObj = sortedLocs.find(([id]) => id === locId);
+                const locName = locObj?.[1]?.name || locId;
+                const current = this.getCellNames(dStr, locId, start, end, daySchedules);
+                const members = this.getVisibleMembers(isCleanRole);
+
+                const busyMap = {};
+                sortedLocs.forEach(([otherId, pt]) => {
+                    if (otherId === locId) return;
+                    const otherNames = this.getCellNames(dStr, otherId, start, end, daySchedules);
+                    otherNames.forEach(n => {
+                        busyMap[n] = pt?.name || otherId;
+                    });
+                });
+
+                const buttonsHtml = members.map(name => {
+                    const isSelected = current.includes(name);
+                    const busyLoc = busyMap[name];
+                    const gender = window.getMemberGender ? window.getMemberGender(name) : '';
+                    const genderCls = gender === '男' ? 'border-blue-300' : (gender === '女' ? 'border-rose-300' : 'border-slate-300');
+                    const activeCls = isSelected
+                        ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
+                        : `bg-white text-slate-800 ${genderCls} hover:bg-slate-50`;
+                    return `
+                        <button type="button" onclick="window.MobileSchedUI.togglePersonInCell('${dStr}','${locId}','${start}','${end}','${window.escAttr(name)}'); window.MobileSchedUI.openPersonPickerSheet('${dStr}','${locId}','${start}','${end}');"
+                            class="px-3 py-2.5 rounded-xl border text-xs font-black flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-all ${activeCls}">
+                            <span class="truncate max-w-full">${window.esc(name)}</span>
+                            ${busyLoc ? `<span class="text-[9px] font-bold ${isSelected ? 'text-indigo-100' : 'text-amber-600'} truncate max-w-full">${window.esc(busyLoc)}</span>` : ''}
+                        </button>`;
+                }).join('');
+
+                this.showBottomSheet(`
+                    <div class="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-200">
+                        <div>
+                            <div class="text-xs font-black text-slate-800">${window.esc(locName)}</div>
+                            <div class="text-[11px] font-mono font-bold text-indigo-600">${start} ~ ${end}（點選加入／移除）</div>
+                        </div>
+                        <button type="button" onclick="window.MobileSchedUI.closeBottomSheet()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-black">完成</button>
+                    </div>
+                    <div class="grid grid-cols-3 gap-2 max-h-[52dvh] overflow-y-auto pb-2">
+                        ${buttonsHtml || '<div class="col-span-3 text-center py-6 text-xs font-bold text-slate-400">目前無出勤人員</div>'}
+                    </div>
+                `);
+            },
+
+            openLocPickerSheet(dStr, personName, startIdx, endIdx) {
+                const isCleanRole = window.currentMapRole === 'clean';
+                const slots = this.getSlots(isCleanRole);
+                const sortedLocs = this.getSortedLocs(isCleanRole);
+                const sIdx = Math.min(startIdx, endIdx);
+                const eIdx = Math.max(startIdx, endIdx);
+                const rangeLabel = sIdx === eIdx
+                    ? `${slots[sIdx].start} ~ ${slots[sIdx].end}`
+                    : `${slots[sIdx].start} ~ ${slots[eIdx].end}（共 ${eIdx - sIdx + 1} 格）`;
+
+                const locButtons = sortedLocs.map(([locId, pt]) => {
+                    const label = pt?.name || locId;
+                    return `
+                        <button type="button" onclick="window.MobileSchedUI.assignPersonToRange('${dStr}','${window.escAttr(personName)}',${sIdx},${eIdx},'${locId}')"
+                            class="px-3 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-indigo-50 text-slate-800 text-xs font-black text-center active:scale-95 transition-all">
+                            ${window.esc(label)}
+                        </button>`;
+                }).join('');
+
+                this.showBottomSheet(`
+                    <div class="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-200">
+                        <div>
+                            <div class="text-xs font-black text-slate-800">${window.esc(personName)} 排班設定</div>
+                            <div class="text-[11px] font-mono font-bold text-indigo-600">${rangeLabel}</div>
+                        </div>
+                        <button type="button" onclick="window.MobileSchedUI.closeBottomSheet()" class="px-3 py-1.5 rounded-lg bg-slate-200 text-slate-700 text-xs font-black">取消</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 max-h-[50dvh] overflow-y-auto pb-2">
+                        ${locButtons}
+                        <button type="button" onclick="window.MobileSchedUI.assignPersonToRange('${dStr}','${window.escAttr(personName)}',${sIdx},${eIdx},'')"
+                            class="col-span-2 px-3 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-black text-center active:scale-95">
+                            清空此時段（設為未排／休息）
+                        </button>
+                    </div>
+                `);
+            },
+
+            assignPersonToRange(dStr, personName, sIdx, eIdx, targetLocId) {
+                const isCleanRole = window.currentMapRole === 'clean';
+                const multiStore = (isCleanRole ? cleanMultiDaySchedules : csMultiDaySchedules) || {};
+                const daySchedules = multiStore[dStr] || [];
+                const slots = this.getSlots(isCleanRole);
+                const sortedLocs = this.getSortedLocs(isCleanRole);
+
+                for (let i = sIdx; i <= eIdx; i++) {
+                    const slot = slots[i];
+                    if (!slot) continue;
+                    sortedLocs.forEach(([locId]) => {
+                        const cur = this.getCellNames(dStr, locId, slot.start, slot.end, daySchedules);
+                        if (locId === targetLocId) {
+                            if (!cur.includes(personName)) {
+                                this.setCellNames(dStr, locId, slot.start, slot.end, [...cur, personName]);
+                            }
+                        } else if (cur.includes(personName)) {
+                            this.setCellNames(dStr, locId, slot.start, slot.end, cur.filter(n => n !== personName));
+                        }
+                    });
+                }
+                this.personRangeStartIdx = null;
+                this.closeBottomSheet();
+                this.render();
+            },
+
+            openToolsSheet(dStr) {
+                this.showBottomSheet(`
+                    <div class="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-200">
+                        <div class="text-xs font-black text-slate-800">排班工具（${dStr}）</div>
+                        <button type="button" onclick="window.MobileSchedUI.closeBottomSheet()" class="px-3 py-1 rounded-lg bg-slate-200 text-slate-700 text-xs font-black">關閉</button>
+                    </div>
+                    <div class="grid grid-cols-1 gap-2 pb-2">
+                        <button type="button" onclick="window.MobileSchedUI.closeBottomSheet(); window.openMemberRosterModal();" class="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-black text-left flex items-center justify-between active:scale-98">
+                            <span>👥 管理人員名單與出勤</span><span class="text-slate-400">›</span>
+                        </button>
+                        <button type="button" onclick="window.MobileSchedUI.closeBottomSheet(); window.clearSingleDaySchedule('${dStr}');" class="w-full px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-black text-left flex items-center justify-between active:scale-98">
+                            <span>🗑️ 清空此日排班</span><span class="text-rose-400">›</span>
+                        </button>
+                        <button type="button" onclick="window.MobileSchedUI.closeBottomSheet(); window.MobileSchedUI.toggleDesktopFallback();" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 text-xs font-black text-left flex items-center justify-between active:scale-98">
+                            <span>🖥️ 切換為電腦版表格檢視</span><span class="text-slate-400">›</span>
+                        </button>
+                    </div>
+                `);
+            },
+
+            showBottomSheet(innerHtml) {
+                let sheet = document.getElementById('mobileSchedBottomSheet');
+                if (!sheet) {
+                    sheet = document.createElement('div');
+                    sheet.id = 'mobileSchedBottomSheet';
+                    sheet.className = 'fixed inset-0 z-[90] bg-black/40 flex items-end justify-center';
+                    sheet.onclick = (e) => {
+                        if (e.target === sheet) this.closeBottomSheet();
+                    };
+                    document.body.appendChild(sheet);
+                }
+                sheet.innerHTML = `
+                    <div class="w-full max-w-lg bg-[#f7f5f0] rounded-t-2xl p-3.5 shadow-2xl border-t border-slate-300" onclick="event.stopPropagation()">
+                        ${innerHtml}
+                    </div>`;
+                sheet.classList.remove('hidden');
+            },
+
+            closeBottomSheet() {
+                const sheet = document.getElementById('mobileSchedBottomSheet');
+                if (sheet) sheet.remove();
+            },
+
+            render() {
+                const list = $('scheduleManageList');
+                if (!list) return;
+
+                const modalEl = $('scheduleManageModal');
+                if (modalEl) modalEl.classList.add('!p-0');
+                const modalInnerCard = modalEl?.firstElementChild;
+                if (modalInnerCard) {
+                    modalInnerCard.classList.add('!w-screen', '!max-w-none', '!h-screen', '!max-h-none', '!rounded-none', '!border-0');
+                }
+
+                const isCleanRole = window.currentMapRole === 'clean';
+                const multiStore = (isCleanRole ? cleanMultiDaySchedules : csMultiDaySchedules) || {};
+                const fiveDays = window.get5DayScheduleDates();
+                if (!this.activeDateStr || !fiveDays.some(d => d.dateStr === this.activeDateStr)) {
+                    const todayObj = fiveDays.find(d => d.isToday) || fiveDays[0];
+                    this.activeDateStr = todayObj ? todayObj.dateStr : getNowInputStrs().date;
+                }
+                const dStr = this.activeDateStr;
+                const isToday = fiveDays.find(d => d.dateStr === dStr)?.isToday;
+                const daySchedules = multiStore[dStr] || [];
+                const sortedLocs = this.getSortedLocs(isCleanRole);
+                const slots = this.getSlots(isCleanRole);
+                const members = this.getVisibleMembers(isCleanRole);
+
+                if (!this.activeLocId || !sortedLocs.some(([id]) => id === this.activeLocId)) {
+                    this.activeLocId = sortedLocs[0]?.[0] || '';
+                }
+                if (!this.activePerson || !members.includes(this.activePerson)) {
+                    this.activePerson = members[0] || '';
+                }
+
+                const curTotalMins = window.getNow().getHours() * 60 + window.getNow().getMinutes();
+
+                const datePillsHtml = fiveDays.map(d => {
+                    const active = d.dateStr === dStr;
+                    return `
+                        <button type="button" onclick="window.MobileSchedUI.activeDateStr='${d.dateStr}'; window.MobileSchedUI.personRangeStartIdx=null; window.MobileSchedUI.render();"
+                            class="px-2.5 py-1.5 rounded-xl text-[11px] font-black whitespace-nowrap shrink-0 border transition-all active:scale-95 ${active ? 'bg-slate-800 text-white border-slate-900 shadow-xs' : 'bg-white text-slate-600 border-slate-300'}">
+                            ${d.relLabel} <span class="font-mono text-[10px] opacity-80">${d.dateStr.slice(5)}</span>
+                        </button>`;
+                }).join('');
+
+                let bodyHtml = '';
+                if (this.viewTab === 'station') {
+                    const locTabsHtml = sortedLocs.map(([locId, pt]) => {
+                        const active = locId === this.activeLocId;
+                        return `
+                            <button type="button" onclick="window.MobileSchedUI.activeLocId='${locId}'; window.MobileSchedUI.render();"
+                                class="px-3 py-1.5 rounded-xl text-xs font-black whitespace-nowrap shrink-0 border transition-all active:scale-95 ${active ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs' : 'bg-white text-slate-700 border-slate-300'}">
+                                ${window.esc(pt?.name || locId)}
+                            </button>`;
+                    }).join('');
+
+                    const slotRowsHtml = slots.map(slot => {
+                        const [sH, sM] = slot.start.split(':').map(Number);
+                        const [eH, eM] = slot.end.split(':').map(Number);
+                        const isNow = isToday && curTotalMins >= (sH * 60 + sM) && curTotalMins < (eH * 60 + eM);
+                        const names = this.getCellNames(dStr, this.activeLocId, slot.start, slot.end, daySchedules);
+                        const badges = names.length
+                            ? names.map(n => `<span class="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-black">${window.esc(n)}</span>`).join('')
+                            : `<span class="text-[11px] font-bold text-slate-400">點選排入人員</span>`;
+                        return `
+                            <button type="button" onclick="window.MobileSchedUI.handleStationSlotTap('${dStr}','${this.activeLocId}','${slot.start}','${slot.end}')"
+                                class="w-full px-3 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 active:scale-[0.99] transition-all ${isNow ? 'bg-sky-50 border-sky-400 shadow-xs' : 'bg-white border-slate-200'}">
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                    ${isNow ? '<span class="w-2 h-2 rounded-full bg-sky-500"></span>' : ''}
+                                    <span class="font-mono text-xs font-black ${isNow ? 'text-sky-800' : 'text-slate-700'}">${slot.start}~${slot.end}</span>
+                                </div>
+                                <div class="flex flex-wrap justify-end gap-1">${badges}</div>
+                            </button>`;
+                    }).join('');
+
+                    const brushHtml = members.map(n => {
+                        const active = this.quickBrushPerson === n;
+                        return `
+                            <button type="button" onclick="window.MobileSchedUI.quickBrushPerson = (window.MobileSchedUI.quickBrushPerson === '${window.escAttr(n)}' ? '' : '${window.escAttr(n)}'); window.MobileSchedUI.render();"
+                                class="px-2.5 py-1.5 rounded-xl text-xs font-black whitespace-nowrap shrink-0 border transition-all active:scale-95 ${active ? 'bg-amber-500 text-white border-amber-600 shadow-xs' : 'bg-white text-slate-700 border-slate-300'}">
+                                ${window.esc(n)}
+                            </button>`;
+                    }).join('');
+
+                    bodyHtml = `
+                        <div class="px-2.5 py-2 bg-[#f7f5f0] border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto scrollbar-hide shrink-0">
+                            ${locTabsHtml}
+                        </div>
+                        <div class="flex-1 overflow-y-auto p-2.5 space-y-2">
+                            ${slotRowsHtml}
+                        </div>
+                        <div class="shrink-0 bg-white border-t border-slate-300 px-2.5 py-2">
+                            <div class="text-[10px] font-black text-slate-500 mb-1.5 flex items-center justify-between">
+                                <span>⚡ 快速選員連點（點人後直接點上方時段）</span>
+                                ${this.quickBrushPerson ? `<button type="button" onclick="window.MobileSchedUI.quickBrushPerson=''; window.MobileSchedUI.render();" class="text-rose-600">取消選取</button>` : ''}
+                            </div>
+                            <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-hide pb-0.5">
+                                ${brushHtml}
+                            </div>
+                        </div>`;
+                } else {
+                    const personTabsHtml = members.map(n => {
+                        const active = n === this.activePerson;
+                        return `
+                            <button type="button" onclick="window.MobileSchedUI.activePerson='${window.escAttr(n)}'; window.MobileSchedUI.personRangeStartIdx=null; window.MobileSchedUI.render();"
+                                class="px-3 py-1.5 rounded-xl text-xs font-black whitespace-nowrap shrink-0 border transition-all active:scale-95 ${active ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs' : 'bg-white text-slate-700 border-slate-300'}">
+                                ${window.esc(n)}
+                            </button>`;
+                    }).join('');
+
+                    const personSlotsHtml = slots.map((slot, idx) => {
+                        const [sH, sM] = slot.start.split(':').map(Number);
+                        const [eH, eM] = slot.end.split(':').map(Number);
+                        const isNow = isToday && curTotalMins >= (sH * 60 + sM) && curTotalMins < (eH * 60 + eM);
+                        const assignedLocs = [];
+                        sortedLocs.forEach(([locId, pt]) => {
+                            const names = this.getCellNames(dStr, locId, slot.start, slot.end, daySchedules);
+                            if (names.includes(this.activePerson)) assignedLocs.push(pt?.name || locId);
+                        });
+                        const isRangeStart = this.personRangeStartIdx === idx;
+                        const statusHtml = assignedLocs.length
+                            ? assignedLocs.map(l => `<span class="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-black">${window.esc(l)}</span>`).join('')
+                            : `<span class="text-[11px] font-bold text-slate-400">未排／休息</span>`;
+                        return `
+                            <div class="w-full px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 ${isRangeStart ? 'bg-amber-50 border-amber-400' : (isNow ? 'bg-sky-50 border-sky-400' : 'bg-white border-slate-200')}">
+                                <button type="button" onclick="window.MobileSchedUI.openLocPickerSheet('${dStr}','${window.escAttr(this.activePerson)}',${this.personRangeStartIdx !== null ? this.personRangeStartIdx : idx},${idx})"
+                                    class="flex-1 flex items-center justify-between gap-2 text-left active:scale-[0.99]">
+                                    <span class="font-mono text-xs font-black text-slate-700">${slot.start}~${slot.end}</span>
+                                    <div class="flex flex-wrap justify-end gap-1">${statusHtml}</div>
+                                </button>
+                                <button type="button" onclick="window.MobileSchedUI.personRangeStartIdx = (window.MobileSchedUI.personRangeStartIdx === ${idx} ? null : ${idx}); window.MobileSchedUI.render();"
+                                    class="px-2 py-1 rounded-lg text-[10px] font-black border shrink-0 ${isRangeStart ? 'bg-amber-500 text-white border-amber-600' : 'bg-slate-100 text-slate-600 border-slate-200'}">
+                                    ${isRangeStart ? '起點' : '連選'}
+                                </button>
+                            </div>`;
+                    }).join('');
+
+                    bodyHtml = `
+                        <div class="px-2.5 py-2 bg-[#f7f5f0] border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto scrollbar-hide shrink-0">
+                            ${personTabsHtml}
+                        </div>
+                        <div class="flex-1 overflow-y-auto p-2.5 space-y-2">
+                            ${personSlotsHtml}
+                        </div>`;
+                }
+
+                list.innerHTML = `
+                    <div class="relative flex flex-col flex-1 min-h-0 w-full h-full overflow-hidden bg-[#f4f1ea]">
+                        <div class="shrink-0 px-2.5 py-2 bg-[#f7f5f0] border-b border-[#d5cfc2] flex items-center justify-between gap-1.5">
+                            <div class="inline-flex items-center bg-slate-200/80 p-0.5 rounded-lg border border-slate-300 shrink-0">
+                                <button type="button" onclick="window.toggleMapRoleMode('cs'); window.MobileSchedUI.render();" class="px-2.5 py-1 rounded-md text-xs font-black ${!isCleanRole ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600'}">客服</button>
+                                <button type="button" onclick="window.toggleMapRoleMode('clean'); window.MobileSchedUI.render();" class="px-2.5 py-1 rounded-md text-xs font-black ${isCleanRole ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-600'}">清潔</button>
+                            </div>
+                            <span id="schedLiveSyncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border bg-emerald-50 text-emerald-700 border-emerald-200 whitespace-nowrap shrink-0"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span><span>即時協作</span></span>
+                            <div class="flex items-center gap-1.5 ml-auto">
+                                <button type="button" onclick="window.saveGridSchedule()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-black shadow-xs active:scale-95">儲存</button>
+                                <button type="button" onclick="window.closeScheduleManager()" class="p-1.5 rounded-full bg-white border border-slate-300 text-slate-600 active:scale-95"><i data-lucide="x" class="w-4 h-4"></i></button>
+                            </div>
+                        </div>
+
+                        <div class="shrink-0 px-2.5 py-1.5 bg-white border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto scrollbar-hide">
+                            ${datePillsHtml}
+                            <button type="button" onclick="window.MobileSchedUI.openToolsSheet('${dStr}')" class="ml-auto px-2.5 py-1.5 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 text-[11px] font-black whitespace-nowrap shrink-0">⋯ 工具</button>
+                        </div>
+
+                        <div class="shrink-0 px-2.5 py-1.5 bg-[#f7f5f0] border-b border-slate-200 grid grid-cols-2 gap-1.5">
+                            <button type="button" onclick="window.MobileSchedUI.viewTab='station'; window.MobileSchedUI.render();" class="py-1.5 rounded-xl text-xs font-black border ${this.viewTab === 'station' ? 'bg-slate-800 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-300'}">📍 按崗位排班</button>
+                            <button type="button" onclick="window.MobileSchedUI.viewTab='person'; window.MobileSchedUI.render();" class="py-1.5 rounded-xl text-xs font-black border ${this.viewTab === 'person' ? 'bg-slate-800 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-300'}">👤 按人員排班</button>
+                        </div>
+
+                        ${bodyHtml}
+                    </div>`;
+
+                if (window.lucide) lucide.createIcons({ root: $('scheduleManageModal') });
+            }
+        };
+
         window.renderScheduleManager = (skipDomCapture = false) => {
+            if (window.MobileSchedUI?.shouldUseMobileLayout()) {
+                window.MobileSchedUI.render();
+                return;
+            }
             window.ensureScheduleScrollbarStyle();
             const list = $('scheduleManageList');
             if (!list) return;

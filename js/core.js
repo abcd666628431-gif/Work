@@ -3679,6 +3679,7 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
             syncConfig('duty_filter', { filter: window.activeDutyMembersFilter });
             window.renderMemberRosterListsOnly();
             window.updateRosterHeaderButtonsUI();
+            if (window.lucide) lucide.createIcons({ root: modal });
             if ($('scheduleManageModal')?.classList.contains('flex')) {
                 window.renderScheduleManager();
             }
@@ -4264,7 +4265,11 @@ if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !==
                                 <i data-lucide="users" class="w-4 h-4"></i>
                             </div>
                             <h3 class="font-black text-sm text-slate-800 flex items-center gap-1.5 flex-wrap">
-                                人員名單 (${isClean ? '清潔' : '客服'})
+                                人員名單
+                                <div class="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                                    <button type="button" onclick="if(window.currentMapRole!=='cs'){window.toggleMapRoleMode('cs');window.renderMemberRosterModal();}" class="px-2 py-0.5 rounded-md text-[11px] font-black transition-all ${!isClean ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-500 hover:text-slate-700'}">客服</button>
+                                    <button type="button" onclick="if(window.currentMapRole!=='clean'){window.toggleMapRoleMode('clean');window.renderMemberRosterModal();}" class="px-2 py-0.5 rounded-md text-[11px] font-black transition-all ${isClean ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-500 hover:text-slate-700'}">清潔</button>
+                                </div>
                                 <span id="rosterDutySummary" class="text-[11px] font-bold px-2 py-0.2 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"></span>
                             </h3>
                         </div>
@@ -4284,9 +4289,9 @@ ${isClean ? `
                     </header>
 
                     <div class="px-3.5 py-2 bg-white border-b border-slate-200 shrink-0">
-                        <div class="relative flex items-center">
+                        <div class="relative flex items-center w-48">
                             <i data-lucide="search" class="absolute left-3 w-4 h-4 text-slate-400"></i>
-<input type="text" id="rosterSearchInput" value="${window.escAttr(window._rosterSearchQuery || '')}" oninput="window.filterMemberRosterSearch(this.value)" placeholder="搜尋人員姓名或員工編號 (例如: EH0047)..." class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-8 py-1.5 text-xs font-bold text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none">
+<input type="text" id="rosterSearchInput" value="${window.escAttr(window._rosterSearchQuery || '')}" oninput="window.filterMemberRosterSearch(this.value)" placeholder="搜尋姓名或編號..." class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-8 py-1.5 text-xs font-bold text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none">
                             <button type="button" onclick="document.getElementById('rosterSearchInput').value=''; window.filterMemberRosterSearch('');" class="absolute right-2 text-slate-400 hover:text-slate-600 p-1">
                                 <i data-lucide="x" class="w-3.5 h-3.5"></i>
                             </button>
@@ -4333,6 +4338,7 @@ ${isClean ? `
             `;
             window.renderMemberRosterListsOnly();
             window.updateRosterHeaderButtonsUI();
+            if (window.lucide) lucide.createIcons({ root: modal });
         };
 
         window.refreshScheduleOverlapHighlights = () => {
