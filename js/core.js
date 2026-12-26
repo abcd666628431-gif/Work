@@ -3248,6 +3248,7 @@ window.tempModalTabVisibility = {};
             'pt_1': { name: '客服室', x: 50, y: 16 }, 'pt_2': { name: '一樓大清點', x: 0, y: 0 },
             'pt_3': { name: '花園仔', x: 27.5, y: 64 }, 'pt_4': { name: '魚檔', x: 72.5, y: 64 },
             'pt_5': { name: '整體巡邏', x: 50, y: 88 }, 'pt_6': { name: '地面層 大清點', x: 0, y: 0 },
+            'pt_10': { name: '活動', x: 0, y: 0 },
             'pt_7': { name: '休息中', x: 0, y: 0 }
         };
 const defaultCleanMapPoints = {
@@ -4923,6 +4924,7 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
             if ($('scheduleManageModal')?.classList.contains('flex') && typeof window.renderScheduleManager === 'function') {
                 window.renderScheduleManager(true);
             }
+            window.SmartSchedUI?.refreshLeftDrawerOnly?.();
         };
 
         window.calcAndSaveFixedShift = (memberName, shouldSave = false) => {
@@ -5668,6 +5670,7 @@ $('mapCsLayer')?.classList.toggle('hidden', isClean);
             $('mapMyDutyBtn')?.classList.toggle('hidden', isClean);
 
             $('station-pt_2')?.classList.toggle('hidden', isClean);
+            $('station-pt_10')?.classList.toggle('hidden', isClean);
             const pt6Station = $('station-pt_6');
             const pt6Title = $('stationPt6Title');
             const restStation = $('station-pt_7');

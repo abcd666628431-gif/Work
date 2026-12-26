@@ -5323,7 +5323,7 @@
                             } else if (curR) { restRanges.push(curR); curR = null; }
                         });
                         if (curR) restRanges.push(curR);
-                        patches.push({ cardEl, canon, sum, restRanges });
+                        patches.push({ cardEl, canon, sw, sum, restRanges });
                     }
                     if (canPatchAll) {
                         const compEl = drawerInner.querySelector('[data-drawer-complete-badge]');
@@ -5339,24 +5339,44 @@
                             if (todoBtn.textContent !== nextTodoTxt) todoBtn.textContent = nextTodoTxt;
                         }
                         const restSvgIcon = '<svg class="w-2.5 h-2.5 shrink-0 opacity-80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/></svg>';
-                        patches.forEach(({ cardEl, canon, sum, restRanges }) => {
+                        patches.forEach(({ cardEl, canon, sw, sum, restRanges }) => {
                             const safeNameAttr = window.jsAttr(canon);
                             const workH = parseFloat(((sum.workMins || 0) / 60).toFixed(1));
                             const restH = parseFloat(((sum.restMins || 0) / 60).toFixed(1));
                             const tgtH = parseFloat(((sum.targetRestMins || 0) / 60).toFixed(1));
-                            let statusHtml = '';
-                            if (sum.isOff) statusHtml = '<span class="px-1 py-0 rounded bg-slate-200/90 text-slate-600 text-[8px] font-black leading-[13px]">例休</span>';
-                            else if (sum.status === 'ok') statusHtml = `<span class="px-1 py-0 rounded bg-emerald-100/85 text-emerald-900 text-[8px] font-mono font-black leading-[13px]">上${workH}h·休${restH}h✓</span>`;
-                            else if (sum.status === 'conflict') statusHtml = `<span class="px-1 py-0 rounded bg-rose-100 text-rose-700 text-[8px] font-black leading-[13px]">⚠️衝突</span>`;
-                            else if (sum.status === 'lack_rest') {
+                            let dotCls = 'bg-rose-500', statusHtml = '';
+                            if (sum.isOff) {
+                                dotCls = '';
+                                statusHtml = '<span class="px-1 py-0 rounded bg-slate-200/90 text-slate-600 text-[8px] font-black leading-[13px]">例休</span>';
+                            } else if (sum.status === 'ok') {
+                                dotCls = 'bg-emerald-600/80';
+                                statusHtml = `<span class="px-1 py-0 rounded bg-emerald-100/85 text-emerald-900 text-[8px] font-mono font-black leading-[13px]">上${workH}h·休${restH}h✓</span>`;
+                            } else if (sum.status === 'conflict') {
+                                statusHtml = `<span class="px-1 py-0 rounded bg-rose-100 text-rose-700 text-[8px] font-black leading-[13px]">⚠️衝突</span>`;
+                            } else if (sum.status === 'lack_rest') {
                                 const lackH = parseFloat(Math.max(0, tgtH - restH).toFixed(1));
                                 statusHtml = `<span class="px-1 py-0 rounded bg-rose-100 text-rose-700 text-[8px] font-mono font-black leading-[13px]">少休${lackH}h</span><button type="button" onclick="event.stopPropagation(); window.SmartSched.autoFillMemberRest('${dStr}', '${safeNameAttr}')" class="px-1 py-0 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[8px] font-black leading-[13px] active:scale-95">補休</button>`;
                             } else if (sum.status === 'over_rest') {
                                 const overH = parseFloat(Math.max(0, restH - tgtH).toFixed(1));
+                                dotCls = 'bg-amber-400';
                                 statusHtml = `<span class="px-1 py-0 rounded bg-amber-100 text-amber-800 text-[8px] font-mono font-black leading-[13px]">多休${overH}h</span>`;
                             } else {
                                 const restTxt = tgtH > 0 ? `休${restH}/${tgtH}h` : `休${restH}h`;
                                 statusHtml = `<span class="px-1 py-0 rounded bg-rose-100/85 text-rose-700 text-[8px] font-mono font-black leading-[13px]">漏${sum.missingCount}·${restTxt}</span>` + (sum.isRestLack ? `<button type="button" onclick="event.stopPropagation(); window.SmartSched.autoFillMemberRest('${dStr}', '${safeNameAttr}')" class="px-1 py-0 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[8px] font-black leading-[13px] active:scale-95">補休</button>` : '');
+                            }
+                            const dotEl = cardEl.querySelector('[data-smart-person-dot="1"]');
+                            if (dotEl) {
+                                const zCls = isClean ? 'z-20' : 'z-10';
+                                const nextDotCls = dotCls
+                                    ? `absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${dotCls} border border-white ${zCls} pointer-events-none`
+                                    : `hidden`;
+                                if (dotEl.className !== nextDotCls) dotEl.className = nextDotCls;
+                            }
+                            const shiftEl = cardEl.querySelector('[data-smart-person-shift="1"]');
+                            if (shiftEl && sw) {
+                                const nextLabel = String(sw.label || '');
+                                if (shiftEl.textContent !== nextLabel) shiftEl.textContent = nextLabel;
+                                if (shiftEl.title !== nextLabel) shiftEl.title = nextLabel;
                             }
                             const stHost = cardEl.querySelector('[data-smart-person-status]');
                             if (stHost && stHost.dataset.stSig !== statusHtml) {
@@ -5835,7 +5855,7 @@
                                     wrapExtra: 'sched-avatar-trigger cursor-pointer',
                                     attrs: `draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" title="點擊進入個人資料"`,
                                     overlayHtml: `<div class="sched-avatar-hover-mask"><svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></div>`,
-                                    badgeHtml: dotCls ? `<span class="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${dotCls} border border-white z-20 pointer-events-none"></span>` : ''
+                                    badgeHtml: `<span data-smart-person-dot="1" class="${dotCls ? `absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${dotCls} border border-white z-20 pointer-events-none` : 'hidden'}"></span>`
                                 })
                                 : `<div draggable="false" onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); window.openMemberProfilePopup('${safeNameAttr}', '成員資料')" class="sched-avatar-trigger shrink-0 cursor-pointer" title="點擊進入個人資料">
                                     <div class="relative w-6 h-6 rounded-full overflow-hidden border-[1.5px] ${sel ? 'border-indigo-600' : ringCls}">
@@ -5846,7 +5866,7 @@
                                             <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
                                         </div>
                                     </div>
-                                    ${dotCls ? `<span class="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${dotCls} border border-white z-10 pointer-events-none"></span>` : ''}
+                                    <span data-smart-person-dot="1" class="${dotCls ? `absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${dotCls} border border-white z-10 pointer-events-none` : 'hidden'}"></span>
                                 </div>`}
                             <div class="min-w-0 flex-1 leading-none">
                                 <div class="flex items-center justify-between gap-1 leading-[13px]">
@@ -5858,7 +5878,7 @@
                                 </div>
                                 <div data-drawer-detail-block="1" class="flex items-center justify-between gap-1 mt-[1.5px] leading-[13px] whitespace-nowrap">
                                     <div class="flex items-center gap-1 min-w-0 overflow-hidden">
-                                        <span class="text-[8px] font-mono font-bold text-slate-600 truncate" title="${window.escAttr(sw.label)}">${window.esc(sw.label)}</span>
+                                        <span data-smart-person-shift="1" class="text-[8px] font-mono font-bold text-slate-600 truncate" title="${window.escAttr(sw.label)}">${window.esc(sw.label)}</span>
                                         <span data-smart-person-rest class="inline-flex items-center shrink-0">${restChipHtml}</span>
                                     </div>
                                     <span data-smart-person-status="${window.escAttr(canon)}" class="inline-flex items-center gap-0.5 shrink-0">${statusHtml}</span>

@@ -52,9 +52,9 @@ window.buildGenderDefaultAvatarSvg = (isMale) => {
             }
             if (sizeMode === 'ext') {
                 return `
-                    <div class="relative flex items-center justify-center my-0.5 shrink-0">
-                        <div class="absolute w-[35px] h-[35px] sm:w-[39px] sm:h-[39px] rounded-full ${haloCls} pointer-events-none z-0"></div>
-                        <div class="relative w-[31px] h-[31px] sm:w-[35px] sm:h-[35px] ${bgCls} rounded-full border-2 border-white shadow-md z-10 flex items-center justify-center overflow-hidden">
+                    <div class="relative flex items-center justify-center my-0 shrink-0">
+                        <div class="absolute w-[30px] h-[30px] sm:w-[33px] sm:h-[33px] rounded-full ${haloCls} pointer-events-none z-0"></div>
+                        <div class="relative w-[26px] h-[26px] sm:w-[29px] sm:h-[29px] ${bgCls} rounded-full border-[1.5px] border-white shadow-sm z-10 flex items-center justify-center overflow-hidden">
                             ${innerHtml}
                         </div>
                     </div>`;
@@ -259,13 +259,19 @@ window.updateMapSimulation = () => {
                 };
             };
 
-['pt_2', 'pt_6', 'pt_7'].forEach(locId => {
+const actCard = $('station-pt_10');
+if (actCard) {
+    const showActStation = (window.currentMapRole !== 'clean') && mergedSchedules.some(s => s && s.locationId === 'pt_10');
+    actCard.classList.toggle('hidden', !showActStation);
+}
+
+['pt_2', 'pt_6', 'pt_10', 'pt_7'].forEach(locId => {
                 const names = locGroups[locId] || [], incoming = incomingMembers[locId] || [];
                 const card = $(`station-${locId}`);
                 const isCleanRole = window.currentMapRole === 'clean';
                 if (card) {
                     let box = card.querySelector('.ext-members-box') || document.createElement('div');
-                    if (!box.parentNode) { box.className = 'ext-members-box flex flex-wrap items-end justify-center gap-1.5 -mt-1 pt-0'; card.appendChild(box); }
+                    if (!box.parentNode) { box.className = 'ext-members-box flex flex-wrap items-end justify-center gap-y-1.5 gap-x-1 mt-0.5 pt-0'; card.appendChild(box); }
 
                     const nameMetas = names.map((n, idx) => {
                         const prof = window.getMemberProfile ? window.getMemberProfile(n) : {};
@@ -292,10 +298,13 @@ window.updateMapSimulation = () => {
                         if (!isCleanRole) {
                             nameMetas.forEach(({ n, cd }) => {
                                 const safeN = window.jsAttr(n);
-                                nextBoxHtml += `<div data-map-person="${window.escAttr(n)}" data-map-loc="${locId}" class="map-ext-person-chip flex flex-col items-center justify-center m-0.5 pointer-events-none select-none"><div class="flex flex-col items-center -space-y-[1px] mb-1">${cd.html}<div class="bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded-md shadow-sm whitespace-nowrap tracking-wider border border-white/80 flex items-center"><i data-lucide="user" class="w-3 h-3 mr-1 text-white"></i>${window.esc(n)}</div></div><div data-map-dot="1" onmouseenter="window.showMapMemberRoute('${safeN}', false, event)" onmousemove="window.updateMapRouteCursorPos(event)" onmouseleave="window.hideMapMemberRoute(false)" onclick="event.stopPropagation(); window.toggleMapMemberRoutePin('${safeN}', event)" class="p-[3px] rounded-full inline-flex items-center justify-center pointer-events-auto cursor-pointer"><div class="w-5 h-5 bg-blue-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center pointer-events-none"><i data-lucide="user" class="w-3 h-3 text-white pointer-events-none"></i></div></div></div>`;
+                                const csUserSvgSm = '<svg class="w-2.5 h-2.5 mr-0.5 text-white shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+                                const csUserSvgDot = '<svg class="w-2.5 h-2.5 text-white pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+                                nextBoxHtml += `<div data-map-person="${window.escAttr(n)}" data-map-loc="${locId}" class="map-ext-person-chip flex flex-col items-center justify-center my-0 mx-0.5 pointer-events-none select-none"><div class="flex flex-col items-center -space-y-[1px] mb-0.5">${cd.html}<div class="bg-blue-600 text-white text-[10.5px] font-bold px-1.5 py-[1px] rounded-md shadow-sm whitespace-nowrap tracking-wider border border-white/80 flex items-center">${csUserSvgSm}${window.esc(n)}</div></div><div data-map-dot="1" onmouseenter="window.showMapMemberRoute('${safeN}', false, event)" onmousemove="window.updateMapRouteCursorPos(event)" onmouseleave="window.hideMapMemberRoute(false)" onclick="event.stopPropagation(); window.toggleMapMemberRoutePin('${safeN}', event)" class="p-[1px] rounded-full inline-flex items-center justify-center pointer-events-auto cursor-pointer"><div class="w-4 h-4 bg-blue-500 rounded-full border-[1.5px] border-white shadow-sm flex items-center justify-center pointer-events-none">${csUserSvgDot}</div></div></div>`;
                             });
                             if (names.length === 0) {
-                                incoming.forEach(n => { nextBoxHtml += `<div class="flex flex-col items-center justify-center m-0.5"><div class="bg-white border-2 border-orange-500 text-orange-500 text-xs font-black px-2 py-0.5 rounded-md shadow-sm whitespace-nowrap mb-1 tracking-wider">頂-${window.esc(n)}</div><div class="w-5 h-5 bg-amber-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center"><i data-lucide="user" class="w-3 h-3 text-white"></i></div></div>`; });
+                                const csUserSvgInc = '<svg class="w-2.5 h-2.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+                                incoming.forEach(n => { nextBoxHtml += `<div class="flex flex-col items-center justify-center my-0 mx-0.5"><div class="bg-white border-2 border-orange-500 text-orange-500 text-[10.5px] font-black px-1.5 py-[1px] rounded-md shadow-sm whitespace-nowrap mb-0.5 tracking-wider">頂-${window.esc(n)}</div><div class="w-4 h-4 bg-amber-500 rounded-full border-[1.5px] border-white shadow-sm flex items-center justify-center">${csUserSvgInc}</div></div>`; });
                             }
                         } else {
                             nameMetas.forEach(({ n, prof, cd }) => {
@@ -303,15 +312,15 @@ window.updateMapSimulation = () => {
                                 const safeN = window.jsAttr(n);
 
                                 nextBoxHtml += `
-                                    <div data-map-person="${window.escAttr(n)}" data-map-loc="${locId}" class="map-ext-person-chip flex flex-col items-center justify-center m-0.5 pointer-events-none group max-w-full">
-                                        <div class="flex flex-col items-center -space-y-[1px] mb-0.5">
+                                    <div data-map-person="${window.escAttr(n)}" data-map-loc="${locId}" class="map-ext-person-chip flex flex-col items-center justify-center my-0 mx-0.5 pointer-events-none group max-w-full">
+                                        <div class="flex flex-col items-center -space-y-[1px] mb-0">
                                             ${cd.html}
-                                            <div class="bg-slate-900/90 text-white px-1.5 py-0.5 rounded-md shadow-md max-w-full tracking-wider border border-white/80 flex flex-col items-center justify-center text-center">
-                                                <span class="text-[9.5px] font-black leading-tight truncate max-w-[68px]">${window.esc(n)}</span>
-                                                ${hasUniqueId ? `<span class="text-amber-300 font-mono text-[7.5px] font-bold leading-none mt-0.5 truncate max-w-[68px]">${window.esc(prof.id.trim())}</span>` : ''}
+                                            <div class="bg-slate-900/90 text-white px-1 py-[1px] rounded-md shadow-sm max-w-full tracking-wider border border-white/80 flex flex-col items-center justify-center text-center">
+                                                <span class="text-[8.5px] font-black leading-tight truncate max-w-[64px]">${window.esc(n)}</span>
+                                                ${hasUniqueId ? `<span class="text-amber-300 font-mono text-[7px] font-bold leading-none mt-[1px] truncate max-w-[64px]">${window.esc(prof.id.trim())}</span>` : ''}
                                             </div>
                                         </div>
-                                        <div data-map-dot="1" onmouseenter="window.showMapMemberRoute('${safeN}', false, event)" onmousemove="window.updateMapRouteCursorPos(event)" onmouseleave="window.hideMapMemberRoute(false)" onclick="event.stopPropagation(); window.handleCleanMapMemberTap('${safeN}', '外圍站點', event)" class="p-[3px] inline-flex items-center justify-center rounded-full pointer-events-auto cursor-pointer active:scale-95 transition-transform">${window.buildMapAvatarHtml(n, 'ext')}</div>
+                                        <div data-map-dot="1" onmouseenter="window.showMapMemberRoute('${safeN}', false, event)" onmousemove="window.updateMapRouteCursorPos(event)" onmouseleave="window.hideMapMemberRoute(false)" onclick="event.stopPropagation(); window.handleCleanMapMemberTap('${safeN}', '外圍站點', event)" class="p-[1px] inline-flex items-center justify-center rounded-full pointer-events-auto cursor-pointer active:scale-95 transition-transform">${window.buildMapAvatarHtml(n, 'ext')}</div>
                                     </div>`;
                             });
 
@@ -321,8 +330,8 @@ window.updateMapSimulation = () => {
                                     const hasUniqueId = profile.id && profile.id.trim() !== '' && profile.id.trim().toUpperCase() !== n.trim().toUpperCase();
 
                                     nextBoxHtml += `
-                                        <div onclick="window.openMemberProfilePopup('${window.jsAttr(n)}', '外圍站點')" class="flex flex-col items-center justify-center m-0.5 cursor-pointer active:scale-95 transition-transform group max-w-full">
-                                            <div class="bg-white border-2 border-orange-500 text-orange-500 px-1.5 py-0.5 rounded-md shadow-md max-w-full mb-0.5 tracking-wider flex flex-col items-center justify-center text-center">
+                                        <div onclick="window.openMemberProfilePopup('${window.jsAttr(n)}', '外圍站點')" class="flex flex-col items-center justify-center my-0 mx-0.5 cursor-pointer active:scale-95 transition-transform group max-w-full">
+                                            <div class="bg-white border-2 border-orange-500 text-orange-500 px-1.5 py-0.5 rounded-md shadow-md max-w-full mb-0 tracking-wider flex flex-col items-center justify-center text-center">
                                                 <span class="text-[9.5px] font-black leading-tight truncate max-w-[68px]">頂-${window.esc(n)}</span>${hasUniqueId ? `<span class="text-orange-400 font-mono text-[7.5px] font-bold leading-none mt-0.5 truncate max-w-[68px]">${window.esc(profile.id.trim())}</span>` : ''}
                                             </div>
                                             ${window.buildMapAvatarHtml(n, 'ext')}
@@ -484,7 +493,7 @@ window.updateMapSimulation = () => {
             
             const allLocKeys = Array.from(new Set([...Object.keys(locGroups), ...Object.keys(incomingMembers)]));
             allLocKeys.forEach(locId => {
-                if (['pt_2', 'pt_6', 'pt_7'].includes(locId) || !mapData.points[locId]) return;
+                if (['pt_2', 'pt_6', 'pt_10', 'pt_7'].includes(locId) || !mapData.points[locId]) return;
                 const loc = mapData.points[locId], names = locGroups[locId] || [], incoming = incomingMembers[locId] || [];
 
                 names.forEach((name, idx) => {
@@ -505,7 +514,9 @@ if (!isCleanRole) {
                                 if (cdSpan && cdSpan.textContent !== cdMeta.timeStr) cdSpan.textContent = cdMeta.timeStr;
                             }
                         } else {
-                            const nextCsHtml = `<div class="flex flex-col items-center justify-end ${floatCls} pointer-events-none" style="animation-delay:${floatDelay};"><div class="flex flex-col items-center -space-y-[1px] mb-1 pointer-events-none">${topStackHtml}<div class="bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded-md shadow-lg whitespace-nowrap tracking-wider border border-white/80 flex items-center"><i data-lucide="user" class="w-3 h-3 mr-1 text-white"></i>${window.esc(name)}</div></div><div class="relative flex items-center justify-center pointer-events-none"><div data-map-dot="1" class="p-[3px] rounded-full z-10 relative inline-flex items-center justify-center pointer-events-auto cursor-pointer"><div class="w-5 h-5 bg-blue-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center pointer-events-none"><i data-lucide="user" class="w-3 h-3 text-white pointer-events-none"></i></div></div><div class="absolute w-8 h-8 bg-blue-400/40 rounded-full radar-slow z-0 pointer-events-none"></div></div></div>`;
+                            const csUserSvg = '<svg class="w-3 h-3 mr-1 text-white shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+                            const csDotUserSvg = '<svg class="w-3 h-3 text-white pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+                            const nextCsHtml = `<div class="flex flex-col items-center justify-end ${floatCls} pointer-events-none" style="animation-delay:${floatDelay};"><div class="flex flex-col items-center -space-y-[1px] mb-1 pointer-events-none">${topStackHtml}<div class="bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded-md shadow-lg whitespace-nowrap tracking-wider border border-white/80 flex items-center">${csUserSvg}${window.esc(name)}</div></div><div class="relative flex items-center justify-center pointer-events-none"><div data-map-dot="1" class="p-[3px] rounded-full z-10 relative inline-flex items-center justify-center pointer-events-auto cursor-pointer"><div class="w-5 h-5 bg-blue-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center pointer-events-none">${csDotUserSvg}</div></div><div class="absolute w-8 h-8 bg-blue-400/40 rounded-full radar-slow z-0 pointer-events-none"></div></div></div>`;
                             marker.dataset.structSig = csStructSig;
                             marker._renderSig = nextCsHtml;
                             marker.innerHTML = nextCsHtml;
@@ -595,7 +606,7 @@ if (!isCleanRole) {
                         if (!isCleanMap) {
                             nextIncHtml = `
                                 <div class="bg-white border-2 border-orange-500 text-orange-500 text-xs font-black px-2 py-0.5 rounded-md shadow-lg whitespace-nowrap mb-1 tracking-wider">頂-${window.esc(name)}</div>
-                                <div class="w-5 h-5 bg-amber-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center"><i data-lucide="user" class="w-3 h-3 text-white"></i></div>`;
+                                <div class="w-5 h-5 bg-amber-500 rounded-full border-[2px] border-white shadow-md flex items-center justify-center"><svg class="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>`;
                         } else {
                             const profile = window.getMemberProfile(name);
                             const hasUniqueId = profile.id && profile.id.trim() !== '' && profile.id.trim().toUpperCase() !== name.trim().toUpperCase();
@@ -660,7 +671,8 @@ if (!isCleanRole) {
                 pt_6: '地面層大清點',
                 pt_7: '休息',
                 pt_8: '男廁',
-                pt_9: '女廁'
+                pt_9: '女廁',
+                pt_10: '活動'
             };
             return fallback[locId] || locId;
         };
@@ -754,13 +766,13 @@ if (!isCleanRole) {
                         return {
                             x: (r.left + r.width / 2) - hostRect.left,
                             y: (r.top + r.height / 2) - hostRect.top,
-                            isExternal: ['pt_2', 'pt_6', 'pt_7'].includes(locId)
+                            isExternal: ['pt_2', 'pt_6', 'pt_10', 'pt_7'].includes(locId)
                         };
                     }
                 }
             }
             if (!locId) return null;
-            if (['pt_2', 'pt_6', 'pt_7'].includes(locId)) {
+            if (['pt_2', 'pt_6', 'pt_10', 'pt_7'].includes(locId)) {
                 const card = $(`station-${locId}`);
                 if (card) {
                     const r = card.getBoundingClientRect();
@@ -805,7 +817,7 @@ if (!isCleanRole) {
             document.querySelectorAll('#mapPage .map-marker-dimmed, #mapPage .map-marker-focused, #mapPage .map-marker-rep-focused').forEach(el => {
                 el.classList.remove('map-marker-dimmed', 'map-marker-focused', 'map-marker-rep-focused');
             });
-            ['pt_2', 'pt_6', 'pt_7'].forEach(id => {
+            ['pt_2', 'pt_6', 'pt_10', 'pt_7'].forEach(id => {
                 const card = $(`station-${id}`);
                 if (card) card.classList.remove('map-route-station-glow', 'map-route-station-rep-glow');
             });
@@ -847,13 +859,13 @@ if (!isCleanRole) {
             if (startPt && nextPt && Math.hypot(nextPt.x - startPt.x, nextPt.y - startPt.y) > 14) {
                 const curve = _buildCurvedArrowPath(startPt, nextPt, 1);
                 svgParts.push(`<path d="${curve.d}" class="map-route-path-next" marker-end="url(#mapArrowBlue)" />`);
-                if (['pt_2', 'pt_6', 'pt_7'].includes(info.nextLocId)) {
+                if (['pt_2', 'pt_6', 'pt_10', 'pt_7'].includes(info.nextLocId)) {
                     $(`station-${info.nextLocId}`)?.classList.add('map-route-station-glow');
                 } else {
                     extraHtml.push(`<div class="map-route-target-dot" style="left:${nextPt.x.toFixed(1)}px;top:${nextPt.y.toFixed(1)}px;"></div>`);
                 }
             } else if (!startPt && nextPt) {
-                if (['pt_2', 'pt_6', 'pt_7'].includes(info.nextLocId)) {
+                if (['pt_2', 'pt_6', 'pt_10', 'pt_7'].includes(info.nextLocId)) {
                     $(`station-${info.nextLocId}`)?.classList.add('map-route-station-glow');
                 } else {
                     extraHtml.push(`<div class="map-route-target-dot" style="left:${nextPt.x.toFixed(1)}px;top:${nextPt.y.toFixed(1)}px;"></div>`);
@@ -868,7 +880,7 @@ if (!isCleanRole) {
                     if (!repPt || Math.hypot(startPt.x - repPt.x, startPt.y - repPt.y) <= 14) return;
                     const curve = _buildCurvedArrowPath(repPt, startPt, idx % 2 === 0 ? -1 : 1);
                     svgParts.push(`<path d="${curve.d}" class="map-route-path-rep" marker-end="url(#mapArrowOrange)" />`);
-                    if (['pt_2', 'pt_6', 'pt_7'].includes(rep.curLocId)) {
+                    if (['pt_2', 'pt_6', 'pt_10', 'pt_7'].includes(rep.curLocId)) {
                         $(`station-${rep.curLocId}`)?.classList.add('map-route-station-rep-glow');
                     }
                 });

@@ -3588,7 +3588,7 @@ if (validRows.length < 2) return window.showToast("匯入檔案內容格式不�
                     const rolePrefix = isClean ? 'clean_' : 'cs_';
                     const locMap = isClean
                         ? { '一樓+廁所': 'pt_1', '一樓': 'pt_1', '魚檔': 'pt_4', '花園仔(男廁)': 'pt_8', '男廁': 'pt_8', '花園仔(女廁)+(傷健廁所)': 'pt_9', '花園仔(女廁)': 'pt_9', '女廁': 'pt_9', '傷健廁所': 'pt_9', '花園仔': 'pt_3', '機動': 'pt_6', '人員休息中': 'pt_7', '休息中': 'pt_7', '休息': 'pt_7' }
-                        : { '花園仔': 'pt_3', '魚檔': 'pt_4', '整體巡邏': 'pt_5', '客服室': 'pt_1', '一樓大清點': 'pt_2', '一樓': 'pt_2', '地面層大清點': 'pt_6', '地面層': 'pt_6', '人員休息中': 'pt_7', '休息中': 'pt_7', '休息': 'pt_7' };
+                        : { '花園仔': 'pt_3', '魚檔': 'pt_4', '整體巡邏': 'pt_5', '客服室': 'pt_1', '一樓大清點': 'pt_2', '一樓': 'pt_2', '地面層大清點': 'pt_6', '地面層': 'pt_6', '活動': 'pt_10', '人員休息中': 'pt_7', '休息中': 'pt_7', '休息': 'pt_7' };
                     
                     const tempGridBuffer = {};
                     const tempSplitStateBuffer = {};
@@ -3685,6 +3685,14 @@ if (validRows.length < 2) return window.showToast("匯入檔案內容格式不�
                         });
                         Object.assign(splitHoursState, tempSplitStateBuffer);
                         Object.assign(window._tempGridValues, tempGridBuffer);
+                        if (!isClean) {
+                            window._expandedActivityRows = window._expandedActivityRows || {};
+                            if (importedRawDay.some(s => s && s.locationId === 'pt_10')) {
+                                window._expandedActivityRows[targetDateStr] = true;
+                            } else {
+                                delete window._expandedActivityRows[targetDateStr];
+                            }
+                        }
 
                         const multiStore = isClean ? cleanMultiDaySchedules : csMultiDaySchedules;
                         const mergedDay = [];
@@ -3760,6 +3768,7 @@ if (validRows.length < 2) return window.showToast("匯入檔案內容格式不�
             pt_4: 'bg-cyan-50 text-cyan-700 border-r border-cyan-200', pt_8: 'bg-sky-50 text-sky-700 border-r border-sky-200',
             pt_9: 'bg-rose-50 text-rose-700 border-r border-rose-200', pt_5: 'bg-purple-50 text-purple-700 border-r border-purple-200',
             pt_2: 'bg-amber-50 text-amber-800 border-r border-amber-200', pt_6: 'bg-amber-100 text-amber-900 border-r border-amber-300',
+            pt_10: 'bg-rose-50 text-rose-700 border-r border-rose-200',
             pt_7: 'bg-slate-100 text-slate-700 border-r border-slate-200'
         }[id] || 'bg-white text-slate-700');
 
@@ -3772,6 +3781,7 @@ if (validRows.length < 2) return window.showToast("匯入檔案內容格式不�
                 if (locId === 'pt_5') return 'clean_r5';       // 整體巡邏
                 if (locId === 'pt_1') return 'clean_r1';       // 一樓+廁所
                 if (locId === 'pt_6') return 'clean_r6';       // 機動
+                if (locId === 'pt_10') return 'clean_r10';     // 活動
                 if (locId === 'pt_7') return 'clean_r7';       // 休息中
             } else {
                 if (locId === 'pt_3') return 'cs_r3';          // 花園仔
@@ -3780,6 +3790,7 @@ if (validRows.length < 2) return window.showToast("匯入檔案內容格式不�
                 if (locId === 'pt_1') return 'cs_r1';          // 客服室
                 if (locId === 'pt_2') return 'cs_r2';          // 一樓大清點
                 if (locId === 'pt_6') return 'cs_r6';          // 地面層大清點
+                if (locId === 'pt_10') return 'cs_r10';        // 活動
                 if (locId === 'pt_7') return 'cs_r7';          // 休息中
             }
             return locId;
@@ -5361,7 +5372,7 @@ const existingScrollArea = document.getElementById('scheduleGridScrollArea');
                 mapData = { points: JSON.parse(JSON.stringify(isCleanRole ? defaultCleanMapPoints : defaultMapPoints)) };
             }
 
-            const order = ['pt_8', 'pt_9', 'pt_3', 'pt_4', 'pt_5', 'pt_1', 'pt_2', 'pt_6', 'pt_7'];
+            const order = ['pt_8', 'pt_9', 'pt_3', 'pt_4', 'pt_5', 'pt_1', 'pt_2', 'pt_6', 'pt_10', 'pt_7'];
             let sortedLocs = Object.entries(mapData.points || {}).sort(([a], [b]) => (order.indexOf(a) === -1 ? 999 : order.indexOf(a)) - (order.indexOf(b) === -1 ? 999 : order.indexOf(b)));
 
             const fiveDays = window.get5DayScheduleDates();
@@ -5447,11 +5458,20 @@ const existingScrollArea = document.getElementById('scheduleGridScrollArea');
 
                 let rows = '';
                 let prevCategoryGroup = null;
+                const hasActInStore = !isCleanRole && (Array.isArray(multiStore[dStr]) ? multiStore[dStr] : []).some(s => s && s.locationId === 'pt_10');
+                const hasActInDom = !isCleanRole && Object.keys(domVals || {}).some(k => k.startsWith(`${dStr}_pt_10_`) && String(domVals[k] || '').trim() !== '');
+                const hasActDataForDay = hasActInStore || hasActInDom;
+                window._expandedActivityRows = window._expandedActivityRows || {};
+                const isActExpandedForDay = (typeof window._expandedActivityRows[dStr] === 'boolean')
+                    ? window._expandedActivityRows[dStr]
+                    : hasActDataForDay;
 
                 sortedLocs.forEach(([locId, pt], locIdx) => {
+                    if (isCleanRole && locId === 'pt_10') return;
+                    const isHiddenActivityRow = (locId === 'pt_10') && !isActExpandedForDay;
                     const isLastLoc = locIdx === sortedLocs.length - 1;
                     const curCategoryGroup = window.getLocCategoryGroup(locId, isCleanRole);
-                    if (prevCategoryGroup !== null && prevCategoryGroup !== curCategoryGroup) {
+                    if (!isHiddenActivityRow && prevCategoryGroup !== null && prevCategoryGroup !== curCategoryGroup) {
                         let sepCells = `<td class="sticky left-0 z-20 bg-[#e6e1d6] p-0 h-[7px] border-y border-slate-300/90"></td>`;
                         if (isCleanRole) {
                             cleanSlots.forEach(slot => {
@@ -5473,7 +5493,7 @@ const existingScrollArea = document.getElementById('scheduleGridScrollArea');
                         }
                         rows += `<tr class="h-[7px] pointer-events-none select-none">${sepCells}</tr>`;
                     }
-                    prevCategoryGroup = curCategoryGroup;
+                    if (!isHiddenActivityRow) prevCategoryGroup = curCategoryGroup;
 
                     const minRows = window.getLocMinRows(locId);
                     const minH = minRows * 22;
@@ -5492,7 +5512,11 @@ const existingScrollArea = document.getElementById('scheduleGridScrollArea');
 
                     const dragLocId = locId === 'pt_7' ? 'AUTO_REST' : locId;
                     const dragLocLabel = locId === 'pt_7' ? '自動排休' : ptNameStr;
-                    rows += `<tr data-matrix-row="1" data-drop-station="${locId}" data-date="${dStr}"><td draggable="true" data-drag-type="station" data-loc-id="${dragLocId}" data-label="${window.escAttr(dragLocLabel)}" data-drop-station="${locId}" data-date="${dStr}" title="按住拖到左側人員可排整行！也可直接將人員拖到此列排入！" class="studio-drag-token cursor-grab sticky left-0 ${getLocColorClass(locId)} border border-slate-300 font-black text-[10px] p-0.5 z-20 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] text-center align-middle break-words leading-tight w-[64px] min-w-[64px] max-w-[64px]">${formattedRoleName}</td>`;
+                    if (locId === 'pt_10') {
+                        rows += `<tr data-matrix-row="1" data-drop-station="${locId}" data-date="${dStr}" class="${isHiddenActivityRow ? 'hidden' : ''}"><td draggable="true" data-drag-type="station" data-loc-id="${dragLocId}" data-label="${window.escAttr(dragLocLabel)}" data-drop-station="${locId}" data-date="${dStr}" onclick="window._expandedActivityRows=window._expandedActivityRows||{}; window._expandedActivityRows['${dStr}']=false; window.renderScheduleManager();" title="點擊收起「活動」列；或按住拖到左側人員可排整行" class="studio-drag-token cursor-pointer sticky left-0 ${getLocColorClass(locId)} border border-slate-300 font-black text-[10px] p-0.5 z-20 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] text-center align-middle break-words leading-tight w-[64px] min-w-[64px] max-w-[64px]">活動 ▾</td>`;
+                    } else {
+                        rows += `<tr data-matrix-row="1" data-drop-station="${locId}" data-date="${dStr}"><td draggable="true" data-drag-type="station" data-loc-id="${dragLocId}" data-label="${window.escAttr(dragLocLabel)}" data-drop-station="${locId}" data-date="${dStr}" title="按住拖到左側人員可排整行！也可直接將人員拖到此列排入！" class="studio-drag-token cursor-grab sticky left-0 ${getLocColorClass(locId)} border border-slate-300 font-black text-[10px] p-0.5 z-20 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] text-center align-middle break-words leading-tight w-[64px] min-w-[64px] max-w-[64px]">${formattedRoleName}</td>`;
+                    }
 
                     if (isCleanRole) {
                         cleanSlots.forEach((slot, slotIdx) => {
@@ -5684,6 +5708,7 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
                             ${isToday ? '<span class="text-[10px] font-black text-blue-700 bg-[#f8f6f0] px-1.5 py-0.2 rounded border border-blue-200">📍 地圖即時生效中</span>' : ''}
                         </div>
                         <div class="flex items-center gap-2 flex-wrap justify-end ml-auto">
+                            ${!isCleanRole ? `<button type="button" onclick="window._expandedActivityRows=window._expandedActivityRows||{}; window._expandedActivityRows['${dStr}']=${isActExpandedForDay ? 'false' : 'true'}; window.renderScheduleManager();" class="${isActExpandedForDay ? 'bg-rose-500 text-white border-rose-500' : 'bg-[#f8f6f0] hover:bg-rose-50 text-rose-600 border-rose-200'} font-bold text-[10px] px-2 py-0.5 rounded-lg border transition-colors flex items-center gap-1 active:scale-95" title="${isActExpandedForDay ? '收起「活動」崗位列' : '展開「活動」崗位列'}"><i data-lucide="sparkles" class="w-3 h-3"></i><span>活動${isActExpandedForDay ? ' ▾' : ''}</span>${hasActDataForDay && !isActExpandedForDay ? '<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>' : ''}</button>` : ''}
                             ${isCleanRole ? window.buildCleanHeadcountBadgeHtml(dStr) : ''}
                             ${window.SmartSchedUI?.classicSingleDayMode === false ? `
                             <div class="flex items-center gap-1.5 flex-wrap">
