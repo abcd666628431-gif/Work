@@ -760,6 +760,7 @@ window.updateMemoCountdowns = () => {
             pt_5: { name: '整體巡邏', cls: 'bg-violet-50 border-violet-300 text-violet-800', dot: 'bg-violet-500' },
             pt_2: { name: '一樓大清點', cls: 'bg-amber-50 border-amber-300 text-amber-800', dot: 'bg-amber-500' },
             pt_6: { name: '地面層 大清點', cls: 'bg-orange-50 border-orange-300 text-orange-800', dot: 'bg-orange-500' },
+            pt_10: { name: '活動', cls: 'bg-rose-50 border-rose-300 text-rose-800', dot: 'bg-rose-500' },
             pt_7: { name: '休息', cls: 'bg-slate-50 border-slate-300 text-slate-600', dot: 'bg-slate-400' }
         };
 const DUTY_COFFEE_SVG = '<svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><path d="M7 2v3M11 2v3M15 2v3"/></svg>';
@@ -1487,6 +1488,7 @@ const prevScrollTop = bodyEl.scrollTop;
             { value: 'pt_5', label: '整體巡邏' },
             { value: 'pt_2', label: '一樓大清點' },
             { value: 'pt_6', label: '地面層 大清點' },
+            { value: 'pt_10', label: '活動' },
             { value: 'custom', label: '自訂崗位名稱...' }
         ];
 
@@ -3108,6 +3110,7 @@ const prevScrollTop = bodyEl.scrollTop;
                 '一樓大清點': 'bg-amber-50 text-amber-700 border-amber-200',
                 '地面層 大清點': 'bg-orange-50 text-orange-700 border-orange-200',
                 '客服室': 'bg-blue-50 text-blue-700 border-blue-200',
+                '活動': 'bg-rose-50 text-rose-700 border-rose-200',
                 '休息': 'bg-amber-50 text-amber-800 border-amber-300'
             };
 

@@ -7,6 +7,7 @@
             pt_1: { short: '客服室', grid: '客服', full: '客服室 / 一樓', bg: 'bg-violet-200', border: 'border-violet-500', text: 'text-violet-950', dot: '#7c3aed', bar: '#8b5cf6', pillCss: 'background:#ddd6fe;border-color:#a78bfa;color:#4c1d95;', cellCss: 'background:#ddd6fe;color:#4c1d95;' },
             pt_2: { short: '一樓大清', grid: '一大', full: '一樓大清點', bg: 'bg-amber-200', border: 'border-amber-500', text: 'text-amber-950', dot: '#d97706', bar: '#f59e0b', pillCss: 'background:#fde68a;border-color:#fbbf24;color:#78350f;', cellCss: 'background:#fde68a;color:#78350f;' },
             pt_6: { short: '地面大清', grid: '地大', full: '地面層大清點 / 機動', bg: 'bg-yellow-200', border: 'border-yellow-500', text: 'text-yellow-950', dot: '#ca8a04', bar: '#eab308', pillCss: 'background:#fef08a;border-color:#eab308;color:#713f12;', cellCss: 'background:#fef08a;color:#713f12;' },
+            pt_10: { short: '活動', grid: '活動', full: '活動', bg: 'bg-rose-200', border: 'border-rose-500', text: 'text-rose-950', dot: '#e11d48', bar: '#f43f5e', pillCss: 'background:#fecdd3;border-color:#f43f5e;color:#881337;', cellCss: 'background:#fecdd3;color:#881337;' },
             pt_7: { short: '休息', grid: '休', full: '休息中', bg: 'bg-emerald-300', border: 'border-emerald-600', text: 'text-emerald-950', dot: '#16a34a', bar: '#22c55e', pillCss: 'background:#86efac;border-color:#22c55e;color:#14532d;', cellCss: 'background:#86efac;color:#14532d;' }
         };
 
