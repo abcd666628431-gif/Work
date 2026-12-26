@@ -19,6 +19,7 @@ const LOC_NAMES = {
     pt_4: '魚檔',
     pt_5: '整體巡邏',
     pt_6: '地面層 大清點',
+    pt_10: '活動',
     pt_7: '休息'
 };
 
@@ -407,7 +408,7 @@ async function runCloudReminders(env, opts = {}) {
     handoverShifts.forEach(s => {
         const sentKey = `${today}|${s.start}`;
         const ov = overrides[sentKey];
-        const triggerMins = ov?.triggerTime ? parseTimeToMins(ov.triggerTime) : (s.sM - 15);
+        const triggerMins = ov?.triggerTime ? parseTimeToMins(ov.triggerTime) : (s.sM - 10);
         if (!sentMap[sentKey] && !ov?.disabled && triggerMins >= curMins - 5) {
             diag.upcomingNext.handover.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${s.name})`);
         }
@@ -425,7 +426,7 @@ async function runCloudReminders(env, opts = {}) {
     restShifts.forEach(s => {
         const sentKey = `${today}|rest|${s.start}`;
         const ov = overrides[sentKey];
-        const triggerMins = ov?.triggerTime ? parseTimeToMins(ov.triggerTime) : (s.sM - 15);
+        const triggerMins = ov?.triggerTime ? parseTimeToMins(ov.triggerTime) : (s.sM - 10);
         if (!sentMap[sentKey] && !ov?.disabled && triggerMins >= curMins - 5) {
             diag.upcomingNext.rest.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${s.name})`);
         }

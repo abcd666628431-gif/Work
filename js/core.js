@@ -7234,6 +7234,21 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
                 }
             });
 
+            bindSync('attendance_records', 'work_cache_attendance_records', d => {
+                if (d && d.months && typeof d.months === 'object') {
+                    const isSelfEcho = d.updatedAt && window._attLastSavedUpdatedAt && d.updatedAt === window._attLastSavedUpdatedAt;
+                    window.attendanceStore = {
+                        months: d.months,
+                        activeMonth: d.activeMonth || window.attendanceStore?.activeMonth || '',
+                        updatedAt: d.updatedAt || 0
+                    };
+                    safeSetLocal('work_cache_attendance_records', window.attendanceStore);
+                    if (!isSelfEcho && $('attendanceModal') && !$('attendanceModal').classList.contains('hidden')) {
+                        window.renderAttendanceModal?.();
+                    }
+                }
+            });
+
 const galleryItemsQuery = query(
                 collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items'),
                 orderBy('id', 'desc'),

@@ -2048,7 +2048,7 @@ const prevScrollTop = bodyEl.scrollTop;
                     } else if (item.isMissed) {
                         status = 'missed';
                         badgeText = '已過時機';
-                        statusLabel = `${item.triggerTimeStr} 已過提前 15 分鐘時機（${item.detailNote}）`;
+                        statusLabel = `${item.triggerTimeStr} 已過提前提醒時機（${item.detailNote}）`;
                     } else {
                         status = 'passed';
                         badgeText = '已過時段';
@@ -2091,7 +2091,7 @@ const prevScrollTop = bodyEl.scrollTop;
             });
 
             const rawHandover = Array.from(handoverMap.values()).map(g => {
-                const triggerMins = g.sM - 15;
+                const triggerMins = g.sM - 10;
                 const triggerTimeStr = window._formatWecomMinsToHHMM(triggerMins);
                 const sentKey = `${today}|${g.startStr}`;
                 const isSent = !!sentMap[sentKey];
@@ -2148,7 +2148,7 @@ const prevScrollTop = bodyEl.scrollTop;
             });
 
             const rawRest = Array.from(restMap.values()).map(g => {
-                const triggerMins = g.sM - 15;
+                const triggerMins = g.sM - 10;
                 const triggerTimeStr = window._formatWecomMinsToHHMM(triggerMins);
                 const sentKey = `${today}|rest|${g.startStr}`;
                 const isSent = !!sentMap[sentKey];
@@ -3415,7 +3415,7 @@ const prevScrollTop = bodyEl.scrollTop;
                             </div>
                             <div class="min-w-0">
                                 <h3 class="text-sm font-black text-slate-800 leading-tight">提醒設定</h3>
-                                <p class="text-[10.5px] font-bold text-slate-400 leading-tight mt-0.5">${window.esc(todayDateStr)} · 提前 15 分鐘自動推送</p>
+                                <p class="text-[10.5px] font-bold text-slate-400 leading-tight mt-0.5">${window.esc(todayDateStr)} · 提前 10 分鐘自動推送</p>
                             </div>
                         </div>
                         <button type="button" onclick="window.closeWecomFormatModal()" class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200/80 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-colors cursor-pointer shrink-0" title="關閉">
