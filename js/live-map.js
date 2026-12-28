@@ -480,7 +480,6 @@ if (actCard) {
                             ${hasId ? `<span class="text-[9px] font-mono font-bold text-slate-500 bg-slate-100 px-1 py-0.2 rounded shrink-0">${window.esc(prof.id.trim())}</span>` : ''}
                         </div>
                         <div class="flex items-center gap-1 shrink-0">
-                            <button type="button" onclick="event.stopPropagation(); window.toggleMapMemberRoutePin('${safeNameAttr}')" title="查看下一崗位與接替人員" class="px-1.5 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200/80 text-[9.5px] font-black leading-none active:scale-95 transition-colors">動線</button>
                             ${item.statusBadge}
                         </div>
                     </div>`;

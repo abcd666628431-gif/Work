@@ -2579,27 +2579,12 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             const allowed = window.canCurrentUserViewCsMap();
             const roleBtn = document.getElementById('mapRoleToggleBtn');
             if (roleBtn) roleBtn.classList.toggle('hidden', !allowed);
-            const schedBtn = document.getElementById('mapScheduleMgrBtn');
-            if (schedBtn) schedBtn.classList.toggle('hidden', !allowed);
             const cleanLayer = document.getElementById('mapCleanLayer');
             if (cleanLayer) cleanLayer.classList.toggle('cursor-pointer', allowed);
             if (!allowed) {
                 if (window.currentMapRole !== 'clean') {
                     window.toggleMapRoleMode?.('clean', true);
                 }
-                const schedModal = document.getElementById('scheduleManageModal');
-                if (schedModal && !schedModal.classList.contains('hidden')) {
-                    window._hasUnsavedGridEdits = false;
-                    schedModal.classList.add('hidden');
-                    schedModal.classList.remove('flex');
-                }
-                if (document.getElementById('memberRosterModal') && !document.getElementById('memberRosterModal').classList.contains('hidden')) {
-                    window.closeMemberRosterModal?.();
-                }
-                if (document.getElementById('csWeeklyRosterModal') && !document.getElementById('csWeeklyRosterModal').classList.contains('hidden')) {
-                    window.closeCsWeeklyRosterModal?.();
-                }
-                document.getElementById('batchFutureScheduleModal')?.classList.add('hidden');
                 if (document.getElementById('myDutyModal')) {
                     window.closeMyDutyModal?.();
                 }
