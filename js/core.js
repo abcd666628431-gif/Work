@@ -2643,20 +2643,39 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             const csList = (Array.isArray(csMembersStore) && csMembersStore.length)
                 ? csMembersStore
                 : getLocal('work_cache_team_members', []);
+            const isValidIdentityName = (raw) => {
+                const n = String(raw || '').trim();
+                return !!n && n !== '系統自動' && !/^成員_\d{3}$/.test(n);
+            };
+            const deviceNamesSet = new Set();
+            const rawDevMap = window._latestCloudDevicesMap || {};
+            Object.values(rawDevMap).forEach(info => {
+                if (info && typeof info === 'object' && isValidIdentityName(info.name)) {
+                    deviceNamesSet.add(String(info.name).trim());
+                }
+            });
+            if (typeof sysUserName !== 'undefined' && isValidIdentityName(sysUserName)) {
+                deviceNamesSet.add(String(sysUserName).trim());
+            }
+
+            const csSet = new Set((Array.isArray(csList) ? csList : []).map(n => String(n || '').trim()).filter(Boolean));
             const seen = new Set();
             const result = [];
-            (Array.isArray(csList) ? csList : []).forEach(name => {
+            const pushOne = (name) => {
                 const n = String(name || '').trim();
                 if (!n || seen.has(n)) return;
                 seen.add(n);
-                result.push({ name: n, inCsList: true });
-            });
-            Object.keys(cfg.users || {}).forEach(name => {
-                const n = String(name || '').trim();
-                if (!n || seen.has(n)) return;
-                seen.add(n);
-                result.push({ name: n, inCsList: false });
-            });
+                result.push({
+                    name: n,
+                    inCsList: csSet.has(n),
+                    hasDeviceIdentity: deviceNamesSet.has(n)
+                });
+            };
+
+            // 優先顯示已辨識出裝置身分的人名，接著顯示其餘客服名單與已設定紀錄
+            Array.from(deviceNamesSet).forEach(pushOne);
+            (Array.isArray(csList) ? csList : []).forEach(pushOne);
+            Object.keys(cfg.users || {}).forEach(pushOne);
             return result;
         };
 
@@ -2664,7 +2683,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             const pwdOwners = {};
             Object.keys(drafts || {}).forEach(name => {
                 const pwd = String(drafts[name] || '').trim();
-                if (!pwd) return;
+                if (!pwd || pwd === '__CLEAR__') return;
                 if (!pwdOwners[pwd]) pwdOwners[pwd] = [];
                 pwdOwners[pwd].push(name);
             });
@@ -2851,16 +2870,17 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                 return;
             }
 
-            listEl.innerHTML = filtered.map(({ name, inCsList }) => {
+            const buildRowHtml = ({ name, inCsList, hasDeviceIdentity }) => {
                 const prof = window.getMemberProfile ? window.getMemberProfile(name) : {};
                 const empId = String(prof?.id || '').trim();
                 const hasUniqueId = empId && empId !== name;
-                const val = String(st.drafts[name] || '');
+                const val = String(st.drafts[name] || '') === '__CLEAR__' ? '' : String(st.drafts[name] || '');
                 const canCsMap = !!(st.csMapPerms && st.csMapPerms[name]);
                 const safeNameAttr = window.escAttr(name);
                 const safeNameJs = window.jsAttr(name);
-                const avatarHtml = prof?.avatar
-                    ? `<img src="${window.escAttr(prof.avatar)}" class="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0">`
+                const safeAv = window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(prof?.avatar) : (prof?.avatar || '');
+                const avatarHtml = safeAv
+                    ? `<img src="${window.escAttr(safeAv)}" class="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0">`
                     : `<div class="w-8 h-8 rounded-full ${prof?.gender === '男' ? 'bg-sky-100 text-sky-700 border-sky-200' : 'bg-rose-100 text-rose-700 border-rose-200'} border flex items-center justify-center text-xs font-black shrink-0">${window.esc(name.slice(0, 1))}</div>`;
 
                 return `
@@ -2872,7 +2892,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                                     <div class="flex items-center gap-1.5 flex-wrap">
                                         <span class="text-xs font-black text-slate-800 truncate">${window.esc(name)}</span>
                                         ${hasUniqueId ? `<span class="text-[10px] font-mono font-bold text-slate-400">${window.esc(empId)}</span>` : ''}
-                                        ${!inCsList ? '<span class="text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-700 border border-amber-200">非目前客服名單</span>' : ''}
+                                        ${!inCsList && !hasDeviceIdentity ? '<span class="text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-700 border border-amber-200">非目前客服名單</span>' : ''}
                                     </div>
                                     <div data-um-dup-hint class="hidden text-[10px] font-black text-rose-600 mt-0.5"></div>
                                 </div>
@@ -2880,7 +2900,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                             <div class="flex items-center gap-1 shrink-0">
                                 <button type="button" data-um-csmap onclick="window.toggleUserManageCsMap('${safeNameJs}')"
                                     class="text-[10px] font-black px-2 py-0.5 rounded-full border transition-all active:scale-95 shrink-0 cursor-pointer ${canCsMap ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-slate-50 text-slate-400 border-slate-200 hover:border-indigo-300 hover:text-indigo-600'}"
-                                    title="勾選後此用戶登入即可看到並切換客服地圖">${canCsMap ? '✓ 客服地圖' : '客服地圖'}</button>
+                                    title="勾選後此用戶即可看到並切換客服地圖">${canCsMap ? '✓ 客服地圖' : '客服地圖'}</button>
                                 <span data-um-badge class="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 shrink-0">未設定</span>
                             </div>
                         </div>
@@ -2898,7 +2918,34 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                             </div>
                         </div>
                     </div>`;
-            }).join('');
+            };
+
+            const deviceGroup = filtered.filter(m => m.hasDeviceIdentity);
+            const rosterGroup = filtered.filter(m => !m.hasDeviceIdentity);
+            const sections = [];
+            if (deviceGroup.length) {
+                sections.push(`
+                    <div class="space-y-1.5">
+                        <div class="flex items-center gap-1.5 px-1 pt-0.5">
+                            <span class="w-1.5 h-3.5 rounded-full bg-sky-500 shrink-0"></span>
+                            <span class="text-[11px] font-black text-sky-800 tracking-wide">已辨識裝置身分</span>
+                            <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-sky-100 text-sky-700">${deviceGroup.length} 人</span>
+                        </div>
+                        ${deviceGroup.map(buildRowHtml).join('')}
+                    </div>`);
+            }
+            if (rosterGroup.length) {
+                sections.push(`
+                    <div class="space-y-1.5 ${deviceGroup.length ? 'pt-2 border-t border-slate-200/80' : ''}">
+                        <div class="flex items-center gap-1.5 px-1 pt-0.5">
+                            <span class="w-1.5 h-3.5 rounded-full bg-indigo-500 shrink-0"></span>
+                            <span class="text-[11px] font-black text-slate-700 tracking-wide">客服人員名單</span>
+                            <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-slate-200/80 text-slate-600">${rosterGroup.length} 人</span>
+                        </div>
+                        ${rosterGroup.map(buildRowHtml).join('')}
+                    </div>`);
+            }
+            listEl.innerHTML = sections.join('');
 
             if (window.lucide) lucide.createIcons({ root: listEl });
             window._refreshUserManageStatusUI();
@@ -4415,7 +4462,6 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
 
 
         window.openMemberRosterModal = () => {
-            if (!window.canCurrentUserViewCsMap?.()) return;
             const scrollArea = document.getElementById('scheduleGridScrollArea');
             if (scrollArea) {
                 window._lastSchedScrollTop = scrollArea.scrollTop;
