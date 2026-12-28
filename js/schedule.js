@@ -2211,7 +2211,6 @@ if (currentUser && db) {
         };
 
 window.openScheduleManager = () => {
-            if (!window.canCurrentUserViewCsMap?.()) return;
             window.flushDeferredSync?.();
             if (window.isMobileSchedViewport()) {
                 window.mobileSchedMode = 'view';
