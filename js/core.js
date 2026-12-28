@@ -72,9 +72,19 @@ window.detectCantoneseVoice = () => {
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
         let currentUser = null;
 
+        window.sanitizeSafeImgSrc = (raw) => {
+            const s = String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+            if (!s) return '';
+            if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);/i.test(s)) return s;
+            if (/^blob:/i.test(s)) return s;
+            if (/^https?:\/\//i.test(s)) return s;
+            return '';
+        };
+
         window.setIdentityCookie = (k, v) => {
             try {
-                document.cookie = `${k}=${encodeURIComponent(v || '')}; max-age=315360000; path=/; SameSite=Lax`;
+                const sec = (typeof location !== 'undefined' && location.protocol === 'https:') ? '; Secure' : '';
+                document.cookie = `${k}=${encodeURIComponent(v || '')}; max-age=7776000; path=/; SameSite=Lax${sec}`;
             } catch (e) {}
         };
         window.getIdentityCookie = (k) => {
@@ -91,10 +101,10 @@ window.detectCantoneseVoice = () => {
             }
         } catch (e) {}
 
-        const _initUrlParams = new URLSearchParams(window.location.search);
-        const _urlUserName = (_initUrlParams.get('u') || '').trim();
-        const _urlUserColor = (_initUrlParams.get('c') || '').trim();
-        const _urlDeviceId = (_initUrlParams.get('cid') || '').trim();
+        // 安全防護：禁止透過網址參數 (?u= / ?cid=) 覆寫或冒充本機身分與設備特徵
+        const _urlUserName = '';
+        const _urlUserColor = '';
+        const _urlDeviceId = '';
 
         window.computeDeviceHardwareSignature = () => {
             const hashStr = (str) => {
@@ -184,38 +194,41 @@ const parts = [];
         };
 
 const _hwSig = (() => {
+            let cached = null;
             try {
-                const cached = JSON.parse(localStorage.getItem('work_cached_hw_sig') || 'null');
-                if (cached && cached.hwKey && cached.fixedDefaultName) return cached;
+                const raw = JSON.parse(localStorage.getItem('work_cached_hw_sig') || 'null');
+                if (raw && raw.hwKey && raw.fixedDefaultName) cached = raw;
             } catch (e) {}
             const fallbackSeed = Math.floor(100 + Math.random() * 900);
-            const fallbackObj = {
+            const initObj = cached || {
                 hwKey: 'hw_init_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7),
                 fixedDefaultName: `成員_${fallbackSeed}`,
                 _deferred: true
             };
+            // 安全防護：無論本機快取是否有值，每次啟動皆強制即時重算真實硬體特徵碼，防止竄改本機快取冒充授權設備
             const scheduleCompute = () => {
                 try {
                     const fresh = window.computeDeviceHardwareSignature();
                     try { localStorage.setItem('work_cached_hw_sig', JSON.stringify(fresh)); } catch (e) {}
                     const prevHwKey = window.deviceHwKey;
                     window.deviceHwKey = fresh.hwKey;
-                    if (window.clientDeviceId === prevHwKey) {
+                    if (!window.clientDeviceId || window.clientDeviceId === prevHwKey || prevHwKey !== fresh.hwKey) {
                         window.clientDeviceId = fresh.hwKey;
                         try { localStorage.setItem('work_client_device_id', fresh.hwKey); } catch (e) {}
                         window.setIdentityCookie?.('work_cid', fresh.hwKey);
                     }
                     window._tryCloudAutoClaimIdentity?.();
+                    window.applyCsMapAccessPolicy?.();
                 } catch (err) {
                     console.warn('延後計算裝置指紋失敗:', err);
                 }
             };
             if (typeof requestIdleCallback === 'function') {
-                requestIdleCallback(scheduleCompute, { timeout: 2500 });
+                requestIdleCallback(scheduleCompute, { timeout: 1500 });
             } else {
-                setTimeout(scheduleCompute, 1200);
+                setTimeout(scheduleCompute, 600);
             }
-            return fallbackObj;
+            return initObj;
         })();
         window.deviceHwKey = _hwSig.hwKey;
 
@@ -231,16 +244,16 @@ window.deviceStorageQuotaTag = (() => { try { return localStorage.getItem('work_
                         setDoc(cfgDoc('device_identities'), { devices: { [window.deviceStorageQuotaTag]: payload } }, { merge: true }).catch(err => console.error('容量指紋綁定失敗:', err));
                     }
                     if (window._tryCloudAutoClaimIdentity) window._tryCloudAutoClaimIdentity();
+                    window.applyCsMapAccessPolicy?.();
                 }
             }).catch(err => console.error('容量配額估算失敗:', err));
         }
 
         let _winNameObj = {};
-        try { if (window.name && window.name.startsWith('{')) _winNameObj = JSON.parse(window.name); } catch (e) {}
 
         let clientDeviceId = '';
         try {
-            clientDeviceId = _urlDeviceId || localStorage.getItem('work_client_device_id') || window.getIdentityCookie('work_cid') || _winNameObj.cid || window.deviceHwKey;
+            clientDeviceId = _urlDeviceId || localStorage.getItem('work_client_device_id') || window.getIdentityCookie('work_cid') || window.deviceHwKey;
         } catch (e) {
             clientDeviceId = window.deviceHwKey;
         }
@@ -290,12 +303,6 @@ window.deviceStorageQuotaTag = (() => { try { return localStorage.getItem('work_
             window.setIdentityCookie('work_ucol', sysUserColor);
             window.setIdentityCookie('work_cid', window.clientDeviceId);
 
-            try {
-                if (window.name !== 'WorkRecordPopup') {
-                    window.name = JSON.stringify({ cid: window.clientDeviceId, uname: sysUserName, ucol: sysUserColor });
-                }
-            } catch (e) {}
-
 try {
                 const u = new URL(window.location.href);
                 if (u.searchParams.has('u') || u.searchParams.has('cid')) {
@@ -310,6 +317,7 @@ try {
                 userTag.innerText = sysUserName;
                 userTag.style.color = sysUserColor;
             }
+            window.applyCsMapAccessPolicy?.();
 
 if (typeof idbSet === 'function') {
                 idbSet('_local_user_identity_v3', {
@@ -434,16 +442,21 @@ if (document.readyState === 'loading') {
         };
 
         window.openDeviceIdentityListModal = () => {
-            window.pruneExpiredDeviceIdentities();
-            document.getElementById('deviceIdentityListModal')?.remove();
+            window.openAdminAuthModal({
+                title: '管理員驗證（設備用戶名單）',
+                onSuccess: () => {
+                    window.pruneExpiredDeviceIdentities();
+                    document.getElementById('deviceIdentityListModal')?.remove();
 
-            const wrapper = document.createElement('div');
-            wrapper.id = 'deviceIdentityListModal';
-            wrapper.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[10080] flex items-center justify-center p-3 sm:p-4';
-            wrapper.onclick = (e) => { if (e.target === wrapper) wrapper.remove(); };
-            document.body.appendChild(wrapper);
+                    const wrapper = document.createElement('div');
+                    wrapper.id = 'deviceIdentityListModal';
+                    wrapper.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[10080] flex items-center justify-center p-3 sm:p-4';
+                    wrapper.onclick = (e) => { if (e.target === wrapper) wrapper.remove(); };
+                    document.body.appendChild(wrapper);
 
-            window.renderDeviceIdentityListModal();
+                    window.renderDeviceIdentityListModal();
+                }
+            });
         };
 
 window.renderDeviceIdentityListModal = () => {
@@ -502,10 +515,17 @@ const grouped = new Map();
                 return `<span class="text-slate-500">最後上線: ${dateStr}</span>`;
             };
 
+            const accessCfg = window.getUserAccessConfig ? window.getUserAccessConfig() : { users: {}, allowedDevices: {} };
+            const allowedDevMap = accessCfg.allowedDevices || {};
             const rowsHtml = list.length ? list.map((item, idx) => {
                 const isMe = (item.hwKey === window.deviceHwKey || item.keys.includes(window.clientDeviceId));
                 const shortHw = String(item.hwKey).replace(/^hw_/, '').slice(0, 6);
                 const safeGroupKey = window.jsAttr ? window.jsAttr(item.groupKey) : item.groupKey.replace(/'/g, "\\'");
+                const allItemKeys = Array.from(new Set([item.groupKey, item.hwKey, ...(item.keys || [])].filter(Boolean)));
+                const devAllowed = allItemKeys.some(k => !!allowedDevMap[k]?.allowed);
+                const nameAllowed = !!accessCfg.users?.[item.name]?.canViewCsMap;
+                const safeKeysJs = window.jsAttr ? window.jsAttr(allItemKeys.join(',')) : allItemKeys.join(',');
+                const safeLabelJs = window.jsAttr ? window.jsAttr(item.name || '') : (item.name || '');
 
                 const safeItemColor = /^#[0-9a-fA-F]{3,8}$/.test(String(item.color || '').trim()) ? String(item.color).trim() : '#38bdf8';
 
@@ -516,19 +536,25 @@ const grouped = new Map();
                             <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${safeItemColor}"></span>
                             <input id="dev-name-input-${idx}" type="text" value="${window.escAttr(item.name)}"
                                 onkeydown="if(event.key==='Enter') window.saveDeviceIdentityName('${safeGroupKey}', ${idx})"
-                                class="w-full max-w-[145px] px-2 py-1 text-xs font-black text-slate-800 bg-white border border-slate-300 rounded-lg focus:border-blue-500 focus:outline-none">
+                                class="w-full max-w-[135px] px-2 py-1 text-xs font-black text-slate-800 bg-white border border-slate-300 rounded-lg focus:border-blue-500 focus:outline-none">
                             ${isMe ? '<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 border border-sky-300 text-[9.5px] font-black shrink-0">本機</span>' : ''}
                         </div>
                         <div class="text-[10px] font-mono flex items-center gap-1.5 pl-4 flex-wrap">
                             ${fmtLastOnline(item.lastSeenAt, isMe)}
                             <span class="text-slate-300">|</span>
                             <span class="text-slate-400">ID:${window.esc(shortHw)}</span>
+                            ${(!devAllowed && nameAllowed) ? '<span class="text-[9.5px] font-sans font-bold text-indigo-600">(已由姓名授權)</span>' : ''}
                         </div>
                     </div>
 
                     <div class="flex items-center gap-1 shrink-0">
+                        <button type="button" onclick="window.toggleDeviceCsMapAccess('${safeKeysJs}', '${safeLabelJs}')"
+                            class="px-2 py-1.5 rounded-lg text-[10.5px] font-black border active:scale-95 transition-all cursor-pointer ${devAllowed ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-white text-slate-500 border-slate-300 hover:border-indigo-400 hover:text-indigo-600'}"
+                            title="直接以手機／電腦硬體特徵碼授權或取消此設備的客服地圖與排班權限">
+                            ${devAllowed ? '✓ 客服地圖' : '客服地圖'}
+                        </button>
                         <button type="button" onclick="window.saveDeviceIdentityName('${safeGroupKey}', ${idx})"
-                            class="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300 rounded-lg text-[11px] font-black active:scale-95 transition-all">
+                            class="px-2 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300 rounded-lg text-[11px] font-black active:scale-95 transition-all">
                             儲存
                         </button>
                         ${!isMe ? `
@@ -608,6 +634,11 @@ Object.entries(devMap).forEach(([k, v]) => {
         };
 
         window.saveDeviceIdentityName = async (groupKey, idx) => {
+            if (!window.isAdminUnlocked?.()) {
+                window.showToast('🔒 需先通過管理員驗證才能修改設備名稱', true);
+                window.openAdminAuthModal?.({ title: '管理員驗證（修改設備名稱）' });
+                return;
+            }
             const inputEl = document.getElementById(`dev-name-input-${idx}`);
             const newName = (inputEl?.value || '').trim().replace(/[<>]/g, '');
             if (!newName) return window.showToast('⚠️ 名稱不能為空', true);
@@ -729,6 +760,11 @@ if (db && currentUser) {
         };
 
 window.deleteDeviceIdentityEntry = async (groupKey) => {
+            if (!window.isAdminUnlocked?.()) {
+                window.showToast('🔒 需先通過管理員驗證才能移除設備紀錄', true);
+                window.openAdminAuthModal?.({ title: '管理員驗證（移除設備紀錄）' });
+                return;
+            }
             window.showConfirm('移除設備紀錄', '確定要從名單中移除這筆設備紀錄嗎？', async () => {
                 const curMap = { ...(window._latestCloudDevicesMap || {}) };
                 const cleanedMap = {};
@@ -1312,13 +1348,18 @@ const detailsHtml = group.items.map((log, idx) => {
         window._editingTargetGroupId = null;
 
         window.openUserNameModal = () => {
-            window._editingTargetLogUser = null;
-            window._editingTargetGroupId = null;
-            const nameInput = document.getElementById('newUserNameInput');
-            const colorInput = document.getElementById('newUserColorInput');
-            if (nameInput) nameInput.value = sysUserName;
-            if (colorInput) colorInput.value = sysUserColor;
-            document.getElementById('userNameModal')?.classList.replace('hidden', 'flex');
+            window.openAdminAuthModal({
+                title: '管理員驗證（修改身分名稱）',
+                onSuccess: () => {
+                    window._editingTargetLogUser = null;
+                    window._editingTargetGroupId = null;
+                    const nameInput = document.getElementById('newUserNameInput');
+                    const colorInput = document.getElementById('newUserColorInput');
+                    if (nameInput) nameInput.value = sysUserName;
+                    if (colorInput) colorInput.value = sysUserColor;
+                    document.getElementById('userNameModal')?.classList.replace('hidden', 'flex');
+                }
+            });
         };
 
         window.openEditOtherUserModal = (targetUser, targetColor, groupId = null) => {
@@ -1367,6 +1408,10 @@ if (isEditingOtherUser) {
         };
 
         window.clearUserNameToRandom = async () => {
+            if (!window.isAdminUnlocked?.()) {
+                window.showToast('🔒 僅限管理員修改或重置身分名稱', true);
+                return;
+            }
             const randomName = '成員_' + Math.floor(Math.random() * 900 + 100);
             const randomColors = ['#38bdf8', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316'];
             const randomColor = randomColors[Math.floor(Math.random() * randomColors.length)];
@@ -1433,6 +1478,10 @@ if (!isEditingOtherUser) {
         };
 
 window.saveUserName = async () => {
+            if (!window.isAdminUnlocked?.()) {
+                window.showToast('🔒 僅限管理員修改身分名稱', true);
+                return;
+            }
             const name = document.getElementById('newUserNameInput')?.value.trim().replace(/[<>]/g, '');
             const color = document.getElementById('newUserColorInput')?.value || '#38bdf8';
             if (!name) return window.showToast("請輸入姓名/暱稱", true);
@@ -2182,13 +2231,33 @@ window.safeSetLocal = safeSetLocal;
         const _adminAuthLocal = () => { try { return JSON.parse(localStorage.getItem('work_cache_admin_auth') || 'null'); } catch (e) { return null; } };
         const _adminAuthSave = (obj) => { try { localStorage.setItem('work_cache_admin_auth', JSON.stringify(obj)); } catch (e) { console.warn('管理員設定儲存失敗', e); } };
         window._adminAuthReady = false;
-const _hashPwd = async (pwd, salt) => {
+const _hashPwdLegacy = async (pwd, salt) => {
             const raw = salt + '::' + pwd;
             if (!window.crypto || !window.crypto.subtle) {
                 throw new Error('目前環境不支援安全加密雜湊');
             }
             const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
             return 'sha256_' + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+        };
+const _hashPwd = async (pwd, salt) => {
+            if (!window.crypto || !window.crypto.subtle) {
+                throw new Error('目前環境不支援安全加密雜湊');
+            }
+            const enc = new TextEncoder();
+            const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(String(pwd || '')), 'PBKDF2', false, ['deriveBits']);
+            const bits = await crypto.subtle.deriveBits(
+                { name: 'PBKDF2', salt: enc.encode(String(salt || '') + '::work_pbkdf2_v2'), iterations: 100000, hash: 'SHA-256' },
+                keyMaterial,
+                256
+            );
+            return 'pbkdf2_100k_' + Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
+        };
+const _verifyPwd = async (pwd, salt, storedHash) => {
+            if (!storedHash) return false;
+            if (String(storedHash).startsWith('pbkdf2_100k_')) {
+                return (await _hashPwd(pwd, salt)) === storedHash;
+            }
+            return (await _hashPwdLegacy(pwd, salt)) === storedHash;
         };
         window._pendingAdminAuthCallback = null;
         window.openAdminAuthModal = (options = {}) => {
@@ -2223,17 +2292,27 @@ const _hashPwd = async (pwd, salt) => {
                 (document.getElementById('adminPwdInput') || document.getElementById('adminPwd1'))?.focus();
             }, 30);
         };
-        window._adminLoginFailCount = 0;
-        window._adminLoginLockedUntil = 0;
-        const _genCryptoSalt = () => {
+        const _readAdminLockState = () => {
             try {
-                if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
-                    const bytes = new Uint8Array(16);
-                    window.crypto.getRandomValues(bytes);
-                    return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
-                }
-            } catch (e) {}
-            return Math.random().toString(36).slice(2) + Date.now().toString(36);
+                const raw = JSON.parse(localStorage.getItem('work_admin_login_lock') || 'null');
+                return (raw && typeof raw === 'object') ? { fails: Number(raw.fails) || 0, lockedUntil: Number(raw.lockedUntil) || 0 } : { fails: 0, lockedUntil: 0 };
+            } catch (_) { return { fails: 0, lockedUntil: 0 }; }
+        };
+        const _saveAdminLockState = (fails, lockedUntil) => {
+            window._adminLoginFailCount = fails;
+            window._adminLoginLockedUntil = lockedUntil;
+            try { localStorage.setItem('work_admin_login_lock', JSON.stringify({ fails, lockedUntil })); } catch (_) {}
+        };
+        const _initAdminLock = _readAdminLockState();
+        window._adminLoginFailCount = _initAdminLock.fails;
+        window._adminLoginLockedUntil = _initAdminLock.lockedUntil;
+        const _genCryptoSalt = () => {
+            if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+                const bytes = new Uint8Array(16);
+                window.crypto.getRandomValues(bytes);
+                return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+            }
+            throw new Error('目前瀏覽器不支援安全隨機數產生器');
         };
         window._adminSetup = async () => {
             const p1 = document.getElementById('adminPwd1')?.value || '';
@@ -2248,7 +2327,7 @@ const _hashPwd = async (pwd, salt) => {
                 return window.showToast('⚠️ 無法同步管理員密碼至雲端，請連線後再試', true);
             }
             _adminAuthSave(cfg);
-            window._adminUnlockedUntil = Date.now() + 30 * 60 * 1000;
+            window._adminUnlockedUntil = Date.now() + 15 * 60 * 1000;
             const cb = window._pendingAdminAuthCallback;
             window._pendingAdminAuthCallback = null;
             document.getElementById('adminAuthModal')?.remove();
@@ -2258,30 +2337,41 @@ const _hashPwd = async (pwd, salt) => {
         };
         window._adminLogin = async () => {
             const now = Date.now();
-            if (window._adminLoginLockedUntil && now < window._adminLoginLockedUntil) {
-                const waitSec = Math.ceil((window._adminLoginLockedUntil - now) / 1000);
+            const lockSt = _readAdminLockState();
+            const lockedUntil = Math.max(window._adminLoginLockedUntil || 0, lockSt.lockedUntil || 0);
+            if (lockedUntil && now < lockedUntil) {
+                const waitSec = Math.ceil((lockedUntil - now) / 1000);
                 return window.showToast(`⚠️ 密碼錯誤次數過多，請 ${waitSec} 秒後再試`, true);
             }
             const cfg = _adminAuthLocal();
             const pwd = document.getElementById('adminPwdInput')?.value || '';
             if (!cfg) return;
-            const hash = await _hashPwd(pwd, cfg.salt);
-            if (hash !== cfg.hash) {
-                window._adminLoginFailCount = (window._adminLoginFailCount || 0) + 1;
-                if (window._adminLoginFailCount >= 5) {
-                    window._adminLoginLockedUntil = Date.now() + 60000;
-                    window._adminLoginFailCount = 0;
+            const matched = await _verifyPwd(pwd, cfg.salt, cfg.hash);
+            if (!matched) {
+                const nextFails = Math.max(window._adminLoginFailCount || 0, lockSt.fails || 0) + 1;
+                if (nextFails >= 5) {
+                    _saveAdminLockState(0, Date.now() + 60000);
                     return window.showToast('⚠️ 連續錯誤 5 次，已暫時鎖定 60 秒', true);
                 }
-                return window.showToast(`密碼不正確（剩餘 ${5 - window._adminLoginFailCount} 次機會）`, true);
+                _saveAdminLockState(nextFails, 0);
+                return window.showToast(`密碼不正確（剩餘 ${5 - nextFails} 次機會）`, true);
             }
-            window._adminLoginFailCount = 0;
-            window._adminLoginLockedUntil = 0;
-            window._adminUnlockedUntil = Date.now() + 30 * 60 * 1000;
+            // 若為舊版單次雜湊，登入成功後自動無感升級為 PBKDF2 高疊代雜湊
+            if (!String(cfg.hash || '').startsWith('pbkdf2_100k_')) {
+                try {
+                    const newSalt = _genCryptoSalt();
+                    const newHash = await _hashPwd(pwd, newSalt);
+                    const upgraded = { salt: newSalt, hash: newHash, updatedAt: Date.now() };
+                    _adminAuthSave(upgraded);
+                    syncConfig('admin_auth', upgraded).catch(() => {});
+                } catch (_) {}
+            }
+            _saveAdminLockState(0, 0);
+            window._adminUnlockedUntil = Date.now() + 15 * 60 * 1000;
             const cb = window._pendingAdminAuthCallback;
             window._pendingAdminAuthCallback = null;
             document.getElementById('adminAuthModal')?.remove();
-            window.showToast(typeof cb === 'function' ? '✅ 驗證通過' : '✅ 已解鎖（30 分鐘）');
+            window.showToast(typeof cb === 'function' ? '✅ 驗證通過' : '✅ 已解鎖（15 分鐘）');
             if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs();
             if (typeof cb === 'function') cb();
         };
@@ -2339,45 +2429,191 @@ const _hashPwd = async (pwd, salt) => {
                         pwd = String(entry.password).trim();
                     }
                 }
-                if (name && (pwd || entry?.pwdHash)) {
+                if (name && (pwd || entry?.pwdHash || entry?.canViewCsMap)) {
                     users[name] = {
-                        password: pwd,
+                        password: '',
+                        hasPassword: !!(pwd || entry?.pwdHash),
                         salt: entry?.salt || '',
                         pwdHash: entry?.pwdHash || '',
+                        canViewCsMap: !!entry?.canViewCsMap,
                         updatedAt: Number(entry?.updatedAt) || 0
+                    };
+                }
+            });
+            const rawAllowedDevices = (saved && typeof saved.allowedDevices === 'object' && saved.allowedDevices) ? saved.allowedDevices : {};
+            const allowedDevices = {};
+            Object.keys(rawAllowedDevices).forEach(dk => {
+                const v = rawAllowedDevices[dk];
+                if (v === true || (v && typeof v === 'object' && v.allowed)) {
+                    allowedDevices[dk] = {
+                        allowed: true,
+                        label: (v && typeof v === 'object' && v.label) ? String(v.label) : '',
+                        updatedAt: Number(v?.updatedAt) || 0
                     };
                 }
             });
             return {
                 gateEnabled: false,
                 users,
+                allowedDevices,
                 updatedAt: Number(saved?.updatedAt) || 0
             };
         };
 
-        window.saveUserAccessConfig = async (nextUsersMap) => {
+        window.saveUserAccessConfig = async (nextUsersMap, nextCsMapPerms = {}, nextAllowedDevices = null) => {
             const cleaned = {};
             const nowTs = Date.now();
-            const entries = Object.keys(nextUsersMap || {});
-            for (const name of entries) {
-                const pwd = String(nextUsersMap[name] || '').trim();
-                if (name && pwd) {
+            const allNames = new Set([
+                ...Object.keys(nextUsersMap || {}),
+                ...Object.keys(nextCsMapPerms || {})
+            ]);
+            const curSaved = getLocal('work_cache_user_access_passwords', null);
+            const prevUsers = (curSaved && typeof curSaved.users === 'object' && curSaved.users) ? curSaved.users : {};
+            for (const name of allNames) {
+                const rawDraft = String((nextUsersMap || {})[name] || '').trim();
+                const canViewCsMap = !!((nextCsMapPerms || {})[name]);
+                const prevEntry = prevUsers[name] || null;
+                if (rawDraft === '__CLEAR__') {
+                    if (canViewCsMap) cleaned[name] = { salt: '', pwdHash: '', canViewCsMap: true, updatedAt: nowTs };
+                    continue;
+                }
+                if (name && rawDraft) {
                     const salt = _genCryptoSalt().slice(0, 16);
                     let pwdHash = '';
-                    try { pwdHash = await _hashPwd(pwd, salt); } catch (e) {}
-                    const pwdEnc = _encodeUserAccessPwd(pwd, salt);
-                    cleaned[name] = { salt, pwdHash, pwdEnc, updatedAt: nowTs };
+                    try { pwdHash = await _hashPwd(rawDraft, salt); } catch (e) {}
+                    // 安全強化：只存不可逆高疊代加鹽雜湊，不再寫入可逆編碼
+                    cleaned[name] = { salt, pwdHash, canViewCsMap, updatedAt: nowTs };
+                } else if (name && prevEntry && (prevEntry.pwdHash || canViewCsMap)) {
+                    cleaned[name] = {
+                        salt: prevEntry.salt || '',
+                        pwdHash: prevEntry.pwdHash || '',
+                        canViewCsMap,
+                        updatedAt: nowTs
+                    };
+                } else if (name && canViewCsMap) {
+                    cleaned[name] = { salt: '', pwdHash: '', canViewCsMap: true, updatedAt: nowTs };
                 }
             }
+            const allowedDevices = (nextAllowedDevices && typeof nextAllowedDevices === 'object')
+                ? nextAllowedDevices
+                : ((curSaved && typeof curSaved.allowedDevices === 'object' && curSaved.allowedDevices) ? curSaved.allowedDevices : {});
             const payload = {
                 gateEnabled: false,
                 users: cleaned,
+                allowedDevices,
                 updatedAt: nowTs
             };
             safeSetLocal('work_cache_user_access_passwords', payload);
             const synced = await syncConfig('user_access_passwords', payload, false);
             return { payload, synced };
         };
+
+        window.toggleDeviceCsMapAccess = async (keysCsv, label = '') => {
+            if (!window.isAdminUnlocked?.()) {
+                window.showToast('🔒 需先通過管理員驗證才能調整設備權限', true);
+                return;
+            }
+            const keys = String(keysCsv || '').split(',').map(s => s.trim()).filter(Boolean);
+            if (!keys.length) return;
+            const curSaved = getLocal('work_cache_user_access_passwords', null) || {};
+            const nextAllowed = { ...((curSaved && typeof curSaved.allowedDevices === 'object' && curSaved.allowedDevices) ? curSaved.allowedDevices : {}) };
+            const isCurrentlyAllowed = keys.some(k => !!nextAllowed[k]?.allowed);
+            const nowTs = Date.now();
+            if (isCurrentlyAllowed) {
+                keys.forEach(k => { delete nextAllowed[k]; });
+            } else {
+                keys.forEach(k => { nextAllowed[k] = { allowed: true, label: String(label || ''), updatedAt: nowTs }; });
+            }
+            const payload = {
+                gateEnabled: !!curSaved.gateEnabled,
+                users: (curSaved.users && typeof curSaved.users === 'object') ? curSaved.users : {},
+                allowedDevices: nextAllowed,
+                updatedAt: nowTs
+            };
+            safeSetLocal('work_cache_user_access_passwords', payload);
+            const synced = await syncConfig('user_access_passwords', payload, false);
+            window.applyCsMapAccessPolicy?.();
+            window.renderDeviceIdentityListModal?.();
+            const nameTag = label ? `「${label}」` : '此設備';
+            window.showToast(isCurrentlyAllowed
+                ? `🔒 已取消 ${nameTag} 的客服地圖與排班權限${synced ? '' : '（本機暫存）'}`
+                : `✅ 已授權 ${nameTag} 使用客服地圖與排班${synced ? '' : '（本機暫存）'}`);
+        };
+
+        window.getCurrentDeviceKeys = () => {
+            const keys = [];
+            if (window.deviceHwKey) keys.push(String(window.deviceHwKey));
+            if (window.clientDeviceId) keys.push(String(window.clientDeviceId));
+            if (window.deviceStorageQuotaTag) keys.push(String(window.deviceStorageQuotaTag));
+            if (currentUser?.uid) keys.push(String(currentUser.uid));
+            return Array.from(new Set(keys.filter(Boolean)));
+        };
+
+        window.getCurrentVerifiedUser = () => {
+            const devKeys = window.getCurrentDeviceKeys();
+            const cloudMap = window._latestCloudDevicesMap || {};
+            const cloudCandidates = devKeys.map(k => cloudMap[k]).filter(c => c && typeof c === 'object' && c.name);
+            if (cloudCandidates.length > 0) {
+                cloudCandidates.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+                const cloudName = String(cloudCandidates[0].name || '').trim();
+                if (cloudName && !/^成員_\d{3}$/.test(cloudName)) return cloudName;
+                return '';
+            }
+            const name = String(typeof sysUserName !== 'undefined' ? sysUserName : '').trim();
+            if (!name || /^成員_\d{3}$/.test(name)) return '';
+            return name;
+        };
+
+        window.canCurrentUserViewCsMap = () => {
+            const cfg = window.getUserAccessConfig();
+            const devKeys = window.getCurrentDeviceKeys();
+            if (cfg.allowedDevices && devKeys.some(k => !!cfg.allowedDevices[k]?.allowed)) {
+                return true;
+            }
+            const name = window.getCurrentVerifiedUser();
+            if (!name) return false;
+            return !!cfg.users?.[name]?.canViewCsMap;
+        };
+
+        window.applyCsMapAccessPolicy = () => {
+            const allowed = window.canCurrentUserViewCsMap();
+            const roleBtn = document.getElementById('mapRoleToggleBtn');
+            if (roleBtn) roleBtn.classList.toggle('hidden', !allowed);
+            const schedBtn = document.getElementById('mapScheduleMgrBtn');
+            if (schedBtn) schedBtn.classList.toggle('hidden', !allowed);
+            const cleanLayer = document.getElementById('mapCleanLayer');
+            if (cleanLayer) cleanLayer.classList.toggle('cursor-pointer', allowed);
+            if (!allowed) {
+                if (window.currentMapRole !== 'clean') {
+                    window.toggleMapRoleMode?.('clean', true);
+                }
+                const schedModal = document.getElementById('scheduleManageModal');
+                if (schedModal && !schedModal.classList.contains('hidden')) {
+                    window._hasUnsavedGridEdits = false;
+                    schedModal.classList.add('hidden');
+                    schedModal.classList.remove('flex');
+                }
+                if (document.getElementById('memberRosterModal') && !document.getElementById('memberRosterModal').classList.contains('hidden')) {
+                    window.closeMemberRosterModal?.();
+                }
+                if (document.getElementById('csWeeklyRosterModal') && !document.getElementById('csWeeklyRosterModal').classList.contains('hidden')) {
+                    window.closeCsWeeklyRosterModal?.();
+                }
+                document.getElementById('batchFutureScheduleModal')?.classList.add('hidden');
+                if (document.getElementById('myDutyModal')) {
+                    window.closeMyDutyModal?.();
+                }
+                window.clearMapMemberRouteOverlay?.();
+            }
+        };
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', () => {
+                setTimeout(() => window.applyCsMapAccessPolicy?.(), 0);
+            }, { once: true });
+        } else {
+            setTimeout(() => window.applyCsMapAccessPolicy?.(), 0);
+        }
 
         // 預留給日後開啟登入鎖使用：輸入密碼自動辨識對應的客服人員姓名
         window.matchUserByAccessPassword = async (inputPwd) => {
@@ -2388,10 +2624,8 @@ const _hashPwd = async (pwd, salt) => {
                 const u = cfg.users[name];
                 if (u?.pwdHash && u?.salt) {
                     try {
-                        if (await _hashPwd(pwd, u.salt) === u.pwdHash) return name;
+                        if (await _verifyPwd(pwd, u.salt, u.pwdHash)) return name;
                     } catch (e) {}
-                } else if (u?.password === pwd) {
-                    return name;
                 }
             }
             return null;
@@ -2400,7 +2634,23 @@ const _hashPwd = async (pwd, salt) => {
         window._userManageState = {
             showPasswords: false,
             searchQuery: '',
-            drafts: {}
+            drafts: {},
+            csMapPerms: {}
+        };
+
+        window.toggleUserManageCsMap = (name) => {
+            const st = window._userManageState;
+            if (!st.csMapPerms) st.csMapPerms = {};
+            const nextVal = !st.csMapPerms[name];
+            st.csMapPerms[name] = nextVal;
+            const listEl = document.getElementById('userManageList');
+            const row = listEl?.querySelector(`[data-um-row="${(window.CSS && CSS.escape) ? CSS.escape(name) : name.replace(/"/g, '\\"')}"]`);
+            const btn = row?.querySelector('[data-um-csmap]');
+            if (btn) {
+                btn.textContent = nextVal ? '✓ 客服地圖' : '客服地圖';
+                btn.className = `text-[10px] font-black px-2 py-0.5 rounded-full border transition-all active:scale-95 shrink-0 cursor-pointer ${nextVal ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-slate-50 text-slate-400 border-slate-200 hover:border-indigo-300 hover:text-indigo-600'}`;
+            }
+            window._refreshUserManageStatusUI?.();
         };
 
         window.getUserManageMemberList = () => {
@@ -2452,11 +2702,17 @@ const _hashPwd = async (pwd, salt) => {
             const members = window.getUserManageMemberList();
             const dupMap = window._getUserManageDuplicateMap(st.drafts);
 
+            const savedCfg = window.getUserAccessConfig();
             const csMembers = members.filter(m => m.inCsList);
-            const setCount = csMembers.filter(m => String(st.drafts[m.name] || '').trim().length > 0).length;
+            const setCount = csMembers.filter(m => {
+                const d = String(st.drafts[m.name] || '').trim();
+                if (d === '__CLEAR__') return false;
+                return d.length > 0 || !!savedCfg.users?.[m.name]?.hasPassword;
+            }).length;
+            const csMapCount = members.filter(m => !!(st.csMapPerms && st.csMapPerms[m.name])).length;
             const summaryEl = document.getElementById('userManageSummaryBadge');
             if (summaryEl) {
-                summaryEl.textContent = `已設 ${setCount}/${csMembers.length} 人`;
+                summaryEl.textContent = `密碼 ${setCount}/${csMembers.length} · 地圖 ${csMapCount} 人`;
             }
 
             const dupCount = Object.keys(dupMap).length;
@@ -2473,13 +2729,23 @@ const _hashPwd = async (pwd, salt) => {
 
             modal.querySelectorAll('[data-um-row]').forEach(row => {
                 const name = row.dataset.umRow;
-                const pwd = String(st.drafts[name] || '').trim();
+                const rawDraft = String(st.drafts[name] || '').trim();
+                const isCleared = rawDraft === '__CLEAR__';
+                const pwd = isCleared ? '' : rawDraft;
+                const hasExistingPwd = !isCleared && !!savedCfg.users?.[name]?.hasPassword;
+                const hasAnyPwd = !!(pwd || hasExistingPwd);
+                const hasCsMap = !!(st.csMapPerms && st.csMapPerms[name]);
                 const dups = dupMap[name];
                 const badge = row.querySelector('[data-um-badge]');
                 const input = row.querySelector('[data-um-input]');
                 const clearBtn = row.querySelector('[data-um-clear]');
                 const dupHint = row.querySelector('[data-um-dup-hint]');
-                if (clearBtn) clearBtn.classList.toggle('hidden', !pwd);
+                if (clearBtn) clearBtn.classList.toggle('hidden', !hasAnyPwd);
+                if (input && hasExistingPwd && !pwd) {
+                    input.placeholder = '已設加密密碼（留空不變更，輸入新密碼即覆蓋）';
+                } else if (input) {
+                    input.placeholder = `輸入 ${name} 的專屬密碼...`;
+                }
 
                 if (dups && dups.length) {
                     if (badge) {
@@ -2494,7 +2760,7 @@ const _hashPwd = async (pwd, salt) => {
                         dupHint.classList.remove('hidden');
                         dupHint.textContent = `與 ${dups.join('、')} 密碼相同`;
                     }
-                } else if (pwd) {
+                } else if (hasAnyPwd) {
                     if (badge) {
                         badge.className = 'text-[10px] font-black px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 shrink-0';
                         badge.textContent = '已設定';
@@ -2502,6 +2768,16 @@ const _hashPwd = async (pwd, salt) => {
                     if (input) {
                         input.classList.remove('border-rose-400', 'bg-rose-50/40', 'border-slate-300');
                         input.classList.add('border-emerald-300');
+                    }
+                    if (dupHint) dupHint.classList.add('hidden');
+                } else if (hasCsMap) {
+                    if (badge) {
+                        badge.className = 'text-[10px] font-black px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0';
+                        badge.textContent = '已授權地圖';
+                    }
+                    if (input) {
+                        input.classList.remove('border-rose-400', 'bg-rose-50/40', 'border-emerald-300');
+                        input.classList.add('border-slate-300');
                     }
                     if (dupHint) dupHint.classList.add('hidden');
                 } else {
@@ -2526,7 +2802,7 @@ const _hashPwd = async (pwd, salt) => {
 
         window.clearUserManagePwdRow = (name) => {
             if (!name) return;
-            window._userManageState.drafts[name] = '';
+            window._userManageState.drafts[name] = '__CLEAR__';
             const modal = document.getElementById('userManageModal');
             if (modal) {
                 const row = Array.from(modal.querySelectorAll('[data-um-row]')).find(el => el.dataset.umRow === name);
@@ -2595,6 +2871,7 @@ const _hashPwd = async (pwd, salt) => {
                 const empId = String(prof?.id || '').trim();
                 const hasUniqueId = empId && empId !== name;
                 const val = String(st.drafts[name] || '');
+                const canCsMap = !!(st.csMapPerms && st.csMapPerms[name]);
                 const safeNameAttr = window.escAttr(name);
                 const safeNameJs = window.jsAttr(name);
                 const avatarHtml = prof?.avatar
@@ -2615,7 +2892,12 @@ const _hashPwd = async (pwd, salt) => {
                                     <div data-um-dup-hint class="hidden text-[10px] font-black text-rose-600 mt-0.5"></div>
                                 </div>
                             </div>
-                            <span data-um-badge class="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 shrink-0">未設定</span>
+                            <div class="flex items-center gap-1 shrink-0">
+                                <button type="button" data-um-csmap onclick="window.toggleUserManageCsMap('${safeNameJs}')"
+                                    class="text-[10px] font-black px-2 py-0.5 rounded-full border transition-all active:scale-95 shrink-0 cursor-pointer ${canCsMap ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-slate-50 text-slate-400 border-slate-200 hover:border-indigo-300 hover:text-indigo-600'}"
+                                    title="勾選後此用戶登入即可看到並切換客服地圖">${canCsMap ? '✓ 客服地圖' : '客服地圖'}</button>
+                                <span data-um-badge class="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 shrink-0">未設定</span>
+                            </div>
                         </div>
                         <div class="flex items-center gap-1.5">
                             <div class="relative flex-1 min-w-0">
@@ -2646,12 +2928,14 @@ const _hashPwd = async (pwd, salt) => {
                 window.showToast(`⚠️ 無法儲存：${dupNames[0]} 與 ${dupMap[dupNames[0]].join('、')} 的密碼重複，每人密碼必須不同`, true);
                 return;
             }
-            const { payload, synced } = await window.saveUserAccessConfig(st.drafts);
-            const totalSet = Object.keys(payload.users).length;
+            const { payload, synced } = await window.saveUserAccessConfig(st.drafts, st.csMapPerms || {});
+            const totalSet = Object.keys(payload.users).filter(k => payload.users[k]?.pwdHash || payload.users[k]?.password).length;
+            const totalCsMap = Object.keys(payload.users).filter(k => payload.users[k]?.canViewCsMap).length;
             document.getElementById('userManageModal')?.remove();
+            window.applyCsMapAccessPolicy?.();
             window.showToast(synced
-                ? `✅ 已儲存並同步雲端（共設定 ${totalSet} 位用戶密碼）`
-                : `⚠️ 已先暫存本機（共 ${totalSet} 位），恢復連線後將自動同步雲端`, !synced);
+                ? `✅ 已儲存並同步雲端（密碼 ${totalSet} 位 · 客服地圖權限 ${totalCsMap} 位）`
+                : `⚠️ 已先暫存本機（密碼 ${totalSet} 位 · 客服地圖 ${totalCsMap} 位），恢復連線後自動同步`, !synced);
         };
 
         window.openUserManageModal = () => {
@@ -2666,14 +2950,17 @@ const _hashPwd = async (pwd, salt) => {
             document.getElementById('userManageModal')?.remove();
             const cfg = window.getUserAccessConfig();
             const drafts = {};
+            const csMapPerms = {};
             const members = window.getUserManageMemberList();
             members.forEach(({ name }) => {
                 drafts[name] = cfg.users?.[name]?.password || '';
+                csMapPerms[name] = !!cfg.users?.[name]?.canViewCsMap;
             });
             window._userManageState = {
                 showPasswords: false,
                 searchQuery: '',
-                drafts
+                drafts,
+                csMapPerms
             };
 
             const modalHtml = `
@@ -3142,19 +3429,23 @@ window.onIosMainTabClick = (tabKey) => {
 
 window.openTabVisibilityModal = () => {
     $('settingsDropdown')?.classList.add('hidden');
+    window.openAdminAuthModal({
+        title: '管理員驗證（調整分頁顯示）',
+        onSuccess: () => {
+            if (!tabOrderList.includes('dashboard')) tabOrderList.unshift('dashboard');
+            if (tabVisibilityState['dashboard'] === undefined) tabVisibilityState['dashboard'] = true;
 
-    if (!tabOrderList.includes('dashboard')) tabOrderList.unshift('dashboard');
-    if (tabVisibilityState['dashboard'] === undefined) tabVisibilityState['dashboard'] = true;
+            defaultTabOrder.forEach(k => {
+                if (!tabOrderList.includes(k)) tabOrderList.push(k);
+                if (tabVisibilityState[k] === undefined) tabVisibilityState[k] = true;
+            });
+            tabOrderList = tabOrderList.filter(k => !!tabMetadataMap[k]);
 
-    defaultTabOrder.forEach(k => {
-        if (!tabOrderList.includes(k)) tabOrderList.push(k);
-        if (tabVisibilityState[k] === undefined) tabVisibilityState[k] = true;
+            window.tempModalTabOrder = [...tabOrderList];
+            window.renderTabVisibilityList();
+            $('tabVisibilityModal')?.classList.replace('hidden', 'flex');
+        }
     });
-    tabOrderList = tabOrderList.filter(k => !!tabMetadataMap[k]);
-
-    window.tempModalTabOrder = [...tabOrderList];
-    window.renderTabVisibilityList();
-    $('tabVisibilityModal')?.classList.replace('hidden', 'flex');
 };
 
         window.renderTabVisibilityList = () => {
@@ -3260,8 +3551,8 @@ const defaultCleanMapPoints = {
             'pt_6': { name: '機動', x: 0, y: 0 },
             'pt_7': { name: '休息中', x: 0, y: 0 }
         };
-        window.currentMapRole = 'cs'; // 'cs' = 客服, 'clean' = 清潔
-        let mapData = { points: JSON.parse(JSON.stringify(defaultMapPoints)) }, memberSchedules = [], teamMembers = [];
+        window.currentMapRole = 'clean'; // 預設為清潔地圖；客服地圖僅開放給已授權之特定用戶
+        let mapData = { points: JSON.parse(JSON.stringify(defaultCleanMapPoints)) }, memberSchedules = [], teamMembers = [];
         let csSchedulesStore = [], cleanSchedulesStore = [];
         let csMembersStore = [], cleanMembersStore = [];
         let csMultiDaySchedules = {}, cleanMultiDaySchedules = {};
@@ -3666,6 +3957,10 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
         };
 
         window.setMemberGender = (name, gender) => {
+            if (!window.canCurrentUserViewCsMap?.() && !window.isAdminUnlocked?.()) {
+                window.showToast('🔒 目前為唯讀檢視模式', true);
+                return;
+            }
             window.saveMemberProfile(name, { gender });
             if ($('memberProfileModal') && !$('memberProfileModal').classList.contains('hidden')) {
                 window.openMemberProfilePopup(name, window._currentPopupLocation);
@@ -4135,6 +4430,7 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
 
 
         window.openMemberRosterModal = () => {
+            if (!window.canCurrentUserViewCsMap?.()) return;
             const scrollArea = document.getElementById('scheduleGridScrollArea');
             if (scrollArea) {
                 window._lastSchedScrollTop = scrollArea.scrollTop;
@@ -4303,7 +4599,7 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
                 const avatarHtml = isCleanRole
                     ? window.buildCleanAvatarBadgeHtml(prof, { sizeCls: 'w-7 h-7', haloInset: '-inset-[2px]' })
                     : (prof.avatar
-                        ? `<img src="${prof.avatar}" class="w-7 h-7 rounded-full object-cover border border-slate-300 shrink-0 shadow-2xs bg-[#fdfbf7]">`
+                        ? `<img src="${window.escAttr(window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(prof.avatar) : prof.avatar)}" class="w-7 h-7 rounded-full object-cover border border-slate-300 shrink-0 shadow-2xs bg-[#fdfbf7]">`
                         : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center shrink-0 shadow-2xs"><i data-lucide="user" class="w-3.5 h-3.5 text-slate-700"></i></div>`);
 
                 const cardOpacityCls = isChecked
@@ -4664,6 +4960,11 @@ ${isClean ? `
         });
 
         window.handleUploadMemberAvatar = async (name, input) => {
+            if (!window.canCurrentUserViewCsMap?.() && !window.isAdminUnlocked?.()) {
+                if (input) input.value = '';
+                window.showToast('🔒 目前為唯讀檢視模式', true);
+                return;
+            }
             const file = input.files?.[0];
             if (!file) return;
             if (!file.type.startsWith('image/')) {
@@ -4694,6 +4995,10 @@ window.openMemberProfilePopup(name, window._currentPopupLocation);
         };
 
         window.confirmRenameMember = async (oldName) => {
+            if (!window.canCurrentUserViewCsMap?.() && !window.isAdminUnlocked?.()) {
+                window.showToast('🔒 目前為唯讀檢視模式', true);
+                return;
+            }
             const input = $('popupMemberNameInput');
             if (!input) return;
             const newName = input.value.trim().replace(/^#/, '').replace(/[<>]/g, '');
@@ -5457,6 +5762,30 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
                 ? profile.idealRestTime
                 : (profile.fixedRestHours !== undefined && profile.fixedRestHours !== '' ? `${profile.fixedRestHours}h` : '');
 
+            const canEditMemberProfile = !!(window.canCurrentUserViewCsMap?.() || window.isAdminUnlocked?.());
+            if (!canEditMemberProfile) {
+                const safeAvRead = window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(profile.avatar) : (profile.avatar || '');
+                popup.innerHTML = `
+                <div class="bg-white rounded-2xl p-4 shadow-2xl border border-slate-200 w-full max-w-[260px] flex flex-col items-center text-center ${isFirstOpen ? 'animate-pop-in' : ''} relative" onclick="event.stopPropagation()">
+                    <button type="button" onclick="window._tempFixedShiftSlots=null; document.getElementById('memberProfileModal').classList.add('hidden')" class="absolute top-2.5 right-2.5 text-slate-400 hover:text-slate-600 p-1">
+                        <i data-lucide="x" class="w-4 h-4"></i>
+                    </button>
+                    <div class="mb-2 mt-1">
+                        ${window.buildCleanAvatarBadgeHtml({ ...profile, avatar: safeAvRead }, {
+                            sizeCls: 'w-20 h-20',
+                            haloInset: '-inset-[3.5px]',
+                            borderCls: 'border-2 border-white shadow-md'
+                        })}
+                    </div>
+                    <div class="text-base font-black text-slate-800">${window.esc(canonicalName)}</div>
+                    ${profile.id && profile.id !== canonicalName ? `<div class="text-xs font-mono font-bold text-slate-400 mt-0.5">${window.esc(profile.id)}</div>` : ''}
+                    <div class="mt-2 px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-xs font-bold">${window.esc(window._currentPopupLocation || '當前崗位')} · ${curGender === '男' ? '男' : '女'}</div>
+                </div>`;
+                popup.classList.remove('hidden');
+                if (window.lucide) lucide.createIcons({ root: popup });
+                return;
+            }
+
             popup.innerHTML = `
                 <div class="bg-white rounded-2xl p-4 shadow-2xl border border-slate-200 w-full max-w-[300px] flex flex-col items-center text-center ${isFirstOpen ? 'animate-pop-in' : ''} relative" onclick="event.stopPropagation()">
                     <button type="button" onclick="window._tempFixedShiftSlots=null; document.getElementById('memberProfileModal').classList.add('hidden')" class="absolute top-2.5 right-2.5 text-slate-400 hover:text-slate-600 p-1">
@@ -5644,6 +5973,9 @@ ${locEntries.map(([locKey, locObj]) => `<option value="${window.esc(locKey)}" ${
 
        window.toggleMapRoleMode = (forceMode, skipUnsavedConfirm = false) => {
             const _nextRole = forceMode || (window.currentMapRole === 'cs' ? 'clean' : 'cs');
+            if (_nextRole === 'cs' && !window.canCurrentUserViewCsMap?.()) {
+                return;
+            }
             if (_nextRole !== window.currentMapRole && window._hasUnsavedGridEdits && !skipUnsavedConfirm) {
                 window.showConfirm('切換角色', '你有尚未儲存的排班修改，切換角色會丟失，確定要繼續嗎？', () => {
                     window._hasUnsavedGridEdits = false;
@@ -5656,6 +5988,7 @@ ${locEntries.map(([locKey, locObj]) => `<option value="${window.esc(locKey)}" ${
             window._mapPointsByRole[_prevRoleKey] = JSON.parse(JSON.stringify(mapData.points || {}));
             window.currentMapRole = _nextRole;
             const isClean = window.currentMapRole === 'clean';
+            const canViewCs = !!window.canCurrentUserViewCsMap?.();
 
             const roleBtn = $('mapRoleToggleBtn') || document.querySelector('[onclick*="toggleMapRoleMode"]');
             if (roleBtn) {
@@ -5663,6 +5996,7 @@ ${locEntries.map(([locKey, locObj]) => `<option value="${window.esc(locKey)}" ${
                 roleBtn.className = isClean
                     ? 'absolute top-1.5 right-1.5 z-[60] bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-black text-xs px-2 py-0.5 rounded-lg border border-emerald-500 shadow-xs active:scale-95 transition-all cursor-pointer select-none tracking-wider leading-tight'
                     : 'absolute top-1.5 right-1.5 z-[60] bg-white hover:bg-indigo-50 text-indigo-700 font-black text-xs px-2 py-0.5 rounded-lg border border-indigo-400 shadow-xs active:scale-95 transition-all cursor-pointer select-none tracking-wider leading-tight';
+                roleBtn.classList.toggle('hidden', !canViewCs);
             }
 
 $('mapCsLayer')?.classList.toggle('hidden', isClean);
@@ -6201,6 +6535,7 @@ window.flushPendingGalleryLogs?.();
             }
 
             window.syncActiveTodaySchedule();
+            window.applyCsMapAccessPolicy?.();
             window.SchedLearning?.init?.();
 
             tabVisibilityState = getLocal('work_cache_tab_visibility', defaultTabVisibility);
@@ -6323,6 +6658,7 @@ onSnapshot(cfgDoc('device_identities'), (snap) => {
 
                 window._latestCloudDevicesMap = nextDevices;
                 window._tryCloudAutoClaimIdentity();
+                window.applyCsMapAccessPolicy?.();
                 if (document.getElementById('deviceIdentityListModal')) {
                     window.renderDeviceIdentityListModal?.();
                 }
@@ -6574,19 +6910,30 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 const nextObj = {
                     gateEnabled: !!d.gateEnabled,
                     users: (d.users && typeof d.users === 'object') ? d.users : {},
+                    allowedDevices: (d.allowedDevices && typeof d.allowedDevices === 'object') ? d.allowedDevices : {},
                     updatedAt: Number(d.updatedAt) || 0
                 };
                 const prevObj = getLocal('work_cache_user_access_passwords', null);
-                const same = JSON.stringify(prevObj?.users || {}) === JSON.stringify(nextObj.users) && !!prevObj?.gateEnabled === nextObj.gateEnabled;
+                const same = JSON.stringify(prevObj?.users || {}) === JSON.stringify(nextObj.users)
+                    && JSON.stringify(prevObj?.allowedDevices || {}) === JSON.stringify(nextObj.allowedDevices)
+                    && !!prevObj?.gateEnabled === nextObj.gateEnabled;
                 safeSetLocal('work_cache_user_access_passwords', nextObj);
+                window.applyCsMapAccessPolicy?.();
                 if (same) return;
+                if (document.getElementById('deviceIdentityListModal')) {
+                    window.renderDeviceIdentityListModal?.();
+                }
                 const modal = document.getElementById('userManageModal');
                 if (modal && !modal.contains(document.activeElement) && window._userManageState) {
+                    const parsedCfg = window.getUserAccessConfig();
                     const drafts = {};
+                    const csMapPerms = {};
                     window.getUserManageMemberList().forEach(({ name }) => {
-                        drafts[name] = nextObj.users?.[name]?.password || '';
+                        drafts[name] = parsedCfg.users?.[name]?.password || '';
+                        csMapPerms[name] = !!parsedCfg.users?.[name]?.canViewCsMap;
                     });
                     window._userManageState.drafts = drafts;
+                    window._userManageState.csMapPerms = csMapPerms;
                     window.renderUserManageRows?.();
                 }
             });
@@ -7542,12 +7889,35 @@ if (_galleryChanged) {
             } catch(e) { window.showToast("導出失敗", true); }
         };
 
+        const _sanitizeJsonObject = (val, depth = 0) => {
+            if (depth > 20 || val === null || typeof val !== 'object') return val;
+            if (Array.isArray(val)) return val.map(v => _sanitizeJsonObject(v, depth + 1));
+            const out = {};
+            for (const k of Object.keys(val)) {
+                if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+                out[k] = _sanitizeJsonObject(val[k], depth + 1);
+            }
+            return out;
+        };
+
         window.importData = (event) => {
-            const f = event.target.files[0]; if (!f) return; const reader = new FileReader();
+            const f = event.target.files[0]; if (!f) return;
+            if (!window.isAdminUnlocked?.()) {
+                event.target.value = '';
+                window.showToast('🔒 導入系統備份需先通過管理員驗證', true);
+                window.openAdminAuthModal?.({ title: '管理員驗證（導入系統備份）' });
+                return;
+            }
+            if (f.size > 25 * 1024 * 1024) {
+                event.target.value = '';
+                window.showToast('⚠️ 備份檔案過大（上限 25MB）', true);
+                return;
+            }
+            const reader = new FileReader();
             reader.onload = async (e) => {
                 let imp = null;
                 try {
-                    imp = JSON.parse(e.target.result);
+                    imp = _sanitizeJsonObject(JSON.parse(e.target.result));
                     if (!imp || typeof imp !== 'object' || (!imp.dailyScheduleData && !imp.galleryItems && !imp.patrolHistoryStore && !imp.crRecords && !imp.tabVisibilityState && !imp.csMultiDaySchedules && !imp.cleanMultiDaySchedules && !imp.futureMemos && !imp.procurementRecords)) {
                         throw new Error('備份檔格式不正確或不是本系統的備份');
                     }
@@ -7791,7 +8161,7 @@ patrol: () => {
                 gallery: window.renderGallery,
                 timeline: () => window.renderTimeline(true),
                 memo: window.renderMemos,
-                map: window.renderMap,
+                map: () => { window.applyCsMapAccessPolicy?.(); window.renderMap(); },
                 coldRoom: () => window.crSwitchTab(crCurrentTab || 'active'),
                 closing: () => { window.searchStall?.(); },
                 procurement: window.renderProcurementPage,
@@ -7982,8 +8352,13 @@ window.restoreRealTime = () => {
         };
 
         window.promptResetOptions = () => {
-            const modalHtml = `<div id="resetOptionsModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-4" onclick="if(event.target === this) this.remove();"><div class="bg-white rounded-2xl p-5 w-full max-w-[280px] shadow-2xl relative" onclick="event.stopPropagation()"><h3 class="font-bold text-lg mb-2 text-slate-800 flex items-center"><i data-lucide="list-restart" class="w-5 h-5 mr-2 text-red-500"></i>狀態還原</h3><p class="text-[11px] text-slate-500 mb-4 text-center">選擇您要執行的還原動作。</p><div class="space-y-3"><button onclick="window.undoLastAction()" class="w-full flex items-center justify-center p-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold"><i data-lucide="undo-2" class="w-4 h-4 mr-2 text-slate-500"></i>還原上一步 (Undo)</button><button onclick="window.resetToNewDay()" class="w-full flex items-center justify-center p-3 rounded-xl border-2 border-red-100 bg-red-50 hover:bg-red-100 text-red-600 font-bold"><i data-lucide="sun" class="w-4 h-4 mr-2 text-red-500"></i>清除狀態 (新的一天)</button></div><div class="mt-4 pt-3 border-t border-slate-100"><button onclick="document.getElementById('resetOptionsModal').remove()" class="w-full p-2.5 bg-white border border-slate-200 text-slate-500 rounded-xl text-sm font-bold">取消</button></div></div></div>`;
-            document.body.insertAdjacentHTML('beforeend', modalHtml); if (window.lucide) lucide.createIcons({ root: document.getElementById('resetOptionsModal') || undefined });
+            window.openAdminAuthModal({
+                title: '管理員驗證（狀態還原與重置）',
+                onSuccess: () => {
+                    const modalHtml = `<div id="resetOptionsModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex flex-col items-center justify-center p-4" onclick="if(event.target === this) this.remove();"><div class="bg-white rounded-2xl p-5 w-full max-w-[280px] shadow-2xl relative" onclick="event.stopPropagation()"><h3 class="font-bold text-lg mb-2 text-slate-800 flex items-center"><i data-lucide="list-restart" class="w-5 h-5 mr-2 text-red-500"></i>狀態還原</h3><p class="text-[11px] text-slate-500 mb-4 text-center">選擇您要執行的還原動作。</p><div class="space-y-3"><button onclick="window.undoLastAction()" class="w-full flex items-center justify-center p-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold"><i data-lucide="undo-2" class="w-4 h-4 mr-2 text-slate-500"></i>還原上一步 (Undo)</button><button onclick="window.resetToNewDay()" class="w-full flex items-center justify-center p-3 rounded-xl border-2 border-red-100 bg-red-50 hover:bg-red-100 text-red-600 font-bold"><i data-lucide="sun" class="w-4 h-4 mr-2 text-red-500"></i>清除狀態 (新的一天)</button></div><div class="mt-4 pt-3 border-t border-slate-100"><button onclick="document.getElementById('resetOptionsModal').remove()" class="w-full p-2.5 bg-white border border-slate-200 text-slate-500 rounded-xl text-sm font-bold">取消</button></div></div></div>`;
+                    document.body.insertAdjacentHTML('beforeend', modalHtml); if (window.lucide) lucide.createIcons({ root: document.getElementById('resetOptionsModal') || undefined });
+                }
+            });
         };
 
         window.undoLastAction = () => {
@@ -8248,11 +8623,15 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
             const isReportFrame = !!(event.source && reportFrame && event.source === reportFrame.contentWindow);
             if (!isReportFrame) return;
             const allowedOrigin = window.location.origin;
-            if (allowedOrigin !== 'null' && event.origin !== allowedOrigin && event.origin !== 'null') return;
+            if (allowedOrigin !== 'null' && event.origin !== allowedOrigin) return;
 
 if (event.data?.type === 'SAVE_MEETING_REPORT') {
-                const { dateKey, report } = event.data;
-                if (!dateKey || !report) return;
+                const { dateKey, report: rawReport } = event.data;
+                if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey)) || !rawReport || typeof rawReport !== 'object') return;
+                const report = _sanitizeJsonObject(rawReport);
+                try {
+                    if (JSON.stringify(report).length > 200000) return;
+                } catch (_) { return; }
 
                 const cutoff90 = window.isUsingRealClockForPrune?.() ? window.getCloudRetentionCutoffDateStr(CLOUD_HISTORY_KEEP_DAYS) : '';
                 let index = getLocal('market_reports_index', []);

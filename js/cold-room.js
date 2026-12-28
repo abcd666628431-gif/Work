@@ -670,8 +670,8 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                                                 <span class="text-xs font-bold text-slate-700">剩餘 <span class="font-black text-sm text-blue-700">${r.remainingQuantity}</span> <span class="text-[10.5px] text-slate-400">/ ${r.depositQuantity}箱</span></span>
                                             </div>
                                             <div class="flex items-center space-x-1">
-                                                <button type="button" onclick="window.crOpenEditModal('${r.id}')" class="px-2 py-1 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-lg text-[10.5px] font-bold active:scale-95">修改</button>
-                                                <button type="button" onclick="window.crOpenWithdrawModal('${r.id}')" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[10.5px] font-black shadow-2xs active:scale-95">取出</button>
+                                                <button type="button" onclick="window.crOpenEditModal('${window.jsAttr(r.id)}')" class="px-2 py-1 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-lg text-[10.5px] font-bold active:scale-95">修改</button>
+                                                <button type="button" onclick="window.crOpenWithdrawModal('${window.jsAttr(r.id)}')" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[10.5px] font-black shadow-2xs active:scale-95">取出</button>
                                             </div>
                                         </div>
                                     </div>`;
@@ -683,7 +683,7 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
 
                                 return `
                                 <div class="p-2 rounded-xl border-2 bg-blue-50/40 border-blue-300 flex flex-col gap-1.5 transition-all shadow-2xs">
-                                    <div onclick="window.crToggleIceDetail('${stall.id}', event)" class="flex items-center justify-between text-[11px] border-b border-blue-200/60 pb-1 cursor-pointer select-none">
+                                    <div onclick="window.crToggleIceDetail('${window.jsAttr(stall.id)}', event)" class="flex items-center justify-between text-[11px] border-b border-blue-200/60 pb-1 cursor-pointer select-none">
                                         <span class="text-slate-600 font-mono font-bold flex items-center">
                                             📦 包裝冰合併 (${list.length}批)
                                         </span>
@@ -698,10 +698,10 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                                             <span class="text-xs font-bold text-slate-700">總剩餘 <span class="font-black text-base text-blue-700">${iceRemainTotal}</span> <span class="text-[10.5px] text-slate-400">/ ${iceInitTotal}箱</span></span>
                                         </div>
                                         <div class="flex items-center space-x-1">
-                                            <button type="button" onclick="window.crToggleIceDetail('${stall.id}', event)" class="px-2 py-1 bg-white hover:bg-blue-50 text-blue-600 border border-blue-200 rounded-lg text-[10.5px] font-bold active:scale-95">
+                                            <button type="button" onclick="window.crToggleIceDetail('${window.jsAttr(stall.id)}', event)" class="px-2 py-1 bg-white hover:bg-blue-50 text-blue-600 border border-blue-200 rounded-lg text-[10.5px] font-bold active:scale-95">
                                                 ${isIceExpanded ? '收合' : `明細(${list.length})`}
                                             </button>
-                                            <button type="button" onclick="window.crOpenMergedIceWithdrawModal('${stall.id}', event)" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[10.5px] font-black shadow-2xs active:scale-95">
+                                            <button type="button" onclick="window.crOpenMergedIceWithdrawModal('${window.jsAttr(stall.id)}', event)" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[10.5px] font-black shadow-2xs active:scale-95">
                                                 合併取出
                                             </button>
                                         </div>
@@ -716,8 +716,8 @@ const crLimitMs = (typeof CR_TIME_LIMIT_MS !== 'undefined') ? CR_TIME_LIMIT_MS :
                                                 <span class="text-[10px] text-slate-500">剩 <strong class="text-blue-700">${r.remainingQuantity}</strong>/${r.depositQuantity}箱 (${window.esc(r.staff || '無')})</span>
                                             </div>
                                             <div class="flex items-center space-x-1">
-                                                <button type="button" onclick="window.crOpenEditModal('${r.id}')" class="px-1.5 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded text-[10px] font-bold">修改</button>
-                                                <button type="button" onclick="window.crOpenWithdrawModal('${r.id}')" class="px-1.5 py-0.5 bg-amber-500 text-white rounded text-[10px] font-bold">取出</button>
+                                                <button type="button" onclick="window.crOpenEditModal('${window.jsAttr(r.id)}')" class="px-1.5 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded text-[10px] font-bold">修改</button>
+                                                <button type="button" onclick="window.crOpenWithdrawModal('${window.jsAttr(r.id)}')" class="px-1.5 py-0.5 bg-amber-500 text-white rounded text-[10px] font-bold">取出</button>
                                             </div>
                                         </div>`).join('')}
                                     </div>` : ''}

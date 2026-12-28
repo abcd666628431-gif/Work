@@ -23,28 +23,94 @@ const LOC_NAMES = {
     pt_7: '休息'
 };
 
-const CORS_HEADERS = {
-    'Access-Control-Allow-Origin': '*',
+const BASE_CORS_HEADERS = {
     'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
+    'Access-Control-Allow-Headers': 'Content-Type, X-Worker-Secret',
+    'Vary': 'Origin'
 };
 
-// 記憶體快取（減少重複寫入與同實例防重）
+function getAllowedOrigins(env) {
+    const raw = String(env?.ALLOWED_ORIGINS || '').trim();
+    if (!raw) return [];
+    return raw.split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
+}
+
+function buildCorsHeaders(request, env) {
+    const reqOrigin = String(request?.headers?.get('Origin') || '').trim().replace(/\/+$/, '');
+    const allowed = getAllowedOrigins(env);
+    if (allowed.length > 0) {
+        const allowOrigin = (reqOrigin && allowed.includes(reqOrigin)) ? reqOrigin : allowed[0];
+        return { ...BASE_CORS_HEADERS, 'Access-Control-Allow-Origin': allowOrigin };
+    }
+    return { ...BASE_CORS_HEADERS, 'Access-Control-Allow-Origin': reqOrigin || '*' };
+}
+
+function isOriginAllowed(request, env) {
+    const allowed = getAllowedOrigins(env);
+    if (!allowed.length) return true;
+    const reqOrigin = String(request?.headers?.get('Origin') || '').trim().replace(/\/+$/, '');
+    if (!reqOrigin) return true;
+    return allowed.includes(reqOrigin);
+}
+
+function isWorkerAuthorized(request, url, env) {
+    const secret = String(env?.API_SECRET || '').trim();
+    if (!secret) return true;
+    const hdr = String(request?.headers?.get('X-Worker-Secret') || '').trim();
+    const qKey = String(url?.searchParams?.get('key') || '').trim();
+    return (hdr && hdr === secret) || (qKey && qKey === secret);
+}
+
+// 記憶體快取（減少重複寫入、同實例防重與手動測試頻率限制）
 let _lastSyncSig = '';
 let _memSentMap = {};
 const _inFlightKeys = new Set();
+const _manualTestRateMap = new Map();
+
+function checkManualTestRateLimit(request) {
+    const ip = String(request?.headers?.get('CF-Connecting-IP') || request?.headers?.get('X-Forwarded-For') || 'unknown').split(',')[0].trim();
+    const now = Date.now();
+    const windowMs = 60 * 1000;
+    const maxPerMin = 6;
+    const list = (_manualTestRateMap.get(ip) || []).filter(ts => (now - ts) < windowMs);
+    if (list.length >= maxPerMin) {
+        _manualTestRateMap.set(ip, list);
+        return false;
+    }
+    list.push(now);
+    _manualTestRateMap.set(ip, list);
+    if (_manualTestRateMap.size > 500) {
+        for (const [k, v] of _manualTestRateMap.entries()) {
+            if (!v.length || (now - v[v.length - 1]) >= windowMs) _manualTestRateMap.delete(k);
+        }
+    }
+    return true;
+}
 
 export default {
     async fetch(request, env) {
+        const corsHeaders = buildCorsHeaders(request, env);
         if (request.method === 'OPTIONS') {
-            return new Response(null, { status: 204, headers: CORS_HEADERS });
+            if (!isOriginAllowed(request, env)) {
+                return new Response(null, { status: 403, headers: corsHeaders });
+            }
+            return new Response(null, { status: 204, headers: corsHeaders });
+        }
+        if (!isOriginAllowed(request, env)) {
+            return jsonResponse({ ok: false, error: 'Forbidden Origin' }, 403, false, corsHeaders);
         }
         const url = new URL(request.url);
+        const authed = isWorkerAuthorized(request, url, env);
 
         if (request.method === 'GET') {
             if (url.searchParams.get('diag') === '1') {
+                if (!authed) {
+                    return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, false, corsHeaders);
+                }
                 const diag = await runCloudReminders(env, { dryRun: true });
-                return jsonResponse(diag, 200, true);
+                diag.hasApiSecret = !!String(env?.API_SECRET || '').trim();
+                diag.hasOriginWhitelist = getAllowedOrigins(env).length > 0;
+                return jsonResponse(diag, 200, true, corsHeaders);
             }
             if (url.pathname === '/sent-status' || url.searchParams.get('sent') === '1') {
                 const hasKv = !!env.REMINDER_KV;
@@ -53,40 +119,49 @@ export default {
                     ok: true,
                     hasKv,
                     snapshotUpdatedAt: snap?.updatedAt || 0,
-                    sent: sentMap
-                }, 200);
+                    sent: authed ? sentMap : {}
+                }, 200, false, corsHeaders);
             }
             return jsonResponse({
                 ok: true,
                 service: 'wecom-cloud-scheduler-kv',
                 hasKv: !!env.REMINDER_KV,
-                hasWebhookUrl: !!String(env.WECOM_WEBHOOK_URL || '').trim(),
-                tip: '加上 ?diag=1 可檢視唯讀診斷狀態'
-            }, 200);
+                hasWebhookUrl: !!String(env.WECOM_WEBHOOK_URL || '').trim()
+            }, 200, false, corsHeaders);
         }
 
         if (request.method !== 'POST') {
-            return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405);
+            return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405, false, corsHeaders);
         }
 
         try {
-            const body = await request.json();
+            const rawText = await request.text();
+            if (rawText.length > 524288) {
+                return jsonResponse({ ok: false, error: 'Payload Too Large' }, 413, false, corsHeaders);
+            }
+            const body = JSON.parse(rawText || '{}');
 
-            // 1. 網頁自動同步班表與提醒設定到 Cloudflare KV（不需手動）
+            // 1. 網頁自動同步班表與提醒設定到 Cloudflare KV（若設 API_SECRET 則需驗證）
             if (url.pathname === '/sync-reminders' || body?.action === 'sync') {
-                return await handleSyncReminders(env, body);
+                if (!authed) {
+                    return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, false, corsHeaders);
+                }
+                return await handleSyncReminders(env, body, corsHeaders);
             }
 
             // 2. 直接發送訊息（若已啟用 REMINDER_KV 雲端排程，只允許「手動測試」，全面攔截任何舊版網頁自動發送）
             const content = String(body?.content || '').trim();
             const mentioned = Array.isArray(body?.mentioned_list)
-                ? body.mentioned_list.map(v => String(v || '').trim()).filter(Boolean)
+                ? body.mentioned_list.map(v => String(v || '').trim()).filter(Boolean).slice(0, 30)
                 : [];
             const dedupeKey = String(body?.dedupeKey || '').trim();
             const isManualTest = body?.manualTest === true || content.startsWith('🔔【測試提醒】');
 
             if (!content) {
-                return jsonResponse({ errcode: -1, errmsg: 'empty content' }, 400);
+                return jsonResponse({ errcode: -1, errmsg: 'empty content' }, 400, false, corsHeaders);
+            }
+            if (content.length > 1800) {
+                return jsonResponse({ errcode: -1, errmsg: 'content too long' }, 400, false, corsHeaders);
             }
 
             if (env.REMINDER_KV && !isManualTest) {
@@ -95,14 +170,21 @@ export default {
                     errcode: 0,
                     errmsg: 'handled_by_cloud_cron',
                     blockedLegacyClient: true
-                }, 200);
+                }, 200, false, corsHeaders);
+            }
+
+            if (!authed) {
+                return jsonResponse({ errcode: 401, errmsg: 'unauthorized' }, 401, false, corsHeaders);
+            }
+            if (isManualTest && !checkManualTestRateLimit(request)) {
+                return jsonResponse({ errcode: 429, errmsg: 'too_many_requests' }, 429, false, corsHeaders);
             }
 
             if (dedupeKey) {
                 const sentMap = await readSentMap(env);
                 const claimed = await claimSentLock(env, dedupeKey, sentMap);
                 if (!claimed) {
-                    return jsonResponse({ errcode: 0, errmsg: 'already_sent', duplicate: true }, 200);
+                    return jsonResponse({ errcode: 0, errmsg: 'already_sent', duplicate: true }, 200, false, corsHeaders);
                 }
                 const res = await sendToWecom(env, content, mentioned);
                 if (res.ok) {
@@ -114,13 +196,13 @@ export default {
                     await releaseSentLock(env, dedupeKey);
                 }
                 _inFlightKeys.delete(dedupeKey);
-                return jsonResponse(res.data, res.status);
+                return jsonResponse(res.data, res.status, false, corsHeaders);
             }
 
             const res = await sendToWecom(env, content, mentioned);
-            return jsonResponse(res.data, res.status);
+            return jsonResponse(res.data, res.status, false, corsHeaders);
         } catch (err) {
-            return jsonResponse({ errcode: -1, errmsg: String(err?.message || err) }, 500);
+            return jsonResponse({ errcode: -1, errmsg: String(err?.message || err) }, 500, false, corsHeaders);
         }
     },
 
@@ -129,10 +211,13 @@ export default {
     }
 };
 
-function jsonResponse(payload, status = 200, pretty = false) {
+function jsonResponse(payload, status = 200, pretty = false, corsHeaders = null) {
     return new Response(pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload), {
         status,
-        headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+        headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            ...(corsHeaders || { ...BASE_CORS_HEADERS, 'Access-Control-Allow-Origin': '*' })
+        }
     });
 }
 
@@ -270,7 +355,7 @@ function pruneSentMap(map) {
 }
 
 // === 網頁自動同步處理 ===
-async function handleSyncReminders(env, body) {
+async function handleSyncReminders(env, body, corsHeaders = null) {
     const hasKv = !!env.REMINDER_KV;
     if (!hasKv) {
         const sentMap = await readSentMap(env);
@@ -279,7 +364,7 @@ async function handleSyncReminders(env, body) {
             hasKv: false,
             error: '尚未在 Cloudflare 綁定 REMINDER_KV 儲存空間',
             sent: sentMap
-        }, 200);
+        }, 200, false, corsHeaders);
     }
 
     const schedules = pruneOldSchedules(body?.schedules);
@@ -291,7 +376,7 @@ async function handleSyncReminders(env, body) {
 
     if (_lastSyncSig && _lastSyncSig === signature) {
         const sentMap = await readSentMap(env);
-        return jsonResponse({ ok: true, hasKv: true, unchanged: true, sent: sentMap }, 200);
+        return jsonResponse({ ok: true, hasKv: true, unchanged: true, sent: sentMap }, 200, false, corsHeaders);
     }
 
     const [sentMap, existing] = await Promise.all([readSentMap(env), readSnapshot(env)]);
@@ -303,7 +388,7 @@ async function handleSyncReminders(env, body) {
             unchanged: true,
             updatedAt: existing.updatedAt || 0,
             sent: sentMap
-        }, 200);
+        }, 200, false, corsHeaders);
     }
 
     const snapshot = {
@@ -322,7 +407,7 @@ async function handleSyncReminders(env, body) {
         updatedAt: snapshot.updatedAt,
         datesCount: Object.keys(schedules).length,
         sent: sentMap
-    }, 200);
+    }, 200, false, corsHeaders);
 }
 
 // === 主排程邏輯（完全不讀取 Firebase） ===

@@ -1543,7 +1543,7 @@ let cardsHtml = '';
                             <div class="flex items-center justify-between p-2 bg-white border border-slate-200/80 rounded-xl shadow-2xs">
                                 <div class="flex items-center space-x-2.5 min-w-0 flex-1">
                                     <div class="w-12 h-12 rounded-lg bg-slate-200 overflow-hidden shrink-0 border border-slate-300">
-                                        <img id="trash-thumb-${item.id}" src="${cachedThumb || placeholderSvg}" loading="lazy" decoding="async" class="w-full h-full object-cover">
+                                        <img id="trash-thumb-${window.escAttr(item.id)}" src="${window.escAttr(cachedThumb || placeholderSvg)}" loading="lazy" decoding="async" class="w-full h-full object-cover">
                                     </div>
                                     <div class="min-w-0 flex-1">
                                         <div class="text-[10px] font-mono font-bold text-slate-400">${window.esc(item.time || '12:00')}</div>
@@ -2364,11 +2364,21 @@ window._cachedExportDirHandle = null;
 
         window._stallAuditWarnings = window._stallAuditWarnings || {};
         window._stallAuditLastResults = window._stallAuditLastResults || [];
-        const DEFAULT_CHATANYWHERE_KEY = 'sk-7bYayK6FD2g82EKKx5ATobm6F0bHODDmTj1Ii4y27hlYsX1Q';
 
         window.getAiAuditApiKey = () => {
-            const saved = (localStorage.getItem('work_chatanywhere_api_key') || '').replace(/\s+/g, '');
-            return saved || DEFAULT_CHATANYWHERE_KEY;
+            try {
+                // 清除舊版永久存在本機的明文金鑰，改為僅存於當次工作階段
+                if (localStorage.getItem('work_chatanywhere_api_key')) {
+                    const legacy = (localStorage.getItem('work_chatanywhere_api_key') || '').replace(/\s+/g, '');
+                    if (legacy && !sessionStorage.getItem('work_chatanywhere_api_key')) {
+                        sessionStorage.setItem('work_chatanywhere_api_key', legacy);
+                    }
+                    localStorage.removeItem('work_chatanywhere_api_key');
+                }
+                return (sessionStorage.getItem('work_chatanywhere_api_key') || '').replace(/\s+/g, '');
+            } catch (_) {
+                return '';
+            }
         };
 
         window.promptSetAiApiKey = (onSaved) => {
@@ -2378,13 +2388,13 @@ window._cachedExportDirHandle = null;
             <div id="aiApiKeyModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10060] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
                 <div class="bg-white rounded-2xl p-4 w-full max-w-[330px] shadow-2xl space-y-3 animate-pop-in" onclick="event.stopPropagation()">
                     <div class="flex items-center justify-between border-b border-slate-100 pb-2">
-                        <h3 class="font-black text-sm text-slate-800 flex items-center"><i data-lucide="key-round" class="w-4 h-4 mr-1.5 text-indigo-600"></i>設定 ChatAnywhere API Key</h3>
+                        <h3 class="font-black text-sm text-slate-800 flex items-center"><i data-lucide="key-round" class="w-4 h-4 mr-1.5 text-indigo-600"></i>設定 AI 核對金鑰</h3>
                         <button type="button" onclick="document.getElementById('aiApiKeyModal')?.remove()" class="text-slate-400 hover:text-slate-600 p-1"><i data-lucide="x" class="w-4 h-4"></i></button>
                     </div>
-                    <p class="text-[11px] text-slate-500 leading-relaxed">介面：<code class="bg-slate-100 px-1 rounded font-mono text-indigo-700">api.chatanywhere.org</code> · 模型：<strong>gpt-4o</strong></p>
-                    <input type="text" id="chatAnywhereKeyInput" value="${window.escAttr(curKey)}" placeholder="sk-..." autocomplete="off" spellcheck="false" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
+                    <p class="text-[11px] text-slate-500 leading-relaxed">金鑰僅暫存於本次分頁工作階段，關閉分頁後自動清除以策安全。</p>
+                    <input type="password" id="chatAnywhereKeyInput" value="${window.escAttr(curKey)}" placeholder="輸入 API Key (sk-...)" autocomplete="off" spellcheck="false" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
                     <div class="flex justify-between items-center gap-2 pt-1">
-                        <button type="button" onclick="localStorage.removeItem('work_chatanywhere_api_key'); document.getElementById('chatAnywhereKeyInput').value='${DEFAULT_CHATANYWHERE_KEY}'; window.showToast('已恢復預設金鑰');" class="px-2.5 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">恢復預設</button>
+                        <button type="button" onclick="try{sessionStorage.removeItem('work_chatanywhere_api_key');localStorage.removeItem('work_chatanywhere_api_key');}catch(_){} document.getElementById('chatAnywhereKeyInput').value=''; window.showToast('已清除暫存金鑰');" class="px-2.5 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">清除</button>
                         <div class="flex gap-1.5">
                             <button type="button" onclick="document.getElementById('aiApiKeyModal')?.remove()" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">取消</button>
                             <button type="button" id="saveChatAnywhereKeyBtn" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black shadow-xs">儲存並繼續</button>
@@ -2397,9 +2407,12 @@ window._cachedExportDirHandle = null;
             $('saveChatAnywhereKeyBtn').onclick = () => {
                 const val = ($('chatAnywhereKeyInput')?.value || '').replace(/\s+/g, '');
                 if (!val) return window.showToast('⚠️ 請輸入有效的 API Key', true);
-                localStorage.setItem('work_chatanywhere_api_key', val);
+                try {
+                    sessionStorage.setItem('work_chatanywhere_api_key', val);
+                    localStorage.removeItem('work_chatanywhere_api_key');
+                } catch (_) {}
                 $('aiApiKeyModal')?.remove();
-                window.showToast('✅ API Key 已儲存');
+                window.showToast('✅ API Key 已暫存於本次工作階段');
                 if (typeof onSaved === 'function') onSaved();
             };
         };

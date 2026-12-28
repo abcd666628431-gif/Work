@@ -162,15 +162,22 @@
         };
 
         const _prSafeUrl = (raw) => {
-            const s = String(raw || '').trim();
+            const s = String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
             if (!s) return '';
-            if (/^javascript:/i.test(s)) return '';
-            if (/^https?:\/\//i.test(s)) return s;
-            return 'https://' + s;
+            if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s) && !/^https?:\/\//i.test(s)) return '';
+            const candidate = /^https?:\/\//i.test(s) ? s : ('https://' + s);
+            try {
+                const parsed = new URL(candidate);
+                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+                return parsed.href;
+            } catch (_) {
+                return '';
+            }
         };
 
         window.openProcurementImagePreview = (src, title = '') => {
-            if (!src) return;
+            const safeSrc = window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(src) : '';
+            if (!safeSrc) return;
             document.getElementById('prImagePreviewModal')?.remove();
             const modalHtml = `
             <div id="prImagePreviewModal" class="fixed inset-0 bg-black/85 backdrop-blur-xs z-[10160] flex flex-col items-center justify-center p-4" onclick="this.remove()">
@@ -178,7 +185,7 @@
                     <span class="text-xs font-bold truncate">${window.esc(title || '採購圖片')}</span>
                     <button type="button" onclick="document.getElementById('prImagePreviewModal')?.remove()" class="w-7 h-7 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer">✕</button>
                 </div>
-                <img src="${window.escAttr(src)}" class="max-w-full max-h-[80dvh] rounded-xl shadow-2xl object-contain bg-white/5" onclick="event.stopPropagation()">
+                <img src="${window.escAttr(safeSrc)}" class="max-w-full max-h-[80dvh] rounded-xl shadow-2xl object-contain bg-white/5" onclick="event.stopPropagation()">
             </div>`;
             document.body.insertAdjacentHTML('beforeend', modalHtml);
         };
@@ -883,20 +890,25 @@
                 window.showToast('目前沒有任何採購紀錄');
                 return;
             }
-            window.showConfirm(
-                '清空全部採購紀錄',
-                `確定要清空全部 ${total} 筆採購紀錄嗎？清空後會同步更新至雲端且無法復原，建議先匯出備份。`,
-                () => {
-                    window.procurementRecords = [];
-                    window.saveProcurementRecords();
-                    window._prOpenedDetailKey = '';
-                    ['procurementEditModal', 'prItemDetailModal', 'prUsedUpModal', 'prArrivalModal'].forEach(id => {
-                        document.getElementById(id)?.remove();
-                    });
-                    window.renderProcurementPage();
-                    window.showToast(`🧹 已清空全部 ${total} 筆採購紀錄`);
+            window.openAdminAuthModal?.({
+                title: '管理員驗證（清空全部採購紀錄）',
+                onSuccess: () => {
+                    window.showConfirm(
+                        '清空全部採購紀錄',
+                        `確定要清空全部 ${total} 筆採購紀錄嗎？清空後會同步更新至雲端且無法復原，建議先匯出備份。`,
+                        () => {
+                            window.procurementRecords = [];
+                            window.saveProcurementRecords();
+                            window._prOpenedDetailKey = '';
+                            ['procurementEditModal', 'prItemDetailModal', 'prUsedUpModal', 'prArrivalModal'].forEach(id => {
+                                document.getElementById(id)?.remove();
+                            });
+                            window.renderProcurementPage();
+                            window.showToast(`🧹 已清空全部 ${total} 筆採購紀錄`);
+                        }
+                    );
                 }
-            );
+            });
         };
 
         // === 單一物品明細彈窗（從儀表板卡片點入） ===

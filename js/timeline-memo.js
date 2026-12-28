@@ -883,6 +883,7 @@ const DUTY_WALKER_SVG = `
             </div>`;
 
 window.openMyDutyModal = () => {
+            if (!window.canCurrentUserViewCsMap?.()) return;
             if (!window._myDutyViewer) window._myDutyViewer = window.getMyDutyMe();
             let modal = document.getElementById('myDutyModal');
             if (!modal) {
@@ -1705,6 +1706,23 @@ const prevScrollTop = bodyEl.scrollTop;
             return { schedules, config, signature };
         };
 
+        window.getWecomWorkerSecret = () => {
+            try { return String(localStorage.getItem('work_wecom_worker_secret') || '').trim(); } catch (_) { return ''; }
+        };
+        window.setWecomWorkerSecret = (val) => {
+            const clean = String(val || '').trim();
+            try {
+                if (clean) localStorage.setItem('work_wecom_worker_secret', clean);
+                else localStorage.removeItem('work_wecom_worker_secret');
+            } catch (_) {}
+        };
+        const _buildWecomWorkerHeaders = (withJson = true) => {
+            const headers = withJson ? { 'Content-Type': 'application/json' } : {};
+            const sec = window.getWecomWorkerSecret();
+            if (sec) headers['X-Worker-Secret'] = sec;
+            return headers;
+        };
+
         window.syncRemindersToCloudflare = async (force = false) => {
             const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
             if (!url || !navigator.onLine || window._cfReminderSyncInFlight) return false;
@@ -1719,7 +1737,7 @@ const prevScrollTop = bodyEl.scrollTop;
             try {
                 const res = await fetch(url, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: _buildWecomWorkerHeaders(true),
                     body: JSON.stringify({
                         action: 'sync',
                         schedules: snap.schedules,
@@ -1764,7 +1782,7 @@ const prevScrollTop = bodyEl.scrollTop;
             }
             window._lastCfSentPollAt = now;
             try {
-                const res = await fetch(`${url.replace(/\/+$/, '')}/sent-status`, { method: 'GET' });
+                const res = await fetch(`${url.replace(/\/+$/, '')}/sent-status`, { method: 'GET', headers: _buildWecomWorkerHeaders(false) });
                 const data = await res.json().catch(() => ({}));
                 if (typeof data?.hasKv === 'boolean') {
                     window._cfCloudSchedulerActive = data.hasKv;
@@ -2256,7 +2274,7 @@ const prevScrollTop = bodyEl.scrollTop;
                 if (opts && opts.manualTest === true) payload.manualTest = true;
                 const res = await fetch(url, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: _buildWecomWorkerHeaders(true),
                     body: JSON.stringify(payload)
                 });
                 const data = await res.json().catch(() => ({}));
@@ -3363,6 +3381,13 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.openWecomFormatModal = (initialTab = 'preview') => {
+            window.openAdminAuthModal?.({
+                title: '管理員驗證（提醒設定）',
+                onSuccess: () => window._openWecomFormatModalUnlocked(initialTab)
+            });
+        };
+
+        window._openWecomFormatModalUnlocked = (initialTab = 'preview') => {
             document.getElementById('wecomFormatModal')?.remove();
             const cfg = window.getWecomNotifyConfig();
             window._wecomModalDraft = {
@@ -3536,6 +3561,11 @@ const prevScrollTop = bodyEl.scrollTop;
                                     <input type="checkbox" id="wecomShowMentionLine" ${cfg.showMentionLine ? 'checked' : ''} onchange="window._wecomModalDirty=true; window.refreshWecomFormatPreview()" class="rounded border-slate-300 text-blue-600">
                                     <span>在訊息底部加入原生 @ 提醒</span>
                                 </label>
+
+                                <div class="pt-1 border-t border-slate-100">
+                                    <div class="text-[11px] font-bold text-slate-500 mb-1">雲端推播同步密鑰（選填，需與 Cloudflare 環境變數一致）</div>
+                                    <input type="password" id="wecomWorkerSecretInput" value="${window.escAttr(window.getWecomWorkerSecret ? window.getWecomWorkerSecret() : '')}" placeholder="未設定則留空" autocomplete="off" onchange="window.setWecomWorkerSecret?.(this.value)" class="w-full border border-slate-200 bg-slate-50/80 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs font-mono focus:border-blue-500 focus:outline-none">
+                                </div>
                             </div>
 
                             <div class="bg-white border border-[#e5dfd3] rounded-2xl p-3 space-y-2 shadow-2xs">

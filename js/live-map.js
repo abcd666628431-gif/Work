@@ -1,4 +1,5 @@
 window.renderMap = () => {
+            window.applyCsMapAccessPolicy?.();
             window._lastMapSimRenderKey = '';
             window.updateMapSimulation();
         };
@@ -23,9 +24,10 @@ window.buildGenderDefaultAvatarSvg = (isMale) => {
             const wrapExtra = opts.wrapExtra || '';
             const haloCls = isMale ? 'map-halo-male' : 'map-halo-female';
             const bgCls = p.avatar ? 'bg-[#fdfbf7]' : (isMale ? 'bg-sky-50' : 'bg-pink-50');
-            const content = p.avatar
-                ? `<img ${opts.imgId ? `id="${opts.imgId}"` : ''} src="${p.avatar}" class="w-full h-full object-cover">`
-                : `<div ${opts.imgId ? `id="${opts.imgId}"` : ''} class="w-full h-full">${window.buildGenderDefaultAvatarSvg(isMale)}</div>`;
+            const safeAv = window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(p.avatar) : (p.avatar || '');
+            const content = safeAv
+                ? `<img ${opts.imgId ? `id="${window.escAttr(opts.imgId)}"` : ''} src="${window.escAttr(safeAv)}" class="w-full h-full object-cover">`
+                : `<div ${opts.imgId ? `id="${window.escAttr(opts.imgId)}"` : ''} class="w-full h-full">${window.buildGenderDefaultAvatarSvg(isMale)}</div>`;
             return `
                 <div ${opts.attrs || ''} class="relative ${sizeCls} shrink-0 ${wrapExtra}">
                     <div class="absolute ${haloInset} rounded-full ${haloCls} pointer-events-none z-0"></div>
@@ -37,8 +39,9 @@ window.buildGenderDefaultAvatarSvg = (isMale) => {
         window.buildMapAvatarHtml = (name, sizeMode = 'lg') => {
             const prof = window.getMemberProfile ? window.getMemberProfile(name) : {};
             const isMale = (prof.gender || '女') === '男';
-            const innerHtml = prof.avatar
-                ? `<img src="${prof.avatar}" class="w-full h-full object-cover rounded-full bg-[#fdfbf7]">`
+            const safeAv = window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(prof.avatar) : (prof.avatar || '');
+            const innerHtml = safeAv
+                ? `<img src="${window.escAttr(safeAv)}" class="w-full h-full object-cover rounded-full bg-[#fdfbf7]">`
                 : window.buildGenderDefaultAvatarSvg(isMale);
             const bgCls = prof.avatar ? 'bg-[#fdfbf7]' : (isMale ? 'bg-sky-50' : 'bg-pink-50');
             const haloCls = isMale ? 'map-halo-male' : 'map-halo-female';
@@ -472,7 +475,7 @@ if (actCard) {
                     return `
                     <div data-staff-row="${window.escAttr(item.name)}" onmouseenter="window.showMapMemberRoute('${safeNameAttr}', false, event)" onmousemove="window.updateMapRouteCursorPos(event)" onmouseleave="window.hideMapMemberRoute(false)" onclick="window.openMemberProfilePopup('${safeNameAttr}', '今日排班人員')" class="bg-white border border-slate-200/80 rounded-lg p-1.5 px-2.5 flex items-center justify-between shadow-xs hover:border-blue-300 cursor-pointer active:scale-[0.99] transition-colors">
                         <div class="flex items-center min-w-0 pr-2 gap-1.5">
-                            ${isCleanRole ? window.buildMapAvatarHtml(item.name, 'sm') : (prof.avatar ? `<img src="${prof.avatar}" class="w-4 h-4 rounded-full object-cover shrink-0 border border-slate-200">` : `<div class="w-2 h-2 rounded-full ${item.col.activeBg} shrink-0"></div>`)}
+                            ${isCleanRole ? window.buildMapAvatarHtml(item.name, 'sm') : ((window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(prof.avatar) : prof.avatar) ? `<img src="${window.escAttr(window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(prof.avatar) : prof.avatar)}" class="w-4 h-4 rounded-full object-cover shrink-0 border border-slate-200">` : `<div class="w-2 h-2 rounded-full ${item.col.activeBg} shrink-0"></div>`)}
                             <span class="font-black text-[11px] text-slate-800 tracking-wide truncate">${window.esc(item.name)}</span>
                             ${hasId ? `<span class="text-[9px] font-mono font-bold text-slate-500 bg-slate-100 px-1 py-0.2 rounded shrink-0">${window.esc(prof.id.trim())}</span>` : ''}
                         </div>

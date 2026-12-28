@@ -784,6 +784,7 @@ window.clearCurrentWeekCsRoster = () => {
         };
 
         window.openCsWeeklyRosterModal = () => {
+            if (!window.canCurrentUserViewCsMap?.()) return;
             let modal = $('csWeeklyRosterModal');
             if (!modal) {
                 modal = document.createElement('div');
@@ -2210,6 +2211,7 @@ if (currentUser && db) {
         };
 
 window.openScheduleManager = () => {
+            if (!window.canCurrentUserViewCsMap?.()) return;
             window.flushDeferredSync?.();
             if (window.isMobileSchedViewport()) {
                 window.mobileSchedMode = 'view';
