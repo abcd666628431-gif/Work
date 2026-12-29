@@ -1655,6 +1655,10 @@
         };
 
         window.openAttendanceModal = () => {
+            if (window.canCurrentUserUseSettingsMenu && !window.canCurrentUserUseSettingsMenu('attendance')) {
+                window.showToast?.('🔒 此功能未開放權限', true);
+                return;
+            }
             if (typeof window.openAdminAuthModal === 'function') {
                 window.openAdminAuthModal({
                     title: '打卡出勤驗證（加密區）',

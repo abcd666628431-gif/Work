@@ -558,6 +558,10 @@ const wds = (task.weekdays || []).map(w => wdMap[w]).filter(Boolean);
         };
 
 window.openCleanerFlowModal = () => {
+            if (window.canCurrentUserUseSettingsMenu && !window.canCurrentUserUseSettingsMenu('cleanerFlow')) {
+                window.showToast?.('🔒 此功能未開放權限', true);
+                return;
+            }
             document.getElementById('cleanerFlowModal')?.remove();
             const todayStr = getTodayDateStr();
             const [y, m] = todayStr.split('-').map(Number);

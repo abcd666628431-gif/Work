@@ -2598,20 +2598,29 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             return name;
         };
 
+        window._userAccessCloudLoaded = false;
+
         window.canCurrentUserViewCsMap = () => {
             const cfg = window.getUserAccessConfig();
             const name = window.getCurrentVerifiedUser();
-            if (name && cfg.users?.[name]) {
-                if (cfg.users[name].tabVisibility && typeof cfg.users[name].tabVisibility === 'object') {
-                    return cfg.users[name].tabVisibility.map !== false && !!cfg.users[name].canViewCsMap;
+            if (name) {
+                if (cfg.users?.[name]) {
+                    if (cfg.users[name].tabVisibility && typeof cfg.users[name].tabVisibility === 'object') {
+                        return cfg.users[name].tabVisibility.map !== false && !!cfg.users[name].canViewCsMap;
+                    }
+                    if (cfg.users[name].canViewCsMap) return true;
                 }
-                if (cfg.users[name].canViewCsMap) return true;
+                // 已辨識名稱但未個別開放客服地圖者，一律以用戶管理／預設訪客為準，不被舊設備白名單覆蓋
+                return !!(cfg.guestTabVisibility && cfg.guestTabVisibility.map !== false && cfg.guestTabVisibility._csMap);
+            }
+            if (cfg.guestTabVisibility && typeof cfg.guestTabVisibility === 'object') {
+                return cfg.guestTabVisibility.map !== false && !!cfg.guestTabVisibility._csMap;
             }
             const devKeys = window.getCurrentDeviceKeys();
             if (cfg.allowedDevices && devKeys.some(k => !!cfg.allowedDevices[k]?.allowed)) {
                 return true;
             }
-            return !!(cfg.guestTabVisibility && cfg.guestTabVisibility.map !== false && cfg.guestTabVisibility._csMap);
+            return false;
         };
 
         const SETTINGS_MENU_PERM_ITEMS = [
@@ -2629,6 +2638,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
         window.getEffectiveTabVisibilityForCurrentUser = () => {
             const base = (typeof defaultTabVisibility === 'object' && defaultTabVisibility) ? { ...defaultTabVisibility } : {};
             const globalVis = (typeof tabVisibilityState === 'object' && tabVisibilityState) ? tabVisibilityState : {};
+            const rawSaved = getLocal('work_cache_user_access_passwords', null);
             const cfg = window.getUserAccessConfig ? window.getUserAccessConfig() : {};
             const curName = window.getCurrentVerifiedUser ? window.getCurrentVerifiedUser() : '';
             if (curName && cfg.users?.[curName]?.tabVisibility && typeof cfg.users[curName].tabVisibility === 'object') {
@@ -2637,7 +2647,19 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             if (cfg.guestTabVisibility && typeof cfg.guestTabVisibility === 'object') {
                 return { ...base, ...cfg.guestTabVisibility };
             }
+            // 全新裝置首次開啟且尚在等待雲端權限同步時，先採最小安全權限避免閃現未開放設定項
+            if (!rawSaved && !window._userAccessCloudLoaded && navigator.onLine) {
+                const safeWait = { ...base, ...globalVis };
+                SETTINGS_MENU_PERM_ITEMS.forEach(m => { safeWait[`menu_${m.key}`] = (m.key === 'logs'); });
+                return safeWait;
+            }
             return { ...base, ...globalVis };
+        };
+
+        window.canCurrentUserUseSettingsMenu = (menuKey) => {
+            if (!menuKey) return true;
+            const eff = window.getEffectiveTabVisibilityForCurrentUser ? window.getEffectiveTabVisibilityForCurrentUser() : null;
+            return !eff || eff[`menu_${menuKey}`] !== false;
         };
 
         window.applyUserTabVisibilityPolicy = () => {
@@ -2646,7 +2668,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             const sig = tabOrderList.map(k => `${k}:${eff[k] !== false ? '1' : '0'}`).join('|');
             if (window._lastAppliedUserTabVisSig !== sig) {
                 window._lastAppliedUserTabVisSig = sig;
-                if (typeof window.renderTabs === 'function') window.renderTabs();
+                if (typeof window.applyTabVisibility === 'function') window.applyTabVisibility();
             }
             const dropdown = document.getElementById('settingsDropdown');
             if (dropdown) {
@@ -2654,7 +2676,32 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                     const key = btn.getAttribute('data-settings-item');
                     const allow = eff[`menu_${key}`] !== false;
                     btn.classList.toggle('hidden', !allow);
+                    btn.classList.toggle('flex', allow);
+                    btn.style.display = allow ? '' : 'none';
                 });
+                // 自動隱藏多餘分隔線（上方或下方無可見按鈕時隱藏）
+                const children = Array.from(dropdown.children).filter(el => el.id !== 'settingsIdentityStatus' && el.tagName !== 'INPUT');
+                let seenVisibleBefore = false;
+                children.forEach((el, idx) => {
+                    if (el.hasAttribute('data-settings-divider')) {
+                        const hasVisibleAfter = children.slice(idx + 1).some(nxt => nxt.hasAttribute('data-settings-item') && nxt.style.display !== 'none');
+                        const showDiv = seenVisibleBefore && hasVisibleAfter;
+                        el.classList.toggle('hidden', !showDiv);
+                        el.style.display = showDiv ? '' : 'none';
+                        if (showDiv) seenVisibleBefore = false;
+                    } else if (el.hasAttribute('data-settings-item') && el.style.display !== 'none') {
+                        seenVisibleBefore = true;
+                    }
+                });
+                const statusEl = document.getElementById('settingsIdentityStatus');
+                if (statusEl) {
+                    const curName = window.getCurrentVerifiedUser ? window.getCurrentVerifiedUser() : '';
+                    const cfg = window.getUserAccessConfig ? window.getUserAccessConfig() : {};
+                    const hasCustom = !!(curName && cfg.users?.[curName]?.tabVisibility);
+                    const idLabel = curName || '未命名訪客';
+                    const ruleLabel = hasCustom ? '個別權限' : (cfg.guestTabVisibility ? '預設訪客' : '系統預設');
+                    statusEl.innerHTML = `<span class="truncate">身分：${window.esc(idLabel)}</span><span class="shrink-0 px-1.5 py-0.2 rounded bg-slate-100 text-slate-500">${ruleLabel}</span>`;
+                }
             }
             const curTab = localStorage.getItem('activeTab') || 'gallery';
             if (eff[curTab] === false) {
@@ -2675,6 +2722,9 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                 if (window.currentMapRole !== 'clean') {
                     window.toggleMapRoleMode?.('clean', true);
                 }
+                document.getElementById('mapCsLayer')?.classList.add('hidden');
+                document.getElementById('mapCleanLayer')?.classList.remove('hidden');
+                document.getElementById('mapMyDutyBtn')?.classList.add('hidden');
                 if (document.getElementById('myDutyModal')) {
                     window.closeMyDutyModal?.();
                 }
@@ -3286,6 +3336,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                 </div>`;
             };
 
+            const curVerifiedName = window.getCurrentVerifiedUser ? window.getCurrentVerifiedUser() : '';
             const guestEff = st.guestTabVis || {};
             const guestCardHtml = `
                 <div class="space-y-1.5">
@@ -3293,6 +3344,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                         <span class="w-1.5 h-3.5 rounded-full bg-amber-500 shrink-0"></span>
                         <span class="text-[11px] font-black text-amber-900 tracking-wide">預設訪客</span>
                         <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-700">未個別設定者套用</span>
+                        ${!curVerifiedName ? '<span class="text-[9.5px] font-black px-1.5 py-0.2 rounded bg-sky-100 text-sky-700 border border-sky-300">目前本機</span>' : ''}
                     </div>
                     <div class="rounded-xl border border-[#e2dacb] bg-[#fffdf8] px-2.5 py-2 shadow-2xs flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
                         <div class="flex items-center gap-2 sm:w-[170px] shrink-0">
@@ -3323,6 +3375,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                             <div class="flex-1 min-w-0 space-y-1">
                                 <div class="flex items-center gap-1 flex-wrap">
                                     <span class="text-xs font-black text-slate-800 truncate">${window.esc(name)}</span>
+                                    ${curVerifiedName && curVerifiedName === name ? '<span class="text-[9px] font-black px-1 rounded bg-sky-100 text-sky-700 border border-sky-300">本機</span>' : ''}
                                     ${hasUniqueId ? `<span class="text-[9.5px] font-mono font-bold text-slate-400">${window.esc(empId)}</span>` : ''}
                                     ${!inCsList && !hasDeviceIdentity ? '<span class="text-[9px] font-bold px-1 rounded bg-amber-50 text-amber-700 border border-amber-200">非客服</span>' : ''}
                                 </div>
@@ -3379,7 +3432,17 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                 window.showToast(`⚠️ 無法儲存：${dupNames[0]} 與 ${dupMap[dupNames[0]].join('、')} 的密碼重複，每人密碼必須不同`, true);
                 return;
             }
-            const { payload, synced } = await window.saveUserAccessConfig(st.drafts, st.csMapPerms || {}, null, st.tabPerms || {}, st.guestTabVis);
+            // 同步清理舊設備名單中與用戶管理衝突的殘留客服地圖授權
+            const curAccess = window.getUserAccessConfig ? window.getUserAccessConfig() : {};
+            const nextAllowedDevices = { ...(curAccess.allowedDevices || {}) };
+            const devMap = window._latestCloudDevicesMap || {};
+            Object.keys(nextAllowedDevices).forEach(dk => {
+                const devName = String(devMap[dk]?.name || nextAllowedDevices[dk]?.label || '').trim();
+                if (devName && Object.prototype.hasOwnProperty.call(st.csMapPerms || {}, devName) && !st.csMapPerms[devName]) {
+                    delete nextAllowedDevices[dk];
+                }
+            });
+            const { payload, synced } = await window.saveUserAccessConfig(st.drafts, st.csMapPerms || {}, nextAllowedDevices, st.tabPerms || {}, st.guestTabVis);
             const totalSet = Object.keys(payload.users).filter(k => payload.users[k]?.pwdHash || payload.users[k]?.password).length;
             const totalCsMap = Object.keys(payload.users).filter(k => payload.users[k]?.canViewCsMap).length;
             document.getElementById('userManageModal')?.remove();
@@ -3870,8 +3933,9 @@ window.onIosMainTabClick = (tabKey) => {
                 window.syncMainTabIosSlider(curActive, false);
             }
 
-            if (tabVisibilityState[curActive] === false) {
-                const firstVisible = tabOrderList.find(k => tabVisibilityState[k] !== false);
+            const effVis = window.getEffectiveTabVisibilityForCurrentUser ? window.getEffectiveTabVisibilityForCurrentUser() : tabVisibilityState;
+            if (effVis[curActive] === false) {
+                const firstVisible = tabOrderList.find(k => tabMetadataMap[k] && effVis[k] !== false);
                 if (firstVisible) window.switchTab(firstVisible);
             }
         };
@@ -3885,6 +3949,10 @@ window.onIosMainTabClick = (tabKey) => {
 
 window.openTabVisibilityModal = () => {
     $('settingsDropdown')?.classList.add('hidden');
+    if (!window.canCurrentUserUseSettingsMenu?.('tabVisibility')) {
+        window.showToast?.('🔒 此功能未開放權限', true);
+        return;
+    }
     window.openAdminAuthModal({
         title: '管理員驗證（調整分頁顯示）',
         onSuccess: () => {
@@ -6774,6 +6842,7 @@ window.toggleSettingsMenu = (e) => {
             return;
         }
     }
+    window.applyUserTabVisibilityPolicy?.();
     $('settingsDropdown')?.classList.toggle('hidden');
 };
         document.addEventListener('click', (e) => {
@@ -7376,6 +7445,7 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
             });
 
             bindSync('user_access_passwords', 'work_cache_user_access_passwords', d => {
+                window._userAccessCloudLoaded = true;
                 if (!d || typeof d !== 'object') return;
                 const nextObj = {
                     gateEnabled: !!d.gateEnabled,
@@ -8268,6 +8338,10 @@ if (_galleryChanged) {
 }
 
         window.openDataBackupModal = () => {
+            if (!window.canCurrentUserUseSettingsMenu?.('dataBackup')) {
+                window.showToast?.('🔒 此功能未開放權限', true);
+                return;
+            }
             document.getElementById('dataBackupModal')?.remove();
             const modalHtml = `
             <div id="dataBackupModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10120] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
@@ -8996,10 +9070,12 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
                     : Promise.resolve();
                 await loadLocalFastCache();
                 window.applyTabVisibility();
+                window.applyUserTabVisibilityPolicy?.();
                 window.updatePatrolDateInputUI();
-                const defaultTab = tabVisibilityState['gallery'] !== false 
+                const initEffVis = window.getEffectiveTabVisibilityForCurrentUser ? window.getEffectiveTabVisibilityForCurrentUser() : tabVisibilityState;
+                const defaultTab = initEffVis['gallery'] !== false 
                     ? 'gallery' 
-                    : (tabOrderList.find(k => tabVisibilityState[k] !== false) || 'gallery');
+                    : (tabOrderList.find(k => tabMetadataMap[k] && initEffVis[k] !== false) || 'gallery');
                 window.switchTab(defaultTab);
                 if (window.lucide) lucide.createIcons({ root: document.querySelector('header') });
                 window.startAlignedClockLoop();
@@ -9200,6 +9276,10 @@ window.pushMeetingReportsToAllIframes = (reports) => {
 
 
         window.openMeetingReportModal = () => {
+    if (!window.canCurrentUserUseSettingsMenu?.('meetingReport')) {
+        window.showToast?.('🔒 此功能未開放權限', true);
+        return;
+    }
     const modal = document.getElementById('meetingReportModal');
     const iframe = document.getElementById('meetingReportIframe');
     if (modal && iframe) {
@@ -9679,6 +9759,10 @@ window.pushMeetingReportsToAllIframes = (reports) => {
             };
 
             window.openClickSoundModal = () => {
+                if (!window.canCurrentUserUseSettingsMenu?.('clickSound')) {
+                    window.showToast?.('🔒 此功能未開放權限', true);
+                    return;
+                }
                 let modal = document.getElementById('clickSoundModal');
                 if (!modal) {
                     modal = document.createElement('div');

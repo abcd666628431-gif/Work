@@ -3381,6 +3381,10 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.openWecomFormatModal = (initialTab = 'preview') => {
+            if (window.canCurrentUserUseSettingsMenu && !window.canCurrentUserUseSettingsMenu('wecomReminder')) {
+                window.showToast?.('🔒 此功能未開放權限', true);
+                return;
+            }
             window.openAdminAuthModal?.({
                 title: '管理員驗證（提醒設定）',
                 onSuccess: () => window._openWecomFormatModalUnlocked(initialTab)
