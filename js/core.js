@@ -3250,7 +3250,7 @@ const clean = String(codeVal).trim().replace(/^#/, '').replace(/^(?:1-|[RJ]-?)/i
         };
         const formatStallCode = window.formatStallCode;
 
-        const DEFAULT_GALLERY_CATS = ['全部', '未導出', '提早收工', '清潔', '營業相', '測溫相'];
+        const DEFAULT_GALLERY_CATS = ['全部', '未導出', '提早收工', '清潔', '營業相', '測溫相', '返豬相'];
         window.sanitizeGalleryCategories = (cats) => {
             if (!Array.isArray(cats)) return [...DEFAULT_GALLERY_CATS];
             const cleaned = cats

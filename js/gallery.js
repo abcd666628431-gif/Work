@@ -1605,15 +1605,24 @@ let cardsHtml = '';
             }
         };
 
+        window.isPorkReturnTimeWindow = (timeStr) => {
+            const m = String(timeStr || '').trim().match(/^(\d{1,2}):(\d{1,2})$/);
+            if (!m) return false;
+            const mins = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+            return mins >= 360 && mins <= 470; // 06:00 ~ 07:50
+        };
+
         window.openEditGalleryModal = (id, e) => {
             if (e) e.stopPropagation();
             const item = galleryItems.find(x => x.id === id);
             if (!item) return;
 
-            const catList = ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相'];
+            const catList = ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相', '返豬相'];
             const rawCat = item.category === '收工' ? '提早收工' : item.category;
-            const curCat = (rawCat && rawCat !== '未分類') ? rawCat : '';
             const curTime = item.time || '12:00';
+            const curCat = window.isPorkReturnTimeWindow(curTime)
+                ? '返豬相'
+                : ((rawCat && rawCat !== '未分類') ? rawCat : '');
 
             window._modalUserOverridden = false;
 
@@ -1679,39 +1688,61 @@ let cardsHtml = '';
 
 window.updateModalEarlyCloseBtnUI = () => {
             const titleVal = $('editModalTitleInput')?.value.trim() || '';
+            const timeVal = $('editModalTimeInput')?.value || '12:00';
+            const isPorkTime = window.isPorkReturnTimeWindow(timeVal);
             const allowed = window.canSelectEarlyCloseForStall(titleVal);
             const input = $('editModalCatInput');
-            const earlyBtn = document.querySelector('#editModalCatGroup .modal-cat-btn[data-cat="提早收工"]');
+
+            if (isPorkTime) {
+                if (input) input.value = '返豬相';
+                document.querySelectorAll('#editModalCatGroup .modal-cat-btn').forEach(btn => {
+                    const cat = btn.dataset.cat;
+                    if (cat === '返豬相') {
+                        btn.className = 'modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all bg-rose-500 text-white border-rose-500 shadow-xs';
+                        btn.textContent = '返豬相';
+                        btn.title = '';
+                    } else {
+                        btn.className = 'modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                        btn.textContent = `🔒${cat}`;
+                        btn.title = '06:00–07:50 拍攝自動鎖定為「返豬相」';
+                    }
+                });
+                return;
+            }
 
             if (!allowed && input && (input.value === '提早收工' || input.value === '收工')) {
                 input.value = '清潔';
-                document.querySelectorAll('#editModalCatGroup .modal-cat-btn').forEach(btn => {
-                    const isActive = btn.dataset.cat === '清潔';
-                    btn.className = `modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all ${isActive ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
-                });
             }
 
-            if (earlyBtn) {
-                if (!allowed) {
-                    earlyBtn.className = 'modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
-                    earlyBtn.textContent = '🔒提早收工';
-                    earlyBtn.title = '一樓只有 1-002、1-020、1-023 可以選擇「提早收工」';
+            document.querySelectorAll('#editModalCatGroup .modal-cat-btn').forEach(btn => {
+                const cat = btn.dataset.cat;
+                if (cat === '提早收工' && !allowed) {
+                    btn.className = 'modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                    btn.textContent = '🔒提早收工';
+                    btn.title = '一樓只有 1-002、1-020、1-023 可以選擇「提早收工」';
                 } else {
-                    const isActive = input?.value === '提早收工';
-                    earlyBtn.className = `modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all ${isActive ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
-                    earlyBtn.textContent = '提早收工';
-                    earlyBtn.title = '';
+                    const isActive = input?.value === cat;
+                    btn.className = `modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all ${isActive ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
+                    btn.textContent = cat;
+                    btn.title = '';
                 }
-            }
+            });
         };
 
         window.runModalAutoDetect = (force = false) => {
             window.updateModalEarlyCloseBtnUI?.();
+            const timeVal = $('editModalTimeInput')?.value || '12:00';
+            const hintBox = $('editModalAutoHint');
+            if (window.isPorkReturnTimeWindow(timeVal)) {
+                if (hintBox) {
+                    hintBox.className = 'mb-2.5 p-2 rounded-xl text-[11px] font-bold border border-rose-200 bg-rose-50 text-rose-700 flex items-center gap-1';
+                    hintBox.innerHTML = '🔒 06:00–07:50 拍攝自動鎖定為「返豬相」';
+                }
+                return;
+            }
             if (window._modalUserOverridden && !force) return;
 
             const titleVal = $('editModalTitleInput')?.value.trim() || '';
-            const timeVal = $('editModalTimeInput')?.value || '12:00';
-            const hintBox = $('editModalAutoHint');
             if (!hintBox) return;
 
             if (!titleVal || !window.stallList || !window.stallList.length) {
@@ -1794,6 +1825,14 @@ window.updateModalEarlyCloseBtnUI = () => {
 
         window.setModalEditCat = (cat, isUserClick = false) => {
             const titleVal = $('editModalTitleInput')?.value.trim() || '';
+            const timeVal = $('editModalTimeInput')?.value || '12:00';
+            if (window.isPorkReturnTimeWindow(timeVal) && cat !== '返豬相') {
+                if (isUserClick) {
+                    window.showToast('🔒 06:00–07:50 拍攝僅能選擇「返豬相」', true);
+                }
+                window.updateModalEarlyCloseBtnUI?.();
+                return;
+            }
             if ((cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(titleVal)) {
                 if (isUserClick) {
                     window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
@@ -1826,12 +1865,19 @@ window.updateModalEarlyCloseBtnUI = () => {
             const item = galleryItems.find(x => x.id === id);
             if (!item) return;
 
-            const newTitle = $('editModalTitleInput')?.value.trim() || '無標題';
-            const newCat = $('editModalCatInput')?.value || '提早收工';
+            let newTitle = $('editModalTitleInput')?.value.trim() || '無標題';
             const newTime = $('editModalTimeInput')?.value || '12:00';
+            const newCat = window.isPorkReturnTimeWindow(newTime) ? '返豬相' : ($('editModalCatInput')?.value || '提早收工');
 
             if ((newCat === '提早收工' || newCat === '收工') && !window.canSelectEarlyCloseForStall(newTitle)) {
                 return window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+            }
+
+            if (newCat === '測溫相') {
+                const [th] = String(newTime || '12:00').split(':').map(Number);
+                const suffix = (!isNaN(th) && th < 12) ? '上午測溫相' : '下午測溫相';
+                const baseTitle = newTitle.replace(/\s*(?:上午|下午)?測溫相\s*/g, ' ').trim();
+                newTitle = (baseTitle && baseTitle !== '無標題') ? `${baseTitle} ${suffix}` : suffix;
             }
 
             const editTs = Date.now();
@@ -1915,6 +1961,35 @@ $('galleryItemEditModal')?.remove();
       }
       const bar = $('gallerySelectionBar');
       if (bar) bar.classList.toggle('hidden', !isSelect);
+      const showCleanZoneBtns = isSelect && currentGalleryCategory === '清潔';
+      $('gallerySelectFishBtn')?.classList.toggle('hidden', !showCleanZoneBtns);
+      $('gallerySelectGardenBtn')?.classList.toggle('hidden', !showCleanZoneBtns);
+      window.updateGallerySelectionUI();
+  };
+
+  window.selectGalleryCleanZone = (zone) => {
+      if (!window.isGallerySelectMode) {
+          window.isGallerySelectMode = true;
+          window.selectedGalleryIds.clear();
+          window.applyGallerySelectModeUI?.();
+      }
+      const { filtered } = window._getGalleryFilteredItems ? window._getGalleryFilteredItems() : { filtered: [] };
+      const targets = filtered.filter(item => {
+          const t = String(item.title || '').trim();
+          if (zone === 'fish') return /^R[-_\s]?\d/i.test(t) || t.includes('魚檔');
+          if (zone === 'garden') return /^J[-_\s]?\d/i.test(t) || t.includes('花園仔') || t.includes('雞檔');
+          return false;
+      });
+      const label = zone === 'fish' ? '魚檔' : '花園仔';
+      if (!targets.length) {
+          window.showToast(`目前沒有「${label}」清潔相片`);
+          return;
+      }
+      const isExactSame = window.selectedGalleryIds.size === targets.length && targets.every(i => window.selectedGalleryIds.has(i.id));
+      window.selectedGalleryIds.clear();
+      if (!isExactSame) {
+          targets.forEach(i => window.selectedGalleryIds.add(i.id));
+      }
       window.updateGallerySelectionUI();
   };
 
@@ -3071,6 +3146,8 @@ window.exportGalleryExcelCSV = async () => {
                     return 'bg-emerald-100 text-emerald-800 border-emerald-400';
                 case '開工-雞相':
                     return 'bg-purple-100 text-purple-800 border-purple-400';
+                case '返豬相':
+                    return 'bg-rose-100 text-rose-800 border-rose-400';
                 default:
                     return 'bg-slate-100 text-slate-700 border-slate-300';
             }
@@ -3465,7 +3542,55 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                     <span class="text-xs font-black text-blue-700 tracking-wide">放開即可上傳圖片</span>
                 </div>`;
 
-            grid.innerHTML = `${overlayHtml}<div class="grid grid-cols-3 gap-1.5 pb-8">${cameraSlotHtml}${renderedCards.join('')}</div>`;
+            if (currentGalleryCategory === '清潔') {
+                const fishCards = [];
+                const gardenCards = [];
+                const otherCards = [];
+                groupedList.forEach((groupItems, idx) => {
+                    const t = String(groupItems[0]?.title || '').trim();
+                    const html = renderedCards[idx];
+                    if (/^R[-_\s]?\d/i.test(t) || t.includes('魚檔')) {
+                        fishCards.push(html);
+                    } else if (/^J[-_\s]?\d/i.test(t) || t.includes('花園仔') || t.includes('雞檔')) {
+                        gardenCards.push(html);
+                    } else {
+                        otherCards.push(html);
+                    }
+                });
+                const cleanSections = [];
+                cleanSections.push(`
+                    <div class="space-y-1.5">
+                        <button type="button" onclick="window.selectGalleryCleanZone('fish')" title="點擊只選取魚檔相片" class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg hover:bg-cyan-50 active:scale-95 transition-all cursor-pointer select-none">
+                            <span class="w-1.5 h-3.5 rounded-full bg-cyan-500 shrink-0"></span>
+                            <span class="text-[11px] font-black text-cyan-800 tracking-wide">魚檔</span>
+                            <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-cyan-100 text-cyan-700">${fishCards.length}</span>
+                        </button>
+                        <div class="grid grid-cols-3 gap-1.5">${cameraSlotHtml}${fishCards.join('')}</div>
+                    </div>`);
+                cleanSections.push(`
+                    <div class="space-y-1.5 pt-2 border-t border-slate-200/80">
+                        <button type="button" onclick="window.selectGalleryCleanZone('garden')" title="點擊只選取花園仔相片" class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg hover:bg-emerald-50 active:scale-95 transition-all cursor-pointer select-none">
+                            <span class="w-1.5 h-3.5 rounded-full bg-emerald-500 shrink-0"></span>
+                            <span class="text-[11px] font-black text-emerald-800 tracking-wide">花園仔</span>
+                            <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-700">${gardenCards.length}</span>
+                        </button>
+                        <div class="grid grid-cols-3 gap-1.5">${gardenCards.length ? gardenCards.join('') : '<div class="col-span-3 text-center text-[11px] font-bold text-slate-400 py-3">尚無花園仔清潔相片</div>'}</div>
+                    </div>`);
+                if (otherCards.length) {
+                    cleanSections.push(`
+                        <div class="space-y-1.5 pt-2 border-t border-slate-200/80">
+                            <div class="flex items-center gap-1.5 px-1 pt-0.5">
+                                <span class="w-1.5 h-3.5 rounded-full bg-slate-400 shrink-0"></span>
+                                <span class="text-[11px] font-black text-slate-700 tracking-wide">其他區域</span>
+                                <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-slate-200/80 text-slate-600">${otherCards.length}</span>
+                            </div>
+                            <div class="grid grid-cols-3 gap-1.5">${otherCards.join('')}</div>
+                        </div>`);
+                }
+                grid.innerHTML = `${overlayHtml}<div class="space-y-2 pb-8">${cleanSections.join('')}</div>`;
+            } else {
+                grid.innerHTML = `${overlayHtml}<div class="grid grid-cols-3 gap-1.5 pb-8">${cameraSlotHtml}${renderedCards.join('')}</div>`;
+            }
             if (window._galleryThumbObserver) {
                 window._galleryThumbObserver.disconnect();
                 window._galleryThumbObserver = null;
@@ -3647,41 +3772,73 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
         };
 
         window.updateBatchEarlyCloseBtnState = () => {
-            const applyBtnLock = (btn, allowed, isSelected) => {
-                if (!btn) return;
-                if (!allowed) {
-                    btn.className = 'flex-1 py-[5px] rounded-lg text-[12px] font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
-                    btn.textContent = '🔒提早收工';
-                    btn.title = '一樓只有 1-002、1-020、1-023 可以選擇「提早收工」';
-                } else {
-                    btn.className = `flex-1 py-[5px] rounded-lg text-[13px] font-bold border transition-all active:scale-95 ${isSelected ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
-                    btn.textContent = '提早收工';
-                    btn.title = '';
+            const batchCats = ['提早收工', '清潔', '營業相', '測溫相', '返豬相'];
+            const applyRowCatBtns = (prefixId, timeStr, prefixVal, codeVal, curCat, setCatFn) => {
+                const isPorkTime = window.isPorkReturnTimeWindow(timeStr);
+                const earlyAllowed = window.canSelectEarlyCloseForStall(prefixVal, codeVal);
+                if (isPorkTime) {
+                    if (curCat !== '返豬相') setCatFn('返豬相');
+                    batchCats.forEach(cat => {
+                        const btn = $(`${prefixId}${cat}`);
+                        if (!btn) return;
+                        if (cat === '返豬相') {
+                            btn.className = 'flex-1 py-[5px] rounded-lg text-[12px] font-bold border transition-all active:scale-95 bg-rose-500 text-white border-rose-500 shadow-xs';
+                            btn.textContent = '返豬相';
+                            btn.title = '';
+                        } else {
+                            btn.className = 'flex-1 py-[5px] rounded-lg text-[11px] font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                            btn.textContent = `🔒${cat}`;
+                            btn.title = '06:00–07:50 拍攝自動鎖定為「返豬相」';
+                        }
+                    });
+                    return;
                 }
+                if (!earlyAllowed && (curCat === '提早收工' || curCat === '收工')) {
+                    setCatFn('');
+                    curCat = '';
+                }
+                batchCats.forEach(cat => {
+                    const btn = $(`${prefixId}${cat}`);
+                    if (!btn) return;
+                    if (cat === '提早收工' && !earlyAllowed) {
+                        btn.className = 'flex-1 py-[5px] rounded-lg text-[11px] font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                        btn.textContent = '🔒提早收工';
+                        btn.title = '一樓只有 1-002、1-020、1-023 可以選擇「提早收工」';
+                    } else {
+                        const isSelected = curCat === cat;
+                        btn.className = `flex-1 py-[5px] rounded-lg text-[12px] font-bold border transition-all active:scale-95 ${isSelected ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
+                        btn.textContent = cat;
+                        btn.title = '';
+                    }
+                });
             };
 
             if (window.isBatchMergedView) {
-                const allowed = window.canSelectEarlyCloseForStall(window.mergedBatchForm.prefix, window.mergedBatchForm.code);
-                if (!allowed && (window.mergedBatchForm.category === '提早收工' || window.mergedBatchForm.category === '收工')) {
-                    window.mergedBatchForm.category = '';
-                    window._batchCategoryLocked = false;
-                }
-                applyBtnLock($('merged-cat-btn-提早收工'), allowed, window.mergedBatchForm.category === '提早收工');
+                applyRowCatBtns(
+                    'merged-cat-btn-',
+                    window.mergedBatchForm.time || '12:00',
+                    window.mergedBatchForm.prefix,
+                    window.mergedBatchForm.code,
+                    window.mergedBatchForm.category,
+                    (v) => { window.mergedBatchForm.category = v; window._batchCategoryLocked = (v === '返豬相'); }
+                );
             } else {
                 (window.pendingUploadImages || []).forEach(it => {
-                    const allowed = window.canSelectEarlyCloseForStall(it.prefix, it.code);
-                    if (!allowed && (it.category === '提早收工' || it.category === '收工')) {
-                        it.category = '';
-                        it._categoryLocked = false;
-                    }
-                    applyBtnLock($(`btn-cat-${it.tempId}-提早收工`), allowed, it.category === '提早收工');
+                    applyRowCatBtns(
+                        `btn-cat-${it.tempId}-`,
+                        it.time || '12:00',
+                        it.prefix,
+                        it.code,
+                        it.category,
+                        (v) => { it.category = v; it._categoryLocked = (v === '返豬相'); }
+                    );
                 });
             }
         };
 
         window.checkGalleryStallExists = (prefix, codeRaw, category = '') => {
             const cat = String(category || '').trim();
-            if (cat === '測溫相') {
+            if (cat === '測溫相' || cat === '返豬相') {
                 return { ok: true, skipped: true, empty: false, fullCode: '' };
             }
             const pClean = String(prefix || '').trim().toUpperCase();
@@ -3762,10 +3919,11 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                 if (window.isBatchMergedView) {
                     const curCategory = (window.mergedBatchForm.category || '').trim();
                     if (!curCategory || curCategory === '未分類') {
-                        flashMissingBtns(['merged-cat-btn-提早收工', 'merged-cat-btn-清潔', 'merged-cat-btn-營業相', 'merged-cat-btn-測溫相']);
+                        flashMissingBtns(['merged-cat-btn-提早收工', 'merged-cat-btn-清潔', 'merged-cat-btn-營業相', 'merged-cat-btn-測溫相', 'merged-cat-btn-返豬相']);
                         return window.showToast("⚠️ 請先選擇相片分類", true);
                     }
-                    if (!window.mergedBatchForm.prefix && curCategory !== '測溫相') {
+                    const noStallNeeded = (curCategory === '測溫相' || curCategory === '返豬相');
+                    if (!window.mergedBatchForm.prefix && !noStallNeeded) {
                         flashMissingBtns(['merged-prefix-1-', 'merged-prefix-R-', 'merged-prefix-J-']);
                         return window.showToast("⚠️ 請先選擇樓層前綴（一樓、魚檔或雞檔）", true);
                     }
@@ -3776,7 +3934,7 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                     const prefixClean = window.mergedBatchForm.prefix || '';
                     const curTime = window.mergedBatchForm.time || '12:00';
 
-                    if (curCategory !== '測溫相') {
+                    if (!noStallNeeded) {
                         const stallCheck = window.checkGalleryStallExists(prefixClean, codeRaw, curCategory);
                         if (!stallCheck.ok) {
                             flashMissingBtns(['keypadDisplay-merged']);
@@ -3798,7 +3956,7 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                         codeFormatted = codeFormatted ? `${codeFormatted} ${suffix}` : suffix;
                     }
 
-                    const cleanTitle = `${prefixClean}${codeFormatted}`.trim();
+                    const cleanTitle = `${prefixClean}${codeFormatted}`.trim() || (curCategory === '返豬相' ? '返豬相' : '');
 
                     items.forEach(it => {
                         it.prefix = prefixClean;
@@ -3816,11 +3974,13 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                                 `btn-cat-${it.tempId}-提早收工`,
                                 `btn-cat-${it.tempId}-清潔`,
                                 `btn-cat-${it.tempId}-營業相`,
-                                `btn-cat-${it.tempId}-測溫相`
+                                `btn-cat-${it.tempId}-測溫相`,
+                                `btn-cat-${it.tempId}-返豬相`
                             ]);
                             return window.showToast("⚠️ 請先為所有圖片選擇分類", true);
                         }
-                        if (!it.prefix && curCategory !== '測溫相') {
+                        const noStallNeeded = (curCategory === '測溫相' || curCategory === '返豬相');
+                        if (!it.prefix && !noStallNeeded) {
                             flashMissingBtns([
                                 `btn-prefix-${it.tempId}-1-`,
                                 `btn-prefix-${it.tempId}-R-`,
@@ -3828,7 +3988,7 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                             ]);
                             return window.showToast("⚠️ 請先選擇樓層前綴（一樓、魚檔或雞檔）", true);
                         }
-                        if (curCategory !== '測溫相') {
+                        if (!noStallNeeded) {
                             const inputEl = $(`input-code-${it.tempId}`);
                             const codeRaw = inputEl ? inputEl.value.trim() : (it.code || '');
                             const stallCheck = window.checkGalleryStallExists(it.prefix, codeRaw, curCategory);
@@ -3861,7 +4021,7 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                         }
 
                         it.code = codeFormatted;
-                        it.title = `${prefixClean}${codeFormatted}`.trim() || '無標題';
+                        it.title = `${prefixClean}${codeFormatted}`.trim() || (it.category === '返豬相' ? '返豬相' : '無標題');
                     });
                 }
 
@@ -4406,6 +4566,13 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
                 return;
             }
 
+            if (window.isPorkReturnTimeWindow(timeStr)) {
+                hintBox.className = 'opacity-100 h-[36px] px-2.5 py-1 rounded-xl text-[11px] font-bold border border-rose-200 bg-rose-50 text-rose-700 flex items-center gap-1 transition-all';
+                hintBox.innerHTML = '🔒 06:00–07:50 拍攝自動鎖定為「返豬相」';
+                window.updateBatchUploadBtnState?.();
+                return;
+            }
+
             const targetPending = isMerged ? null : window.pendingUploadImages.find(x => x.tempId === tempId);
             const currentPrefix = isMerged ? window.mergedBatchForm.prefix : targetPending?.prefix;
             const currentCode = isMerged ? window.mergedBatchForm.code : targetPending?.code;
@@ -4568,6 +4735,13 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
         };
 
         window.setMergedCategory = (cat, isUserClick = false) => {
+            if (window.isPorkReturnTimeWindow(window.mergedBatchForm.time) && cat !== '返豬相') {
+                if (isUserClick) {
+                    window.showToast('🔒 06:00–07:50 拍攝僅能選擇「返豬相」', true);
+                }
+                window.updateBatchEarlyCloseBtnState?.();
+                return;
+            }
             if ((cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(window.mergedBatchForm.prefix, window.mergedBatchForm.code)) {
                 if (isUserClick) {
                     window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
@@ -4586,7 +4760,7 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
                 window.updateBatchAutoHintUI(fullCode, window.mergedBatchForm.time, 'batchMergedAutoHint', true);
             }
 
-            ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相'].forEach(c => {
+            ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相', '返豬相'].forEach(c => {
                 const btn = $(`merged-cat-btn-${c}`);
                 if (btn) {
                     const isSelected = (c === cat);
@@ -4603,6 +4777,13 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
             const item = window.pendingUploadImages.find(x => x.tempId === tempId);
             if (!item) return;
 
+            if (window.isPorkReturnTimeWindow(item.time) && cat !== '返豬相') {
+                if (isUserClick) {
+                    window.showToast('🔒 06:00–07:50 拍攝僅能選擇「返豬相」', true);
+                }
+                window.updateBatchEarlyCloseBtnState?.();
+                return;
+            }
             if ((cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(item.prefix, item.code)) {
                 if (isUserClick) {
                     window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
@@ -4618,7 +4799,7 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
                 window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, false, tempId);
             }
 
-            ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相'].forEach(c => {
+            ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相', '返豬相'].forEach(c => {
                 const btn = $(`btn-cat-${tempId}-${c}`);
                 if (btn) {
                     const isSelected = (c === cat);
@@ -4810,7 +4991,7 @@ if (window.keypadStore[targetId] === undefined) {
                     : `<i data-lucide="layers" class="w-3.5 h-3.5 mr-1"></i>合併疊加`;
             }
 
-            const catList = ['提早收工', '清潔', '營業相', '測溫相'];
+            const catList = ['提早收工', '清潔', '營業相', '測溫相', '返豬相'];
 
             if (window.isBatchMergedView) {
                 window.setKeypadTarget('merged');
