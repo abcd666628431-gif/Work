@@ -24,7 +24,9 @@
             tableMonth: _prInitToday.slice(5, 7),
             tableCategory: '全部',            // '全部' | '清潔用品' | '辦公室用品'
             tableSearch: '',
-            tableEditMode: false              // 操作開關（預設關閉，開啟後才顯示 改/刪）
+            tableEditMode: false,             // 操作開關（預設關閉，開啟後才顯示 改/刪）
+            selectMode: false,                // 批量選取模式
+            selectedIds: []                   // 已選取的紀錄 ID
         };
 
         window.ensureProcurementPageMounted = () => {
@@ -1143,6 +1145,7 @@
             const initQty = existing ? (existing.qty > 0 ? existing.qty : '') : (template && template.qty > 0 ? template.qty : '');
             const initRemainQty = existing && existing.remainQty !== null && existing.remainQty !== undefined ? existing.remainQty : '';
             const initUnit = existing ? existing.unit : (template ? template.unit : (initCat === '辦公室用品' ? '包' : '箱'));
+            const initRequestDate = existing ? (existing.requestDate || existing.fillDate || todayStr) : todayStr;
             const initArrivalDate = existing ? existing.arrivalDate : todayStr;
             const initLink = existing ? (existing.link || '') : (template ? (template.link || '') : '');
             const initImage = existing ? (existing.image || '') : (template ? (template.image || '') : '');
@@ -1219,6 +1222,14 @@
                         <div class="grid grid-cols-2 gap-2.5">
                             <div>
                                 <div class="flex items-center justify-between mb-1">
+                                    <label class="text-[11px] font-bold text-slate-500">申請日期</label>
+                                    <button type="button" onclick="const el=document.getElementById('prEditRequestDate'); if(el) el.value='${window.escAttr(todayStr)}';" class="text-[10px] font-bold text-teal-600 hover:underline cursor-pointer">今日</button>
+                                </div>
+                                <input type="date" id="prEditRequestDate" value="${window.escAttr(initRequestDate)}"
+                                    class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-2 py-2 text-xs font-mono font-bold text-center text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
+                            </div>
+                            <div>
+                                <div class="flex items-center justify-between mb-1">
                                     <label class="text-[11px] font-bold text-slate-500">到貨日期</label>
                                     <div class="flex items-center gap-1.5">
                                         <button type="button" onclick="const el=document.getElementById('prEditArrivalDate'); if(el) el.value='${window.escAttr(todayStr)}';" class="text-[10px] font-bold text-teal-600 hover:underline cursor-pointer">今日</button>
@@ -1228,12 +1239,13 @@
                                 <input type="date" id="prEditArrivalDate" value="${window.escAttr(initArrivalDate)}"
                                     class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-2 py-2 text-xs font-mono font-bold text-center text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
                             </div>
-                            <div>
-                                <label class="text-[11px] font-bold text-slate-500 block mb-1">剩餘數量</label>
-                                <input type="number" id="prEditRemainQty" step="any" min="0" inputmode="decimal" value="${window.escAttr(initRemainQty)}"
-                                    placeholder="預設同數量"
-                                    class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-black text-center text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
-                            </div>
+                        </div>
+
+                        <div>
+                            <label class="text-[11px] font-bold text-slate-500 block mb-1">剩餘數量</label>
+                            <input type="number" id="prEditRemainQty" step="any" min="0" inputmode="decimal" value="${window.escAttr(initRemainQty)}"
+                                placeholder="預設同數量"
+                                class="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-black text-center text-slate-800 focus:border-teal-500 focus:outline-none transition-colors">
                         </div>
 
                         <div>
@@ -1281,6 +1293,8 @@
             const remainRaw = ($('prEditRemainQty')?.value || '').trim();
             const remainQtyVal = remainRaw === '' ? null : parseFloat(remainRaw);
             const unit = ($('prEditUnit')?.value || '').trim() || '個';
+            const todayStr = _prGetTodayStr();
+            const requestDate = ($('prEditRequestDate')?.value || '').trim() || todayStr;
             const arrivalDate = ($('prEditArrivalDate')?.value || '').trim();
             const category = _prNormalizeCategory($('prEditCategory')?.value || '清潔用品', name);
             const link = ($('prEditLink')?.value || '').trim();
@@ -1291,8 +1305,7 @@
             if (isNaN(qty) || qty < 0) return window.showToast('請輸入有效的數量', true);
             if (remainQtyVal !== null && (isNaN(remainQtyVal) || remainQtyVal < 0)) return window.showToast('請輸入有效的剩餘數量', true);
 
-            const todayStr = _prGetTodayStr();
-            const buyDate = arrivalDate || todayStr;
+            const buyDate = arrivalDate || requestDate || todayStr;
             const nowTs = Date.now();
             if (editId) {
                 const idx = (window.procurementRecords || []).findIndex(r => r.id === editId);
@@ -1301,7 +1314,7 @@
                     window.procurementRecords[idx] = {
                         ...prev,
                         name, qty, unit, category,
-                        arrivalDate, buyDate,
+                        requestDate, arrivalDate, buyDate,
                         remainQty: arrivalDate ? (remainQtyVal !== null ? remainQtyVal : (prev.remainQty ?? qty)) : null,
                         note: prev.note || '',
                         link,
@@ -1327,7 +1340,7 @@
                     subCount: null, subUnit: '',
                     category,
                     fillDate: todayStr,
-                    requestDate: todayStr,
+                    requestDate,
                     arrivalDate, buyDate,
                     usedUpDate: '',
                     totalPrice: null,
@@ -1425,10 +1438,11 @@
 
             try { await window.ensureXlsxLoaded(); } catch (e) { return window.downloadProcurementCSV(useTableFilter); }
 
-            const header = ['到貨日期', '物品類型', '物品名', '到貨數量', '單位', '剩餘數量', '備註'];
+            const header = ['申請日期', '到貨日期', '物品類型', '物品名', '到貨數量', '單位', '剩餘數量', '備註'];
             const sheetRows = [
                 header,
                 ...targetRows.map(r => [
+                    r.requestDate || '',
                     r.arrivalDate || '待到貨',
                     r.category || '清潔用品',
                     r.name || '',
@@ -1442,7 +1456,7 @@
             const wb = XLSX.utils.book_new();
             const ws = XLSX.utils.aoa_to_sheet(sheetRows);
             ws['!cols'] = [
-                { wch: 13 }, { wch: 12 }, { wch: 18 },
+                { wch: 13 }, { wch: 13 }, { wch: 12 }, { wch: 18 },
                 { wch: 10 }, { wch: 8 }, { wch: 10 }, { wch: 24 }
             ];
             const st = window._prState;
@@ -1465,8 +1479,9 @@
                 const s = String(val ?? '');
                 return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
             };
-            const header = ['到貨日期', '物品類型', '物品名', '到貨數量', '單位', '剩餘數量', '備註'];
+            const header = ['申請日期', '到貨日期', '物品類型', '物品名', '到貨數量', '單位', '剩餘數量', '備註'];
             const rows = targetRows.map(r => [
+                r.requestDate || '',
                 r.arrivalDate || '待到貨',
                 r.category || '清潔用品',
                 r.name || '',
@@ -1994,17 +2009,166 @@
             window._renderProcurementBodyOnly();
         };
 
-        // === 明細表格視圖（序號 / 物品名稱 / 數量 / 單位 / 到貨日期；欄間有格線分隔，上方開關控制是否顯示操作） ===
+        // === 批量選取與批量處理 ===
+        window.toggleProcurementSelectMode = (forceState = null) => {
+            const st = window._prState;
+            const next = typeof forceState === 'boolean' ? forceState : !st.selectMode;
+            st.selectMode = next;
+            if (!next) st.selectedIds = [];
+            window._renderProcurementBodyOnly();
+        };
+
+        window.toggleProcurementRowSelect = (recId, checked = null) => {
+            const st = window._prState;
+            const id = String(recId || '');
+            if (!id) return;
+            const set = new Set(Array.isArray(st.selectedIds) ? st.selectedIds : []);
+            const nextChecked = typeof checked === 'boolean' ? checked : !set.has(id);
+            if (nextChecked) set.add(id);
+            else set.delete(id);
+            st.selectedIds = Array.from(set);
+            window._renderProcurementBodyOnly();
+        };
+
+        window.toggleProcurementSelectAllFiltered = () => {
+            const st = window._prState;
+            const data = window.computeProcurementAnalytics();
+            const filtered = _prGetFilteredTableRows(data.enrichedAll);
+            if (!filtered.length) return;
+            const set = new Set(Array.isArray(st.selectedIds) ? st.selectedIds : []);
+            const allSelected = filtered.every(r => set.has(r.id));
+            if (allSelected) {
+                filtered.forEach(r => set.delete(r.id));
+            } else {
+                filtered.forEach(r => set.add(r.id));
+            }
+            st.selectedIds = Array.from(set);
+            window._renderProcurementBodyOnly();
+        };
+
+        window.batchChangeProcurementCategory = (nextCat) => {
+            const st = window._prState;
+            const ids = new Set(st.selectedIds || []);
+            if (!ids.size) return window.showToast('請先選取至少一筆紀錄', true);
+            const targetCat = nextCat === '辦公室用品' ? '辦公室用品' : '清潔用品';
+            const nowTs = Date.now();
+            let count = 0;
+            (window.procurementRecords || []).forEach(r => {
+                if (ids.has(r.id)) {
+                    r.category = targetCat;
+                    r.updatedAt = nowTs;
+                    count++;
+                }
+            });
+            if (!count) return;
+            window.saveProcurementRecords();
+            st.selectedIds = [];
+            st.selectMode = false;
+            window.renderProcurementPage();
+            window.showToast(`✅ 已批量將 ${count} 筆切換為「${targetCat}」`);
+        };
+
+        window.openProcurementBatchDateModal = (mode = 'arrival') => {
+            const ids = window._prState.selectedIds || [];
+            if (!ids.length) return window.showToast('請先選取至少一筆紀錄', true);
+            document.getElementById('prBatchDateModal')?.remove();
+            const isReq = mode === 'request';
+            const title = isReq ? '批量修改申請日期' : '批量設定到貨日期';
+            const todayStr = _prGetTodayStr();
+            const html = `
+            <div id="prBatchDateModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10130] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
+                <div class="bg-white rounded-2xl p-4 w-full max-w-[320px] shadow-2xl border border-slate-200 space-y-3 animate-pop-in" onclick="event.stopPropagation()">
+                    <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+                        <h3 class="text-sm font-black text-slate-800">${title}</h3>
+                        <button type="button" onclick="document.getElementById('prBatchDateModal')?.remove()" class="text-slate-400 hover:text-slate-600 p-1">✕</button>
+                    </div>
+                    <div class="text-xs font-bold text-slate-600 bg-slate-50 rounded-xl p-2.5 border border-slate-200/80">
+                        已選取 <span class="text-teal-700 font-black">${ids.length}</span> 筆紀錄
+                    </div>
+                    <div>
+                        <div class="flex items-center justify-between mb-1">
+                            <label class="text-[11px] font-bold text-slate-500">${isReq ? '新的申請日期' : '到貨日期'}</label>
+                            ${!isReq ? `<button type="button" onclick="document.getElementById('prBatchDateInput').value='';" class="text-[10px] font-bold text-purple-600 hover:underline cursor-pointer">設為待到貨</button>` : ''}
+                        </div>
+                        <input type="date" id="prBatchDateInput" value="${window.escAttr(todayStr)}" class="w-full border border-slate-300 rounded-xl p-2 text-sm font-mono font-bold text-center focus:border-teal-500 focus:outline-none">
+                    </div>
+                    <div class="flex items-center justify-end gap-1.5 pt-2 border-t border-slate-100">
+                        <button type="button" onclick="document.getElementById('prBatchDateModal')?.remove()" class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold cursor-pointer">取消</button>
+                        <button type="button" onclick="window.confirmProcurementBatchDate('${isReq ? 'request' : 'arrival'}')" class="px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black cursor-pointer">套用至 ${ids.length} 筆</button>
+                    </div>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', html);
+        };
+
+        window.confirmProcurementBatchDate = (mode = 'arrival') => {
+            const st = window._prState;
+            const ids = new Set(st.selectedIds || []);
+            if (!ids.size) return;
+            const dateVal = (document.getElementById('prBatchDateInput')?.value || '').trim();
+            const isReq = mode === 'request';
+            if (isReq && !dateVal) return window.showToast('請選擇申請日期', true);
+            const nowTs = Date.now();
+            let count = 0;
+            (window.procurementRecords || []).forEach(r => {
+                if (!ids.has(r.id)) return;
+                if (isReq) {
+                    r.requestDate = dateVal;
+                    if (!r.arrivalDate) r.buyDate = dateVal;
+                } else {
+                    r.arrivalDate = dateVal;
+                    r.buyDate = dateVal || r.requestDate || r.fillDate || _prGetTodayStr();
+                    if (dateVal && (Number(r.qty) || 0) <= 0) r.qty = 1;
+                    if (dateVal && (r.remainQty === null || r.remainQty === undefined)) r.remainQty = Number(r.qty) || 0;
+                    if (!dateVal) r.remainQty = null;
+                }
+                r.updatedAt = nowTs;
+                count++;
+            });
+            document.getElementById('prBatchDateModal')?.remove();
+            if (!count) return;
+            window.saveProcurementRecords();
+            st.selectedIds = [];
+            st.selectMode = false;
+            window.renderProcurementPage();
+            window.showToast(isReq ? `✅ 已批量更新 ${count} 筆申請日期` : (dateVal ? `✅ 已批量設定 ${count} 筆到貨日期（${dateVal}）` : `✅ 已批量設為「待到貨」（${count} 筆）`));
+        };
+
+        window.batchDeleteProcurementRecords = () => {
+            const st = window._prState;
+            const ids = new Set(st.selectedIds || []);
+            if (!ids.size) return window.showToast('請先選取至少一筆紀錄', true);
+            window.showConfirm(
+                '批量刪除採購紀錄',
+                `確定要刪除已選取的 ${ids.size} 筆採購紀錄嗎？刪除後將同步雲端且無法復原。`,
+                () => {
+                    window.procurementRecords = (window.procurementRecords || []).filter(r => !ids.has(r.id));
+                    window.saveProcurementRecords();
+                    st.selectedIds = [];
+                    st.selectMode = false;
+                    window.renderProcurementPage();
+                    window.showToast(`🗑️ 已批量刪除 ${ids.size} 筆採購紀錄`);
+                }
+            );
+        };
+
+        // === 明細表格視圖（序號 / 物品名稱 / 數量 / 單位 / 申請日期 / 到貨日期；支援批量選取與操作開關） ===
         const _buildProcurementTableHtml = (data) => {
             const st = window._prState;
             const editMode = !!st.tableEditMode;
+            const selectMode = !!st.selectMode;
+            const selectedSet = new Set(Array.isArray(st.selectedIds) ? st.selectedIds : []);
             const showCatTag = st.tableCategory === '全部';
             const filtered = _prGetFilteredTableRows(data.enrichedAll);
+            const allFilteredSelected = filtered.length > 0 && filtered.every(r => selectedSet.has(r.id));
+            const selectedCount = filtered.filter(r => selectedSet.has(r.id)).length;
+            const totalSelectedCount = selectedSet.size;
+            const colSpanTotal = 6 + (editMode ? 1 : 0) + (selectMode ? 1 : 0);
 
             const curYear = parseInt(_prGetTodayStr().slice(0, 4), 10);
             const yearSet = new Set([curYear - 1, curYear, curYear + 1, parseInt(st.tableYear, 10) || curYear]);
             (data.enrichedAll || []).forEach(r => {
-                const y = parseInt(String(r.arrivalDate || r.buyDate || '').slice(0, 4), 10);
+                const y = parseInt(String(r.arrivalDate || r.requestDate || r.buyDate || '').slice(0, 4), 10);
                 if (y >= 2020 && y <= 2100) yearSet.add(y);
             });
             const yearOptions = Array.from(yearSet).sort((a, b) => b - a);
@@ -2022,49 +2186,58 @@
                 ? filtered.map((r, idx) => {
                     const safeId = window.jsAttr(r.id);
                     const isClean = r.category === '清潔用品';
+                    const isSelected = selectedSet.has(r.id);
                     const qtyText = r.qty > 0 ? _prFmtNum(r.qty, 2) : '—';
                     const unitText = r.unit || '—';
                     const orderCount = orderCountMap.get(r.itemKey) || 1;
+                    const displayReqDate = r.requestDate
+                        ? String(r.requestDate).slice(5)
+                        : '—';
+                    const reqCellHtml = `<span class="font-mono text-[10px] font-bold text-slate-500 leading-none" title="${window.escAttr(r.requestDate || '')}">${window.esc(displayReqDate)}</span>`;
                     const displayDate = r.arrivalDate
-                        ? (editMode ? String(r.arrivalDate).slice(5) : r.arrivalDate)
+                        ? String(r.arrivalDate).slice(5)
                         : '';
                     const arrCellHtml = r.arrivalDate
-                        ? `<span class="font-mono ${editMode ? 'text-[10.5px]' : 'text-[11.5px]'} font-bold text-slate-600 leading-none" title="${window.escAttr(r.arrivalDate)}">${window.esc(displayDate)}</span>`
-                        : `<button type="button" onclick="event.stopPropagation(); window.openProcurementArrivalPicker('${safeId}');" class="px-1.5 py-[1px] rounded-full bg-purple-100 hover:bg-purple-200 text-purple-700 text-[10px] font-black leading-tight cursor-pointer">待到貨</button>`;
+                        ? `<span class="font-mono text-[10px] font-bold text-slate-600 leading-none" title="${window.escAttr(r.arrivalDate)}">${window.esc(displayDate)}</span>`
+                        : `<button type="button" onclick="event.stopPropagation(); window.openProcurementArrivalPicker('${safeId}');" class="px-1 py-[1px] rounded-full bg-purple-100 hover:bg-purple-200 text-purple-700 text-[9px] font-black leading-tight cursor-pointer">待到貨</button>`;
 
-                    const orderCountTagHtml = `<button type="button" onclick="event.stopPropagation(); window.openProcurementItemDetailModal('${window.jsAttr(r.itemKey)}');" class="text-[9px] font-bold px-1 py-[1px] rounded-full bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 leading-none shrink-0 cursor-pointer active:scale-95 transition-colors" title="點擊查看「${window.escAttr(r.name)}」全部 ${orderCount} 次訂購明細">${orderCount}次</button>`;
+                    const orderCountTagHtml = `<button type="button" onclick="event.stopPropagation(); window.openProcurementItemDetailModal('${window.jsAttr(r.itemKey)}');" class="text-[8.5px] font-bold px-1 py-0 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 leading-tight shrink-0 cursor-pointer active:scale-95 transition-colors" title="點擊查看「${window.escAttr(r.name)}」全部 ${orderCount} 次訂購明細">${orderCount}次</button>`;
                     const rHref = _prSafeUrl(r.link);
                     const rowImgBtnHtml = r.image
-                        ? `<button type="button" onclick="event.stopPropagation(); const rec=(window.procurementRecords||[]).find(x=>x.id==='${safeId}'); if(rec&&rec.image) window.openProcurementImagePreview(rec.image, '${window.jsAttr(r.name)}');" class="p-[2px] rounded bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 leading-none shrink-0 cursor-pointer" title="查看圖片"><i data-lucide="image" class="w-2.5 h-2.5"></i></button>`
+                        ? `<button type="button" onclick="event.stopPropagation(); const rec=(window.procurementRecords||[]).find(x=>x.id==='${safeId}'); if(rec&&rec.image) window.openProcurementImagePreview(rec.image, '${window.jsAttr(r.name)}');" class="p-[1px] rounded bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 leading-none shrink-0 cursor-pointer" title="查看圖片"><i data-lucide="image" class="w-2.5 h-2.5"></i></button>`
                         : '';
                     const rowLinkBtnHtml = rHref
-                        ? `<a href="${window.escAttr(rHref)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();" class="p-[2px] rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 leading-none shrink-0" title="開啟連結"><i data-lucide="link" class="w-2.5 h-2.5"></i></a>`
+                        ? `<a href="${window.escAttr(rHref)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();" class="p-[1px] rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 leading-none shrink-0" title="開啟連結"><i data-lucide="link" class="w-2.5 h-2.5"></i></a>`
                         : '';
-                    const catTagHtml = (showCatTag && !editMode)
-                        ? `<span class="text-[9px] font-black px-1.5 py-[1px] rounded-full border leading-tight shrink-0 ${isClean ? 'bg-[#ecf9fb] text-[#257282] border-[#8bd0dc]' : 'bg-[#f4f2fb] text-[#534d82] border-[#b5aed8]'}">${isClean ? '清潔用品' : '辦公室用品'}</span>`
+                    const catTagHtml = (showCatTag && !editMode && !selectMode)
+                        ? `<span class="text-[8.5px] font-black px-1 py-0 rounded-full border leading-tight shrink-0 ${isClean ? 'bg-[#ecf9fb] text-[#257282] border-[#8bd0dc]' : 'bg-[#f4f2fb] text-[#534d82] border-[#b5aed8]'}">${isClean ? '清潔' : '辦公'}</span>`
                         : '';
                     const noteHtml = r.note
-                        ? `<div class="text-[10px] font-bold text-slate-400 truncate max-w-[160px] leading-tight" title="${window.escAttr(r.note)}">${window.esc(r.note)}</div>`
+                        ? `<div class="text-[9px] font-bold text-slate-400 truncate max-w-[140px] leading-tight" title="${window.escAttr(r.note)}">${window.esc(r.note)}</div>`
                         : '';
-                    const rowBgCls = idx % 2 === 0 ? 'bg-white' : 'bg-[#faf8f3]';
+                    const rowBgCls = isSelected ? 'bg-teal-50/70' : (idx % 2 === 0 ? 'bg-white' : 'bg-[#faf8f3]');
 
                     return `
-                    <tr class="border-t border-[#e5dfd3] ${rowBgCls} hover:bg-teal-50/40 transition-colors">
-                        <td class="${editMode ? 'px-1 text-[10.5px]' : 'px-1.5 text-[11px]'} py-[2px] text-center font-mono font-bold text-slate-400 whitespace-nowrap align-middle leading-tight border-r border-[#e5dfd3]">${idx + 1}</td>
-                        <td class="${editMode ? 'px-1.5' : 'px-2'} py-[2px] align-middle border-r border-[#e5dfd3]">
+                    <tr ${selectMode ? `onclick="window.toggleProcurementRowSelect('${safeId}')"` : ''} class="border-t border-[#e5dfd3] ${rowBgCls} hover:bg-teal-50/50 transition-colors ${selectMode ? 'cursor-pointer select-none' : ''}">
+                        ${selectMode ? `<td class="px-0.5 py-[2px] text-center align-middle border-r border-[#e5dfd3]" onclick="event.stopPropagation();">
+                            <input type="checkbox" ${isSelected ? 'checked' : ''} onchange="window.toggleProcurementRowSelect('${safeId}', this.checked)" class="w-3.5 h-3.5 rounded border-slate-300 text-teal-600 cursor-pointer accent-teal-600">
+                        </td>` : ''}
+                        <td class="px-1 py-[2px] text-center font-mono text-[10px] font-bold text-slate-400 whitespace-nowrap align-middle leading-tight border-r border-[#e5dfd3]">${idx + 1}</td>
+                        <td class="px-1 py-[2px] align-middle border-r border-[#e5dfd3]">
                             <div class="flex items-center justify-between gap-1 min-w-0">
-                                <div class="flex items-center gap-1 min-w-0">
-                                    <span class="font-bold text-[12px] text-slate-900 leading-tight truncate">${window.esc(r.name)}</span>
+                                <div class="flex items-center gap-0.5 min-w-0">
+                                    <span class="font-bold text-[11px] text-slate-900 leading-tight truncate">${window.esc(r.name)}</span>
                                     ${orderCountTagHtml}${rowImgBtnHtml}${rowLinkBtnHtml}
                                 </div>
                                 ${catTagHtml}
                             </div>
                             ${noteHtml}
                         </td>
-                        <td class="${editMode ? 'px-1 text-[11px]' : 'px-1.5 text-[12px]'} py-[2px] font-mono font-bold text-slate-800 whitespace-nowrap text-center align-middle leading-tight border-r border-[#e5dfd3]">${window.esc(qtyText)}</td>
-                        <td class="${editMode ? 'px-1 text-[10.5px]' : 'px-1.5 text-[11.5px]'} py-[2px] font-bold text-slate-600 whitespace-nowrap text-center align-middle leading-tight border-r border-[#e5dfd3]">${window.esc(unitText)}</td>
-                        <td class="${editMode ? 'px-1' : 'px-2'} py-[2px] text-center whitespace-nowrap align-middle leading-tight ${editMode ? 'border-r border-[#e5dfd3]' : ''}">${arrCellHtml}</td>
-                        ${editMode ? `<td class="px-1 py-[2px] whitespace-nowrap text-center align-middle leading-tight sticky right-0 z-10 ${rowBgCls} shadow-[-3px_0_5px_-3px_rgba(0,0,0,0.12)]">
+                        <td class="px-1 py-[2px] font-mono text-[10px] font-bold text-slate-800 whitespace-nowrap text-center align-middle leading-tight border-r border-[#e5dfd3]">${window.esc(qtyText)}</td>
+                        <td class="px-1 py-[2px] text-[10px] font-bold text-slate-600 whitespace-nowrap text-center align-middle leading-tight border-r border-[#e5dfd3]">${window.esc(unitText)}</td>
+                        <td class="px-1 py-[2px] text-center whitespace-nowrap align-middle leading-tight border-r border-[#e5dfd3]">${reqCellHtml}</td>
+                        <td class="px-1 py-[2px] text-center whitespace-nowrap align-middle leading-tight ${editMode ? 'border-r border-[#e5dfd3]' : ''}">${arrCellHtml}</td>
+                        ${editMode ? `<td class="px-1 py-[2px] whitespace-nowrap text-center align-middle leading-tight sticky right-0 z-10 ${rowBgCls} shadow-[-3px_0_5px_-3px_rgba(0,0,0,0.12)]" onclick="event.stopPropagation();">
                             <div class="inline-flex items-center gap-0.5">
                                 <button type="button" onclick="window.toggleProcurementRecordCategory('${safeId}')" title="切換為${isClean ? '辦公室用品' : '清潔用品'}" class="px-1 py-[1px] rounded-md border text-[10px] font-bold leading-tight cursor-pointer active:scale-95 transition-colors ${isClean ? 'bg-[#f4f2fb] hover:bg-[#eae6f8] text-[#534d82] border-[#b5aed8]' : 'bg-[#ecf9fb] hover:bg-[#dff4f8] text-[#257282] border-[#8bd0dc]'}">${isClean ? '→辦公' : '→清潔'}</button>
                                 <button type="button" onclick="window.openProcurementEditor('${safeId}')" class="px-1 py-[1px] rounded-md bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-600 border border-slate-300 text-[10px] font-bold leading-tight cursor-pointer">改</button>
@@ -2073,9 +2246,25 @@
                         </td>` : ''}
                     </tr>`;
                 }).join('')
-                : `<tr><td colspan="${editMode ? 6 : 5}" class="py-12 text-center text-xs font-bold text-slate-400">
+                : `<tr><td colspan="${colSpanTotal}" class="py-12 text-center text-xs font-bold text-slate-400">
                     ${periodLabel}（${window.esc(st.tableCategory === '全部' ? '全部類型' : st.tableCategory)}）查無採購紀錄
                    </td></tr>`;
+
+            const batchBarHtml = selectMode ? `
+                <div class="bg-teal-50/95 border border-teal-200 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 flex-wrap shadow-2xs">
+                    <div class="flex items-center gap-2 text-xs font-black text-teal-900">
+                        <span>已選取 <span class="font-mono text-teal-700">${totalSelectedCount}</span> 筆${selectedCount !== totalSelectedCount ? `（當前顯示 ${selectedCount} 筆）` : ''}</span>
+                        <button type="button" onclick="window.toggleProcurementSelectAllFiltered()" class="px-2 py-0.5 rounded-lg bg-white hover:bg-teal-100 text-teal-700 border border-teal-300 text-[11px] font-bold cursor-pointer">${allFilteredSelected ? '取消全選' : '全選'}</button>
+                    </div>
+                    <div class="flex items-center gap-1 flex-wrap">
+                        <button type="button" onclick="window.openProcurementBatchDateModal('request')" ${totalSelectedCount ? '' : 'disabled'} class="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 border border-slate-300 text-[11px] font-black cursor-pointer">改申請日</button>
+                        <button type="button" onclick="window.openProcurementBatchDateModal('arrival')" ${totalSelectedCount ? '' : 'disabled'} class="px-2 py-1 rounded-lg bg-white hover:bg-teal-100 disabled:opacity-40 text-teal-700 border border-teal-300 text-[11px] font-black cursor-pointer">改到貨日</button>
+                        <button type="button" onclick="window.batchChangeProcurementCategory('清潔用品')" ${totalSelectedCount ? '' : 'disabled'} class="px-2 py-1 rounded-lg bg-[#ecf9fb] hover:bg-[#dff4f8] disabled:opacity-40 text-[#257282] border border-[#8bd0dc] text-[11px] font-black cursor-pointer">→清潔</button>
+                        <button type="button" onclick="window.batchChangeProcurementCategory('辦公室用品')" ${totalSelectedCount ? '' : 'disabled'} class="px-2 py-1 rounded-lg bg-[#f4f2fb] hover:bg-[#eae6f8] disabled:opacity-40 text-[#534d82] border border-[#b5aed8] text-[11px] font-black cursor-pointer">→辦公</button>
+                        <button type="button" onclick="window.batchDeleteProcurementRecords()" ${totalSelectedCount ? '' : 'disabled'} class="px-2 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 disabled:opacity-40 text-white text-[11px] font-black cursor-pointer">刪除</button>
+                        <button type="button" onclick="window.toggleProcurementSelectMode(false)" class="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 text-[11px] font-bold cursor-pointer">取消</button>
+                    </div>
+                </div>` : '';
 
             return `
             <div class="w-full max-w-[680px] mx-auto pb-16 space-y-2.5">
@@ -2104,40 +2293,50 @@
                         </div>` : `<span class="text-[11px] font-bold text-slate-500 font-mono">共 ${filtered.length} 筆</span>`}
                     </div>
 
-                    <div class="flex items-center justify-between gap-2 flex-wrap pt-1.5 border-t border-dashed border-[#e2dccf]">
-                        <div class="flex items-center gap-1">
-                            <button type="button" onclick="window.setProcurementTableCategory('全部')" class="px-2.5 py-1 rounded-full text-[11px] font-black border transition-colors cursor-pointer ${st.tableCategory === '全部' ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'}">全部</button>
-                            <button type="button" onclick="window.setProcurementTableCategory('清潔用品')" class="px-2.5 py-1 rounded-full text-[11px] font-black border transition-colors cursor-pointer ${st.tableCategory === '清潔用品' ? 'bg-[#2f8296] text-white border-[#2f8296]' : 'bg-[#ecf9fb] text-[#257282] border-[#8bd0dc] hover:bg-[#dff4f8]'}">清潔用品</button>
-                            <button type="button" onclick="window.setProcurementTableCategory('辦公室用品')" class="px-2.5 py-1 rounded-full text-[11px] font-black border transition-colors cursor-pointer ${st.tableCategory === '辦公室用品' ? 'bg-[#5f598f] text-white border-[#5f598f]' : 'bg-[#f4f2fb] text-[#534d82] border-[#b5aed8] hover:bg-[#eae6f8]'}">辦公室用品</button>
+                    <div class="flex items-center justify-between gap-1.5 flex-nowrap overflow-x-auto scrollbar-hide pt-1.5 border-t border-dashed border-[#e2dccf]">
+                        <div class="flex items-center gap-1 shrink-0">
+                            <button type="button" onclick="window.setProcurementTableCategory('全部')" class="px-2 py-1 rounded-full text-[11px] font-black border transition-colors cursor-pointer whitespace-nowrap ${st.tableCategory === '全部' ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'}">全部</button>
+                            <button type="button" onclick="window.setProcurementTableCategory('清潔用品')" class="px-2 py-1 rounded-full text-[11px] font-black border transition-colors cursor-pointer whitespace-nowrap ${st.tableCategory === '清潔用品' ? 'bg-[#2f8296] text-white border-[#2f8296]' : 'bg-[#ecf9fb] text-[#257282] border-[#8bd0dc] hover:bg-[#dff4f8]'}">清潔用品</button>
+                            <button type="button" onclick="window.setProcurementTableCategory('辦公室用品')" class="px-2 py-1 rounded-full text-[11px] font-black border transition-colors cursor-pointer whitespace-nowrap ${st.tableCategory === '辦公室用品' ? 'bg-[#5f598f] text-white border-[#5f598f]' : 'bg-[#f4f2fb] text-[#534d82] border-[#b5aed8] hover:bg-[#eae6f8]'}">辦公室用品</button>
                         </div>
 
-                        <div class="flex items-center gap-1.5">
-                            ${st.tablePeriodMode !== 'all' ? `<span class="text-[10.5px] font-bold text-slate-400 font-mono hidden sm:inline">共 ${filtered.length} 筆</span>` : ''}
-                            <button type="button" onclick="window.toggleProcurementTableEditMode()" title="開啟或關閉表格內的修改與刪除按鈕" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-black transition-all cursor-pointer ${editMode ? 'bg-amber-500 text-white border-amber-500 shadow-2xs' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'}">
+                        <div class="flex items-center gap-1 shrink-0">
+                            ${st.tablePeriodMode !== 'all' ? `<span class="text-[10.5px] font-bold text-slate-400 font-mono hidden sm:inline whitespace-nowrap">共 ${filtered.length} 筆</span>` : ''}
+                            <button type="button" onclick="window.toggleProcurementSelectMode()" title="多選並批量處理採購紀錄" class="inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-black transition-all cursor-pointer whitespace-nowrap ${selectMode ? 'bg-teal-600 text-white border-teal-600 shadow-2xs' : 'bg-white text-slate-600 border-slate-300 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-300'}">
+                                <i data-lucide="check-square" class="w-3 h-3"></i>
+                                <span>選取</span>
+                            </button>
+                            <button type="button" onclick="window.toggleProcurementTableEditMode()" title="開啟或關閉表格內的修改與刪除按鈕" class="inline-flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-black transition-all cursor-pointer whitespace-nowrap ${editMode ? 'bg-amber-500 text-white border-amber-500 shadow-2xs' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'}">
                                 <i data-lucide="settings" class="w-3 h-3"></i>
                                 <span>操作</span>
-                                <span class="w-6 h-3.5 rounded-full relative inline-flex items-center transition-colors ${editMode ? 'bg-white/30 justify-end' : 'bg-slate-200 justify-start'} p-0.5">
-                                    <span class="w-2.5 h-2.5 rounded-full bg-white shadow-2xs"></span>
+                                <span class="w-5 h-3 rounded-full relative inline-flex items-center transition-colors ${editMode ? 'bg-white/30 justify-end' : 'bg-slate-200 justify-start'} p-0.5">
+                                    <span class="w-2 h-2 rounded-full bg-white shadow-2xs"></span>
                                 </span>
                             </button>
-                            <button type="button" onclick="window.downloadProcurementExcel(true)" title="匯出目前篩選表格" class="w-7 h-7 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center justify-center active:scale-95 cursor-pointer">
+                            <button type="button" onclick="window.downloadProcurementExcel(true)" title="匯出目前篩選表格" class="w-7 h-7 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center justify-center active:scale-95 cursor-pointer shrink-0">
                                 <i data-lucide="download" class="w-3.5 h-3.5"></i>
                             </button>
                         </div>
                     </div>
                 </div>
 
+                ${batchBarHtml}
+
                 <div class="bg-white rounded-2xl border border-[#dcd5c7] overflow-hidden shadow-2xs">
                     <div class="overflow-x-auto" style="-webkit-overflow-scrolling: touch;">
                         <table class="w-full text-left border-collapse">
-                            <thead class="bg-[#f3eee3] text-slate-600 text-[11px] font-black border-b border-[#dfd8ca]">
+                            <thead class="bg-[#f3eee3] text-slate-600 text-[10px] font-black border-b border-[#dfd8ca]">
                                 <tr>
-                                    <th class="${editMode ? 'px-1 w-[28px]' : 'px-1.5 w-[40px]'} py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">序號</th>
-                                    <th class="${editMode ? 'px-1.5' : 'px-2'} py-1 whitespace-nowrap border-r border-[#dfd8ca]">物品名稱</th>
-                                    <th class="${editMode ? 'px-1 w-[38px]' : 'px-1.5 w-[54px]'} py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">數量</th>
-                                    <th class="${editMode ? 'px-1 w-[34px]' : 'px-1.5 w-[48px]'} py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">單位</th>
-                                    <th class="${editMode ? 'px-1 w-[56px]' : 'px-2 w-[92px]'} py-1 whitespace-nowrap text-center ${editMode ? 'border-r border-[#dfd8ca]' : ''}">${editMode ? '到貨日' : '到貨日期'}</th>
-                                    ${editMode ? '<th class="px-1 py-1 whitespace-nowrap text-center w-[94px] sticky right-0 z-10 bg-[#f3eee3] shadow-[-3px_0_5px_-3px_rgba(0,0,0,0.12)]">操作</th>' : ''}
+                                    ${selectMode ? `<th class="px-0.5 py-1 whitespace-nowrap text-center w-[24px] border-r border-[#dfd8ca]">
+                                        <input type="checkbox" ${allFilteredSelected ? 'checked' : ''} onchange="window.toggleProcurementSelectAllFiltered()" class="w-3.5 h-3.5 rounded border-slate-300 text-teal-600 cursor-pointer accent-teal-600" title="全選 / 取消全選">
+                                    </th>` : ''}
+                                    <th class="px-1 w-[26px] py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">序號</th>
+                                    <th class="px-1 py-1 whitespace-nowrap border-r border-[#dfd8ca]">物品名稱</th>
+                                    <th class="px-1 w-[32px] py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">數量</th>
+                                    <th class="px-1 w-[28px] py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">單位</th>
+                                    <th class="px-1 w-[46px] py-1 whitespace-nowrap text-center border-r border-[#dfd8ca]">申請日</th>
+                                    <th class="px-1 w-[48px] py-1 whitespace-nowrap text-center ${editMode ? 'border-r border-[#dfd8ca]' : ''}">到貨日</th>
+                                    ${editMode ? '<th class="px-1 py-1 whitespace-nowrap text-center w-[90px] sticky right-0 z-10 bg-[#f3eee3] shadow-[-3px_0_5px_-3px_rgba(0,0,0,0.12)]">操作</th>' : ''}
                                 </tr>
                             </thead>
                             <tbody>${rowsHtml}</tbody>

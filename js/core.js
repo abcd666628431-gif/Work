@@ -2693,15 +2693,6 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                         seenVisibleBefore = true;
                     }
                 });
-                const statusEl = document.getElementById('settingsIdentityStatus');
-                if (statusEl) {
-                    const curName = window.getCurrentVerifiedUser ? window.getCurrentVerifiedUser() : '';
-                    const cfg = window.getUserAccessConfig ? window.getUserAccessConfig() : {};
-                    const hasCustom = !!(curName && cfg.users?.[curName]?.tabVisibility);
-                    const idLabel = curName || '未命名訪客';
-                    const ruleLabel = hasCustom ? '個別權限' : (cfg.guestTabVisibility ? '預設訪客' : '系統預設');
-                    statusEl.innerHTML = `<span class="truncate">身分：${window.esc(idLabel)}</span><span class="shrink-0 px-1.5 py-0.2 rounded bg-slate-100 text-slate-500">${ruleLabel}</span>`;
-                }
             }
             const curTab = localStorage.getItem('activeTab') || 'gallery';
             if (eff[curTab] === false) {
