@@ -2429,13 +2429,14 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                         pwd = String(entry.password).trim();
                     }
                 }
-                if (name && (pwd || entry?.pwdHash || entry?.canViewCsMap)) {
+                if (name && (pwd || entry?.pwdHash || entry?.canViewCsMap || (entry?.tabVisibility && typeof entry.tabVisibility === 'object'))) {
                     users[name] = {
                         password: '',
                         hasPassword: !!(pwd || entry?.pwdHash),
                         salt: entry?.salt || '',
                         pwdHash: entry?.pwdHash || '',
                         canViewCsMap: !!entry?.canViewCsMap,
+                        tabVisibility: (entry?.tabVisibility && typeof entry.tabVisibility === 'object') ? { ...entry.tabVisibility } : null,
                         updatedAt: Number(entry?.updatedAt) || 0
                     };
                 }
@@ -2452,29 +2453,37 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                     };
                 }
             });
+            const guestTabVisibility = (saved && typeof saved.guestTabVisibility === 'object' && saved.guestTabVisibility)
+                ? { ...saved.guestTabVisibility }
+                : null;
             return {
                 gateEnabled: false,
                 users,
                 allowedDevices,
+                guestTabVisibility,
                 updatedAt: Number(saved?.updatedAt) || 0
             };
         };
 
-        window.saveUserAccessConfig = async (nextUsersMap, nextCsMapPerms = {}, nextAllowedDevices = null) => {
+        window.saveUserAccessConfig = async (nextUsersMap, nextCsMapPerms = {}, nextAllowedDevices = null, nextTabPerms = null, nextGuestTabVis = undefined) => {
             const cleaned = {};
             const nowTs = Date.now();
-            const allNames = new Set([
-                ...Object.keys(nextUsersMap || {}),
-                ...Object.keys(nextCsMapPerms || {})
-            ]);
             const curSaved = getLocal('work_cache_user_access_passwords', null);
             const prevUsers = (curSaved && typeof curSaved.users === 'object' && curSaved.users) ? curSaved.users : {};
+            const allNames = new Set([
+                ...Object.keys(nextUsersMap || {}),
+                ...Object.keys(nextCsMapPerms || {}),
+                ...Object.keys(nextTabPerms || {})
+            ]);
             for (const name of allNames) {
                 const rawDraft = String((nextUsersMap || {})[name] || '').trim();
                 const canViewCsMap = !!((nextCsMapPerms || {})[name]);
                 const prevEntry = prevUsers[name] || null;
+                const tabVisibility = (nextTabPerms && Object.prototype.hasOwnProperty.call(nextTabPerms, name))
+                    ? (nextTabPerms[name] && typeof nextTabPerms[name] === 'object' ? { ...nextTabPerms[name] } : null)
+                    : (prevEntry?.tabVisibility && typeof prevEntry.tabVisibility === 'object' ? { ...prevEntry.tabVisibility } : null);
                 if (rawDraft === '__CLEAR__') {
-                    if (canViewCsMap) cleaned[name] = { salt: '', pwdHash: '', canViewCsMap: true, updatedAt: nowTs };
+                    if (canViewCsMap || tabVisibility) cleaned[name] = { salt: '', pwdHash: '', canViewCsMap, tabVisibility, updatedAt: nowTs };
                     continue;
                 }
                 if (name && rawDraft) {
@@ -2482,25 +2491,30 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                     let pwdHash = '';
                     try { pwdHash = await _hashPwd(rawDraft, salt); } catch (e) {}
                     // 安全強化：只存不可逆高疊代加鹽雜湊，不再寫入可逆編碼
-                    cleaned[name] = { salt, pwdHash, canViewCsMap, updatedAt: nowTs };
-                } else if (name && prevEntry && (prevEntry.pwdHash || canViewCsMap)) {
+                    cleaned[name] = { salt, pwdHash, canViewCsMap, tabVisibility, updatedAt: nowTs };
+                } else if (name && prevEntry && (prevEntry.pwdHash || canViewCsMap || tabVisibility)) {
                     cleaned[name] = {
                         salt: prevEntry.salt || '',
                         pwdHash: prevEntry.pwdHash || '',
                         canViewCsMap,
+                        tabVisibility,
                         updatedAt: nowTs
                     };
-                } else if (name && canViewCsMap) {
-                    cleaned[name] = { salt: '', pwdHash: '', canViewCsMap: true, updatedAt: nowTs };
+                } else if (name && (canViewCsMap || tabVisibility)) {
+                    cleaned[name] = { salt: '', pwdHash: '', canViewCsMap, tabVisibility, updatedAt: nowTs };
                 }
             }
             const allowedDevices = (nextAllowedDevices && typeof nextAllowedDevices === 'object')
                 ? nextAllowedDevices
                 : ((curSaved && typeof curSaved.allowedDevices === 'object' && curSaved.allowedDevices) ? curSaved.allowedDevices : {});
+            const guestTabVisibility = nextGuestTabVis !== undefined
+                ? (nextGuestTabVis && typeof nextGuestTabVis === 'object' ? { ...nextGuestTabVis } : null)
+                : ((curSaved && typeof curSaved.guestTabVisibility === 'object' && curSaved.guestTabVisibility) ? { ...curSaved.guestTabVisibility } : null);
             const payload = {
                 gateEnabled: false,
                 users: cleaned,
                 allowedDevices,
+                guestTabVisibility,
                 updatedAt: nowTs
             };
             safeSetLocal('work_cache_user_access_passwords', payload);
@@ -2571,8 +2585,63 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                 return true;
             }
             const name = window.getCurrentVerifiedUser();
-            if (!name) return false;
-            return !!cfg.users?.[name]?.canViewCsMap;
+            if (name && cfg.users?.[name]) {
+                if (cfg.users[name].tabVisibility && cfg.users[name].tabVisibility.map === false) return false;
+                if (cfg.users[name].canViewCsMap) return true;
+                if (cfg.users[name].tabVisibility) return false;
+            }
+            return !!(cfg.guestTabVisibility && cfg.guestTabVisibility.map !== false && cfg.guestTabVisibility._csMap);
+        };
+
+        const SETTINGS_MENU_PERM_ITEMS = [
+            { key: 'meetingReport', name: '開會記錄' },
+            { key: 'logs', name: '操作日誌' },
+            { key: 'cleanerFlow', name: '清潔員流程' },
+            { key: 'attendance', name: '打卡出勤計算' },
+            { key: 'userManage', name: '用戶管理' },
+            { key: 'wecomReminder', name: '提醒設定' },
+            { key: 'tabVisibility', name: '調整分頁顯示' },
+            { key: 'clickSound', name: '按鍵音效' },
+            { key: 'dataBackup', name: '資料備份與還原' }
+        ];
+
+        window.getEffectiveTabVisibilityForCurrentUser = () => {
+            const base = (typeof defaultTabVisibility === 'object' && defaultTabVisibility) ? { ...defaultTabVisibility } : {};
+            const globalVis = (typeof tabVisibilityState === 'object' && tabVisibilityState) ? tabVisibilityState : {};
+            const cfg = window.getUserAccessConfig ? window.getUserAccessConfig() : {};
+            const curName = window.getCurrentVerifiedUser ? window.getCurrentVerifiedUser() : '';
+            if (curName && cfg.users?.[curName]?.tabVisibility && typeof cfg.users[curName].tabVisibility === 'object') {
+                return { ...base, ...cfg.users[curName].tabVisibility };
+            }
+            if (cfg.guestTabVisibility && typeof cfg.guestTabVisibility === 'object') {
+                return { ...base, ...cfg.guestTabVisibility };
+            }
+            return { ...base, ...globalVis };
+        };
+
+        window.applyUserTabVisibilityPolicy = () => {
+            if (typeof tabOrderList === 'undefined' || typeof tabMetadataMap === 'undefined') return;
+            const eff = window.getEffectiveTabVisibilityForCurrentUser();
+            const sig = tabOrderList.map(k => `${k}:${eff[k] !== false ? '1' : '0'}`).join('|');
+            if (window._lastAppliedUserTabVisSig !== sig) {
+                window._lastAppliedUserTabVisSig = sig;
+                if (typeof window.renderTabs === 'function') window.renderTabs();
+            }
+            const dropdown = document.getElementById('settingsDropdown');
+            if (dropdown) {
+                dropdown.querySelectorAll('[data-settings-item]').forEach(btn => {
+                    const key = btn.getAttribute('data-settings-item');
+                    const allow = eff[`menu_${key}`] !== false;
+                    btn.classList.toggle('hidden', !allow);
+                });
+            }
+            const curTab = localStorage.getItem('activeTab') || 'gallery';
+            if (eff[curTab] === false) {
+                const firstVisible = tabOrderList.find(k => tabMetadataMap[k] && eff[k] !== false);
+                if (firstVisible && typeof window.switchTab === 'function') {
+                    window.switchTab(firstVisible);
+                }
+            }
         };
 
         window.applyCsMapAccessPolicy = () => {
@@ -2590,6 +2659,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                 }
                 window.clearMapMemberRouteOverlay?.();
             }
+            window.applyUserTabVisibilityPolicy?.();
         };
 
         if (document.readyState === 'loading') {
@@ -2620,7 +2690,164 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             showPasswords: false,
             searchQuery: '',
             drafts: {},
-            csMapPerms: {}
+            csMapPerms: {},
+            tabPerms: {},
+            guestTabVis: null
+        };
+
+        window._formatUserTabPermBtnText = (tabVisObj, isGuest = false, canCsMap = false) => {
+            const allKeys = (typeof defaultTabOrder !== 'undefined' && Array.isArray(defaultTabOrder)) ? defaultTabOrder : [];
+            const totalAll = (allKeys.length || 10) + SETTINGS_MENU_PERM_ITEMS.length;
+            const effCs = isGuest ? !!(tabVisObj && tabVisObj.map !== false && tabVisObj._csMap) : !!canCsMap;
+            const mapTag = (tabVisObj && tabVisObj.map === false) ? '' : (effCs ? ' · 客服+清潔' : '');
+            if (!tabVisObj || typeof tabVisObj !== 'object') {
+                return isGuest ? `全部 (${totalAll}/${totalAll})` : `跟隨訪客${mapTag}`;
+            }
+            const onTabs = allKeys.filter(k => tabVisObj[k] !== false).length;
+            const onMenus = SETTINGS_MENU_PERM_ITEMS.filter(m => tabVisObj[`menu_${m.key}`] !== false).length;
+            const onTotal = onTabs + onMenus;
+            if (onTotal === totalAll) return `全部 (${totalAll}/${totalAll})${mapTag}`;
+            return `已開 (${onTotal}/${totalAll})${mapTag}`;
+        };
+
+        window.openUserTabPermModal = (targetKey) => {
+            document.getElementById('userTabPermModal')?.remove();
+            const isGuest = targetKey === '__GUEST__';
+            const st = window._userManageState;
+            const allKeys = (typeof defaultTabOrder !== 'undefined' && Array.isArray(defaultTabOrder)) ? defaultTabOrder : [];
+            const defaultAll = {};
+            allKeys.forEach(k => { defaultAll[k] = true; });
+            SETTINGS_MENU_PERM_ITEMS.forEach(m => { defaultAll[`menu_${m.key}`] = true; });
+            const curObj = isGuest
+                ? (st.guestTabVis ? { ...defaultAll, ...st.guestTabVis } : { ...defaultAll })
+                : (st.tabPerms?.[targetKey] ? { ...defaultAll, ...st.tabPerms[targetKey] } : (st.guestTabVis ? { ...defaultAll, ...st.guestTabVis } : { ...defaultAll }));
+
+            window._editingTabPermTarget = targetKey;
+            window._editingTabPermDraft = { ...curObj };
+            window._editingTabPermCsMap = isGuest
+                ? !!(curObj._csMap)
+                : !!(st.csMapPerms && st.csMapPerms[targetKey]);
+
+            const renderPills = () => {
+                const wrap = document.getElementById('userTabPermPills');
+                if (!wrap) return;
+                const mapOn = window._editingTabPermDraft.map !== false;
+                const mapMode = !mapOn ? 'off' : (window._editingTabPermCsMap ? 'both' : 'clean');
+                const nonMapKeys = allKeys.filter(k => k !== 'map');
+
+                const mapSectionHtml = `
+                    <div class="col-span-2 bg-white border border-slate-200 rounded-xl p-2 space-y-1.5">
+                        <div class="text-[11px] font-black text-slate-600">🗺️ 地圖顯示模式</div>
+                        <div class="grid grid-cols-3 gap-1">
+                            <button type="button" onclick="window._setEditingMapMode('off')"
+                                class="py-1.5 rounded-lg border text-[11px] font-black transition-all active:scale-95 cursor-pointer ${mapMode === 'off' ? 'bg-slate-700 text-white border-slate-700 shadow-2xs' : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'}">關閉地圖</button>
+                            <button type="button" onclick="window._setEditingMapMode('clean')"
+                                class="py-1.5 rounded-lg border text-[11px] font-black transition-all active:scale-95 cursor-pointer ${mapMode === 'clean' ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs' : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-emerald-300'}">只有清潔</button>
+                            <button type="button" onclick="window._setEditingMapMode('both')"
+                                class="py-1.5 rounded-lg border text-[11px] font-black transition-all active:scale-95 cursor-pointer ${mapMode === 'both' ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300'}">客服+清潔</button>
+                        </div>
+                    </div>`;
+
+                const tabsHeaderHtml = `<div class="col-span-2 text-[11px] font-black text-slate-500 pt-1">主分頁</div>`;
+                const tabsHtml = nonMapKeys.map(k => {
+                    const meta = (typeof tabMetadataMap !== 'undefined' && tabMetadataMap[k]) ? tabMetadataMap[k] : { name: k };
+                    const on = window._editingTabPermDraft[k] !== false;
+                    return `
+                        <button type="button" onclick="window._toggleEditingTabPerm('${k}')"
+                            class="px-2.5 py-1.5 rounded-xl border text-xs font-black flex items-center justify-between transition-all active:scale-95 cursor-pointer ${on ? 'bg-amber-500 text-white border-amber-500 shadow-2xs' : 'bg-slate-50 text-slate-400 border-slate-200 hover:border-slate-300'}">
+                            <span>${window.esc(meta.name)}</span>
+                            <span>${on ? '✓' : '✕'}</span>
+                        </button>`;
+                }).join('');
+
+                const menuHeaderHtml = `<div class="col-span-2 text-[11px] font-black text-slate-500 pt-1.5 border-t border-slate-200/80">設定選單功能</div>`;
+                const menusHtml = SETTINGS_MENU_PERM_ITEMS.map(m => {
+                    const mk = `menu_${m.key}`;
+                    const on = window._editingTabPermDraft[mk] !== false;
+                    return `
+                        <button type="button" onclick="window._toggleEditingTabPerm('${mk}')"
+                            class="px-2.5 py-1.5 rounded-xl border text-xs font-black flex items-center justify-between transition-all active:scale-95 cursor-pointer ${on ? 'bg-sky-600 text-white border-sky-600 shadow-2xs' : 'bg-slate-50 text-slate-400 border-slate-200 hover:border-slate-300'}">
+                            <span class="truncate">${window.esc(m.name)}</span>
+                            <span class="shrink-0 ml-1">${on ? '✓' : '✕'}</span>
+                        </button>`;
+                }).join('');
+
+                wrap.innerHTML = mapSectionHtml + tabsHeaderHtml + tabsHtml + menuHeaderHtml + menusHtml;
+            };
+            window._setEditingMapMode = (mode) => {
+                if (mode === 'off') {
+                    const otherOn = allKeys.filter(x => x !== 'map' && window._editingTabPermDraft[x] !== false).length;
+                    if (otherOn < 1) {
+                        window.showToast('⚠️ 至少要保留 1 個可觀看主分頁', true);
+                        return;
+                    }
+                    window._editingTabPermDraft.map = false;
+                    window._editingTabPermCsMap = false;
+                } else if (mode === 'clean') {
+                    window._editingTabPermDraft.map = true;
+                    window._editingTabPermCsMap = false;
+                } else {
+                    window._editingTabPermDraft.map = true;
+                    window._editingTabPermCsMap = true;
+                }
+                renderPills();
+            };
+            window._toggleEditingTabPerm = (k) => {
+                const cur = window._editingTabPermDraft[k] !== false;
+                if (!k.startsWith('menu_') && cur) {
+                    const onCount = allKeys.filter(x => window._editingTabPermDraft[x] !== false).length;
+                    if (onCount <= 1) {
+                        window.showToast('⚠️ 至少要保留 1 個可觀看主分頁', true);
+                        return;
+                    }
+                }
+                window._editingTabPermDraft[k] = !cur;
+                renderPills();
+            };
+            window._setEditingTabPermPreset = (mode) => {
+                if (mode === 'all') {
+                    allKeys.forEach(k => { window._editingTabPermDraft[k] = true; });
+                    SETTINGS_MENU_PERM_ITEMS.forEach(m => { window._editingTabPermDraft[`menu_${m.key}`] = true; });
+                }
+                renderPills();
+            };
+            window._saveEditingTabPerm = (resetToGuest = false) => {
+                const tk = window._editingTabPermTarget;
+                if (tk === '__GUEST__') {
+                    st.guestTabVis = { ...window._editingTabPermDraft, _csMap: !!window._editingTabPermCsMap };
+                } else {
+                    if (!st.tabPerms) st.tabPerms = {};
+                    if (!st.csMapPerms) st.csMapPerms = {};
+                    st.tabPerms[tk] = resetToGuest ? null : { ...window._editingTabPermDraft };
+                    st.csMapPerms[tk] = resetToGuest ? false : !!window._editingTabPermCsMap;
+                }
+                document.getElementById('userTabPermModal')?.remove();
+                window.renderUserManageRows?.();
+            };
+
+            const titleTxt = isGuest ? '預設訪客 · 可觀看分頁與功能' : `${targetKey} · 可觀看分頁與功能`;
+            const html = `
+            <div id="userTabPermModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[10470] flex items-center justify-center p-3" onclick="if(event.target===this)this.remove()">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[380px] max-h-[88dvh] flex flex-col shadow-2xl border-2 border-slate-200 overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <header class="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
+                        <h4 class="text-xs font-black text-slate-800">${window.esc(titleTxt)}</h4>
+                        <button type="button" onclick="document.getElementById('userTabPermModal')?.remove()" class="text-slate-400 hover:text-slate-600 p-1">✕</button>
+                    </header>
+                    <div class="p-3.5 space-y-2.5 overflow-y-auto scrollbar-hide flex-1">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <button type="button" onclick="window._setEditingTabPermPreset('all')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold">全部開啟</button>
+                            ${!isGuest ? '<button type="button" onclick="window._saveEditingTabPerm(true)" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-bold ml-auto">恢復跟隨訪客</button>' : ''}
+                        </div>
+                        <div id="userTabPermPills" class="grid grid-cols-2 gap-1.5"></div>
+                    </div>
+                    <div class="px-3.5 py-2.5 bg-white border-t border-slate-200 flex justify-end gap-1.5 shrink-0">
+                        <button type="button" onclick="document.getElementById('userTabPermModal')?.remove()" class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold">取消</button>
+                        <button type="button" onclick="window._saveEditingTabPerm(false)" class="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black">套用</button>
+                    </div>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', html);
+            renderPills();
         };
 
         window.toggleUserManageCsMap = (name) => {
@@ -2843,6 +3070,80 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             }, 150);
         };
 
+        window.grantAllUserMatrixPerms = (targetKey) => {
+            const st = window._userManageState;
+            const allKeys = (typeof defaultTabOrder !== 'undefined' && Array.isArray(defaultTabOrder)) ? defaultTabOrder : [];
+            const fullObj = {};
+            allKeys.forEach(k => { fullObj[k] = true; });
+            SETTINGS_MENU_PERM_ITEMS.forEach(m => { fullObj[`menu_${m.key}`] = true; });
+            if (targetKey === '__GUEST__') {
+                st.guestTabVis = { ...fullObj, _csMap: true };
+            } else {
+                if (!st.tabPerms) st.tabPerms = {};
+                if (!st.csMapPerms) st.csMapPerms = {};
+                st.tabPerms[targetKey] = { ...fullObj };
+                st.csMapPerms[targetKey] = true;
+            }
+            window.renderUserManageRows?.();
+        };
+
+        window.toggleUserMatrixPerm = (targetKey, permKey) => {
+            const st = window._userManageState;
+            const allKeys = (typeof defaultTabOrder !== 'undefined' && Array.isArray(defaultTabOrder)) ? defaultTabOrder : [];
+            const defaultAll = {};
+            allKeys.forEach(k => { defaultAll[k] = true; });
+            SETTINGS_MENU_PERM_ITEMS.forEach(m => { defaultAll[`menu_${m.key}`] = true; });
+
+            const isGuest = targetKey === '__GUEST__';
+            let obj;
+            if (isGuest) {
+                if (!st.guestTabVis) st.guestTabVis = { ...defaultAll };
+                obj = st.guestTabVis;
+            } else {
+                if (!st.tabPerms) st.tabPerms = {};
+                if (!st.tabPerms[targetKey]) {
+                    st.tabPerms[targetKey] = st.guestTabVis ? { ...defaultAll, ...st.guestTabVis } : { ...defaultAll };
+                }
+                obj = st.tabPerms[targetKey];
+            }
+
+            if (permKey === 'map') {
+                const mapOn = obj.map !== false;
+                const csOn = isGuest ? !!obj._csMap : !!(st.csMapPerms && st.csMapPerms[targetKey]);
+                const curMode = !mapOn ? 'off' : (csOn ? 'both' : 'clean');
+                const nextMode = curMode === 'clean' ? 'both' : (curMode === 'both' ? 'off' : 'clean');
+                if (nextMode === 'off') {
+                    const otherOn = allKeys.filter(x => x !== 'map' && obj[x] !== false).length;
+                    if (otherOn < 1) {
+                        window.showToast('⚠️ 至少要保留 1 個可觀看主分頁', true);
+                        return;
+                    }
+                    obj.map = false;
+                    if (isGuest) obj._csMap = false;
+                    else { if (!st.csMapPerms) st.csMapPerms = {}; st.csMapPerms[targetKey] = false; }
+                } else if (nextMode === 'clean') {
+                    obj.map = true;
+                    if (isGuest) obj._csMap = false;
+                    else { if (!st.csMapPerms) st.csMapPerms = {}; st.csMapPerms[targetKey] = false; }
+                } else {
+                    obj.map = true;
+                    if (isGuest) obj._csMap = true;
+                    else { if (!st.csMapPerms) st.csMapPerms = {}; st.csMapPerms[targetKey] = true; }
+                }
+            } else {
+                const cur = obj[permKey] !== false;
+                if (!permKey.startsWith('menu_') && cur) {
+                    const onCount = allKeys.filter(x => obj[x] !== false).length;
+                    if (onCount <= 1) {
+                        window.showToast('⚠️ 至少要保留 1 個可觀看主分頁', true);
+                        return;
+                    }
+                }
+                obj[permKey] = !cur;
+            }
+            window.renderUserManageRows?.();
+        };
+
         window.renderUserManageRows = () => {
             const listEl = document.getElementById('userManageList');
             if (!listEl) return;
@@ -2864,87 +3165,184 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                     : '<i data-lucide="eye" class="w-3.5 h-3.5"></i><span>顯示密碼</span>';
             }
 
-            if (!filtered.length) {
-                listEl.innerHTML = `<div class="py-10 text-center text-xs font-bold text-slate-400">${members.length ? '找不到符合條件的客服人員' : '目前尚無客服人員名單'}</div>`;
-                window._refreshUserManageStatusUI();
-                return;
-            }
+            const allTabKeys = (typeof defaultTabOrder !== 'undefined' && Array.isArray(defaultTabOrder)) ? defaultTabOrder : [];
+            const nonMapTabs = allTabKeys.filter(k => k !== 'map').map(k => ({
+                key: k,
+                name: (typeof tabMetadataMap !== 'undefined' && tabMetadataMap[k]) ? tabMetadataMap[k].name : k,
+                isMenu: false
+            }));
+            const menuCols = SETTINGS_MENU_PERM_ITEMS.map(m => ({
+                key: `menu_${m.key}`,
+                name: m.name,
+                isMenu: true
+            }));
+            const tabCols = [
+                { key: 'map', name: '地圖', isMap: true },
+                ...nonMapTabs
+            ];
+            const menuShortNames = {
+                menu_meetingReport: '開會記錄',
+                menu_logs: '操作日誌',
+                menu_cleanerFlow: '清潔流程',
+                menu_attendance: '打卡出勤',
+                menu_userManage: '用戶管理',
+                menu_wecomReminder: '提醒設定',
+                menu_tabVisibility: '分頁顯示',
+                menu_clickSound: '按鍵音效',
+                menu_dataBackup: '備份還原'
+            };
 
-            const buildRowHtml = ({ name, inCsList, hasDeviceIdentity }) => {
+            const buildPillHtml = (targetKey, effObj, canCsMap, isGuest, col) => {
+                const safeKeyJs = window.jsAttr(targetKey);
+                if (col.isMap) {
+                    const mapOn = effObj.map !== false;
+                    const csOn = isGuest ? !!(effObj._csMap) : !!canCsMap;
+                    const mode = !mapOn ? 'off' : (csOn ? 'both' : 'clean');
+                    const lbl = mode === 'both' ? '地圖·客服+清潔' : (mode === 'clean' ? '地圖·只清潔' : '地圖·關');
+                    const cls = mode === 'both'
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                        : (mode === 'clean'
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs hover:bg-emerald-700'
+                            : 'bg-slate-200/85 text-slate-400 border-slate-300/90 hover:bg-slate-200');
+                    return `
+                        <button type="button" onclick="window.toggleUserMatrixPerm('${safeKeyJs}', 'map')"
+                            class="inline-flex items-center gap-0.5 px-2 py-[2px] rounded-full border text-[10px] font-black leading-tight active:scale-95 transition-all cursor-pointer whitespace-nowrap ${cls}"
+                            title="點擊切換地圖模式：只清潔 → 客服+清潔 → 關閉">${lbl}</button>`;
+                }
+                const on = effObj[col.key] !== false;
+                const label = col.isMenu ? (menuShortNames[col.key] || col.name) : col.name;
+                if (col.isMenu) {
+                    const cls = on
+                        ? 'bg-sky-600 text-white border-sky-600 shadow-2xs hover:bg-sky-700'
+                        : 'bg-slate-200/75 text-slate-400 border-dashed border-slate-300 hover:bg-slate-200 hover:text-slate-500';
+                    return `
+                        <button type="button" onclick="window.toggleUserMatrixPerm('${safeKeyJs}', '${col.key}')"
+                            class="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded-[5px] border text-[10px] font-bold leading-tight active:scale-95 transition-all cursor-pointer whitespace-nowrap ${cls}"
+                            title="${window.escAttr(col.name)}（點擊切換顯示／隱藏）">
+                            ${on ? '<span class="text-[9px] font-black text-sky-100">✓</span>' : ''}
+                            <span>${window.esc(label)}</span>
+                        </button>`;
+                }
+                const cls = on
+                    ? 'bg-amber-500 text-white border-amber-500 shadow-2xs hover:bg-amber-600'
+                    : 'bg-slate-200/85 text-slate-400 border-slate-300/90 hover:bg-slate-200 hover:text-slate-500';
+                return `
+                    <button type="button" onclick="window.toggleUserMatrixPerm('${safeKeyJs}', '${col.key}')"
+                        class="inline-flex items-center gap-0.5 px-2 py-[2px] rounded-full border text-[10px] font-bold leading-tight active:scale-95 transition-all cursor-pointer whitespace-nowrap ${cls}"
+                        title="${window.escAttr(col.name)}（點擊切換顯示／隱藏）">
+                        ${on ? '<span class="text-[9px] font-black text-amber-100">✓</span>' : ''}
+                        <span>${window.esc(label)}</span>
+                    </button>`;
+            };
+
+            const isFullPerm = (effObj, canCsMap, isGuest) => {
+                const mapOn = effObj.map !== false;
+                const csOn = isGuest ? !!(effObj._csMap) : !!canCsMap;
+                if (!mapOn || !csOn) return false;
+                if (nonMapTabs.some(c => effObj[c.key] === false)) return false;
+                if (menuCols.some(c => effObj[c.key] === false)) return false;
+                return true;
+            };
+
+            const buildPermRowsBlock = (targetKey, effObj, canCsMap, isGuest) => {
+                const full = isFullPerm(effObj, canCsMap, isGuest);
+                const safeKeyJs = window.jsAttr(targetKey);
+                return `
+                <div class="flex-1 min-w-0 flex items-center gap-2">
+                    <button type="button" onclick="window.grantAllUserMatrixPerms('${safeKeyJs}')"
+                        class="text-[9.5px] font-black px-2 py-1.5 rounded-lg border transition-all active:scale-95 cursor-pointer shrink-0 whitespace-nowrap self-stretch flex items-center justify-center ${full ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-slate-200/85 text-slate-500 border-slate-300 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300'}"
+                        title="一鍵開啟全部主分頁、客服+清潔地圖與所有設定功能">${full ? '✓ 全權限' : '全權限'}</button>
+                    <div class="flex-1 min-w-0 space-y-1.5">
+                        <div class="flex items-center gap-1 flex-wrap">
+                            <span class="text-[9.5px] font-black text-amber-800 border-l-2 border-amber-500 pl-1.5 pr-1 shrink-0 select-none w-[36px]">分頁</span>
+                            ${tabCols.map(c => buildPillHtml(targetKey, effObj, canCsMap, isGuest, c)).join('')}
+                        </div>
+                        <div class="flex items-center gap-1 flex-wrap pt-1 border-t border-dashed border-slate-200/90">
+                            <span class="text-[9.5px] font-black text-sky-800 border-l-2 border-sky-500 pl-1.5 pr-1 shrink-0 select-none w-[36px]">設定</span>
+                            ${menuCols.map(c => buildPillHtml(targetKey, effObj, false, isGuest, c)).join('')}
+                        </div>
+                    </div>
+                </div>`;
+            };
+
+            const guestEff = st.guestTabVis || {};
+            const guestCardHtml = `
+                <div class="space-y-1.5">
+                    <div class="flex items-center gap-1.5 px-1">
+                        <span class="w-1.5 h-3.5 rounded-full bg-amber-500 shrink-0"></span>
+                        <span class="text-[11px] font-black text-amber-900 tracking-wide">預設訪客</span>
+                        <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-700">未個別設定者套用</span>
+                    </div>
+                    <div class="rounded-xl border border-[#e2dacb] bg-[#fffdf8] px-2.5 py-2 shadow-2xs flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
+                        <div class="flex items-center gap-2 sm:w-[170px] shrink-0">
+                            <span class="w-5 h-5 rounded-md bg-amber-100 text-amber-700 text-[10px] font-black flex items-center justify-center shrink-0">訪</span>
+                            <div class="min-w-0">
+                                <div class="text-xs font-black text-amber-900 leading-tight">預設訪客</div>
+                                <div class="text-[9.5px] font-bold text-slate-400 leading-tight mt-0.5">一般裝置預設權限</div>
+                            </div>
+                        </div>
+                        <div class="hidden sm:block w-[1px] self-stretch bg-[#ece5d8] shrink-0"></div>
+                        ${buildPermRowsBlock('__GUEST__', guestEff, !!(guestEff._csMap), true)}
+                    </div>
+                </div>`;
+
+            const buildMemberCardsHtml = (rows) => rows.map(({ name, inCsList, hasDeviceIdentity }, idx) => {
                 const prof = window.getMemberProfile ? window.getMemberProfile(name) : {};
                 const empId = String(prof?.id || '').trim();
                 const hasUniqueId = empId && empId !== name;
                 const val = String(st.drafts[name] || '') === '__CLEAR__' ? '' : String(st.drafts[name] || '');
                 const canCsMap = !!(st.csMapPerms && st.csMapPerms[name]);
+                const effObj = st.tabPerms?.[name] || st.guestTabVis || {};
                 const safeNameAttr = window.escAttr(name);
                 const safeNameJs = window.jsAttr(name);
-                const safeAv = window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(prof?.avatar) : (prof?.avatar || '');
-                const avatarHtml = safeAv
-                    ? `<img src="${window.escAttr(safeAv)}" class="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0">`
-                    : `<div class="w-8 h-8 rounded-full ${prof?.gender === '男' ? 'bg-sky-100 text-sky-700 border-sky-200' : 'bg-rose-100 text-rose-700 border-rose-200'} border flex items-center justify-center text-xs font-black shrink-0">${window.esc(name.slice(0, 1))}</div>`;
-
                 return `
-                    <div data-um-row="${safeNameAttr}" class="bg-white border border-slate-200 rounded-xl px-2.5 py-2 space-y-1.5 shadow-2xs">
-                        <div class="flex items-center justify-between gap-2">
-                            <div class="flex items-center gap-2 min-w-0">
-                                ${avatarHtml}
-                                <div class="min-w-0">
-                                    <div class="flex items-center gap-1.5 flex-wrap">
-                                        <span class="text-xs font-black text-slate-800 truncate">${window.esc(name)}</span>
-                                        ${hasUniqueId ? `<span class="text-[10px] font-mono font-bold text-slate-400">${window.esc(empId)}</span>` : ''}
-                                        ${!inCsList && !hasDeviceIdentity ? '<span class="text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-700 border border-amber-200">非目前客服名單</span>' : ''}
-                                    </div>
-                                    <div data-um-dup-hint class="hidden text-[10px] font-black text-rose-600 mt-0.5"></div>
+                    <div data-um-row="${safeNameAttr}" class="px-2.5 py-2 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 border-t border-[#ece5d8] first:border-t-0 hover:bg-[#faf8f3] transition-colors">
+                        <div class="flex items-center gap-2 sm:w-[170px] shrink-0">
+                            <span class="w-5 text-center text-[10.5px] font-mono font-bold text-slate-400 shrink-0">${idx + 1}</span>
+                            <div class="flex-1 min-w-0 space-y-1">
+                                <div class="flex items-center gap-1 flex-wrap">
+                                    <span class="text-xs font-black text-slate-800 truncate">${window.esc(name)}</span>
+                                    ${hasUniqueId ? `<span class="text-[9.5px] font-mono font-bold text-slate-400">${window.esc(empId)}</span>` : ''}
+                                    ${!inCsList && !hasDeviceIdentity ? '<span class="text-[9px] font-bold px-1 rounded bg-amber-50 text-amber-700 border border-amber-200">非客服</span>' : ''}
                                 </div>
-                            </div>
-                            <div class="flex items-center gap-1 shrink-0">
-                                <button type="button" data-um-csmap onclick="window.toggleUserManageCsMap('${safeNameJs}')"
-                                    class="text-[10px] font-black px-2 py-0.5 rounded-full border transition-all active:scale-95 shrink-0 cursor-pointer ${canCsMap ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-slate-50 text-slate-400 border-slate-200 hover:border-indigo-300 hover:text-indigo-600'}"
-                                    title="勾選後此用戶即可看到並切換客服地圖">${canCsMap ? '✓ 客服地圖' : '客服地圖'}</button>
-                                <span data-um-badge class="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 shrink-0">未設定</span>
-                            </div>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                            <div class="relative flex-1 min-w-0">
-                                <input type="${inputType}" data-um-input autocomplete="new-password" spellcheck="false"
-                                    value="${window.escAttr(val)}"
-                                    placeholder="輸入 ${safeNameAttr} 的專屬密碼..."
-                                    oninput="window.onUserManagePwdInput('${safeNameJs}', this.value)"
-                                    class="w-full bg-slate-50 focus:bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 py-1.5 text-xs font-mono font-bold text-slate-800 focus:border-indigo-500 focus:outline-none transition-colors">
-                                <button type="button" data-um-clear onclick="window.clearUserManagePwdRow('${safeNameJs}')" title="清除此人密碼"
-                                    class="${val ? '' : 'hidden'} absolute right-1.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-slate-200/80 text-slate-400 hover:text-rose-600 flex items-center justify-center">
-                                    <i data-lucide="x" class="w-3 h-3"></i>
-                                </button>
+                                <div class="relative flex items-center">
+                                    <input type="${inputType}" data-um-input autocomplete="new-password" spellcheck="false"
+                                        value="${window.escAttr(val)}"
+                                        placeholder="專屬密碼"
+                                        oninput="window.onUserManagePwdInput('${safeNameJs}', this.value)"
+                                        class="w-full bg-slate-50/90 focus:bg-white border border-slate-200 rounded-md pl-2 pr-5 py-0.5 text-[10.5px] font-mono font-bold text-slate-700 placeholder-slate-400 focus:border-indigo-400 focus:outline-none transition-colors">
+                                    <button type="button" data-um-clear onclick="window.clearUserManagePwdRow('${safeNameJs}')" title="清除此人密碼"
+                                        class="${val ? '' : 'hidden'} absolute right-0.5 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full hover:bg-slate-200/80 text-slate-400 hover:text-rose-600 flex items-center justify-center">
+                                        <i data-lucide="x" class="w-2.5 h-2.5"></i>
+                                    </button>
+                                </div>
+                                <div data-um-dup-hint class="hidden text-[9.5px] font-black text-rose-600 leading-tight"></div>
                             </div>
                         </div>
+                        <div class="hidden sm:block w-[1px] self-stretch bg-[#ece5d8] shrink-0"></div>
+                        ${buildPermRowsBlock(name, effObj, canCsMap, false)}
                     </div>`;
-            };
+            }).join('');
+
+            const buildGroupBox = (title, badgeHtml, dotCls, bodyHtml, extraTopCls = '') => `
+                <div class="space-y-1.5 ${extraTopCls}">
+                    <div class="flex items-center gap-1.5 px-1">
+                        <span class="w-1.5 h-3.5 rounded-full ${dotCls} shrink-0"></span>
+                        <span class="text-[11px] font-black text-slate-700 tracking-wide">${title}</span>
+                        ${badgeHtml}
+                    </div>
+                    <div class="rounded-xl border border-[#e2dacb] bg-white overflow-hidden shadow-2xs">
+                        ${bodyHtml}
+                    </div>
+                </div>`;
 
             const deviceGroup = filtered.filter(m => m.hasDeviceIdentity);
             const rosterGroup = filtered.filter(m => !m.hasDeviceIdentity);
-            const sections = [];
-            if (deviceGroup.length) {
-                sections.push(`
-                    <div class="space-y-1.5">
-                        <div class="flex items-center gap-1.5 px-1 pt-0.5">
-                            <span class="w-1.5 h-3.5 rounded-full bg-sky-500 shrink-0"></span>
-                            <span class="text-[11px] font-black text-sky-800 tracking-wide">已辨識裝置身分</span>
-                            <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-sky-100 text-sky-700">${deviceGroup.length} 人</span>
-                        </div>
-                        ${deviceGroup.map(buildRowHtml).join('')}
-                    </div>`);
-            }
-            if (rosterGroup.length) {
-                sections.push(`
-                    <div class="space-y-1.5 ${deviceGroup.length ? 'pt-2 border-t border-slate-200/80' : ''}">
-                        <div class="flex items-center gap-1.5 px-1 pt-0.5">
-                            <span class="w-1.5 h-3.5 rounded-full bg-indigo-500 shrink-0"></span>
-                            <span class="text-[11px] font-black text-slate-700 tracking-wide">客服人員名單</span>
-                            <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-slate-200/80 text-slate-600">${rosterGroup.length} 人</span>
-                        </div>
-                        ${rosterGroup.map(buildRowHtml).join('')}
-                    </div>`);
-            }
+            const sections = [
+                guestCardHtml,
+                deviceGroup.length ? buildGroupBox('已辨識裝置身分', `<span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-sky-100 text-sky-700">${deviceGroup.length} 人</span>`, 'bg-sky-500', buildMemberCardsHtml(deviceGroup), 'pt-1.5') : '',
+                rosterGroup.length ? buildGroupBox('客服人員名單', `<span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-slate-200/80 text-slate-600">${rosterGroup.length} 人</span>`, 'bg-indigo-500', buildMemberCardsHtml(rosterGroup), 'pt-1.5') : ''
+            ].filter(Boolean);
             listEl.innerHTML = sections.join('');
 
             if (window.lucide) lucide.createIcons({ root: listEl });
@@ -2960,7 +3358,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                 window.showToast(`⚠️ 無法儲存：${dupNames[0]} 與 ${dupMap[dupNames[0]].join('、')} 的密碼重複，每人密碼必須不同`, true);
                 return;
             }
-            const { payload, synced } = await window.saveUserAccessConfig(st.drafts, st.csMapPerms || {});
+            const { payload, synced } = await window.saveUserAccessConfig(st.drafts, st.csMapPerms || {}, null, st.tabPerms || {}, st.guestTabVis);
             const totalSet = Object.keys(payload.users).filter(k => payload.users[k]?.pwdHash || payload.users[k]?.password).length;
             const totalCsMap = Object.keys(payload.users).filter(k => payload.users[k]?.canViewCsMap).length;
             document.getElementById('userManageModal')?.remove();
@@ -2983,21 +3381,25 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             const cfg = window.getUserAccessConfig();
             const drafts = {};
             const csMapPerms = {};
+            const tabPerms = {};
             const members = window.getUserManageMemberList();
             members.forEach(({ name }) => {
                 drafts[name] = cfg.users?.[name]?.password || '';
                 csMapPerms[name] = !!cfg.users?.[name]?.canViewCsMap;
+                tabPerms[name] = cfg.users?.[name]?.tabVisibility ? { ...cfg.users[name].tabVisibility } : null;
             });
             window._userManageState = {
                 showPasswords: false,
                 searchQuery: '',
                 drafts,
-                csMapPerms
+                csMapPerms,
+                tabPerms,
+                guestTabVis: cfg.guestTabVisibility ? { ...cfg.guestTabVisibility } : null
             };
 
             const modalHtml = `
             <div id="userManageModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10450] flex items-center justify-center p-2 sm:p-4" onclick="if(event.target === this) this.remove()">
-                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[460px] max-h-[92dvh] sm:max-h-[88dvh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[96vw] sm:max-w-[1100px] max-h-[92dvh] sm:max-h-[88dvh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
                     <header class="px-3.5 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
                         <div class="flex items-center gap-2 min-w-0">
                             <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
@@ -3320,7 +3722,8 @@ let tabOrderList = Array.isArray(_rawTabOrder) ? [..._rawTabOrder] : [...default
 })();
 
 window.getSplitTabLists = () => {
-            const visibleTabs = tabOrderList.filter(k => tabMetadataMap[k] && tabVisibilityState[k] !== false);
+            const effVis = window.getEffectiveTabVisibilityForCurrentUser ? window.getEffectiveTabVisibilityForCurrentUser() : tabVisibilityState;
+            const visibleTabs = tabOrderList.filter(k => tabMetadataMap[k] && effVis[k] !== false);
             if (visibleTabs.length > 5) {
                 return {
                     primaryTabs: visibleTabs.slice(0, 5),
@@ -6336,7 +6739,22 @@ window.checkMemoAlerts = () => {
             if (newDueMemos.length > 0) { window.playAlertSound(); window.showOverdueAlertBanner(newDueMemos.map(x => x.title).join('、'), "📌 備忘任務到期提醒！"); }
         };
 
-window.toggleSettingsMenu = (e) => { if (e) e.stopPropagation(); $('settingsDropdown')?.classList.toggle('hidden'); };
+window._settingsTripleTapTimes = [];
+window.toggleSettingsMenu = (e) => {
+    if (e) {
+        e.stopPropagation();
+        const now = Date.now();
+        window._settingsTripleTapTimes = window._settingsTripleTapTimes.filter(ts => (now - ts) <= 900);
+        window._settingsTripleTapTimes.push(now);
+        if (window._settingsTripleTapTimes.length >= 3) {
+            window._settingsTripleTapTimes = [];
+            $('settingsDropdown')?.classList.add('hidden');
+            window.openUserManageModal?.();
+            return;
+        }
+    }
+    $('settingsDropdown')?.classList.toggle('hidden');
+};
         document.addEventListener('click', (e) => {
          const dropdown = $('settingsDropdown'), btn = $('settingsMenuBtn');
          if (dropdown && !dropdown.classList.contains('hidden') && !dropdown.contains(e.target) && e.target !== btn) dropdown.classList.add('hidden');
@@ -6942,11 +7360,13 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                     gateEnabled: !!d.gateEnabled,
                     users: (d.users && typeof d.users === 'object') ? d.users : {},
                     allowedDevices: (d.allowedDevices && typeof d.allowedDevices === 'object') ? d.allowedDevices : {},
+                    guestTabVisibility: (d.guestTabVisibility && typeof d.guestTabVisibility === 'object') ? d.guestTabVisibility : null,
                     updatedAt: Number(d.updatedAt) || 0
                 };
                 const prevObj = getLocal('work_cache_user_access_passwords', null);
                 const same = JSON.stringify(prevObj?.users || {}) === JSON.stringify(nextObj.users)
                     && JSON.stringify(prevObj?.allowedDevices || {}) === JSON.stringify(nextObj.allowedDevices)
+                    && JSON.stringify(prevObj?.guestTabVisibility || null) === JSON.stringify(nextObj.guestTabVisibility)
                     && !!prevObj?.gateEnabled === nextObj.gateEnabled;
                 safeSetLocal('work_cache_user_access_passwords', nextObj);
                 window.applyCsMapAccessPolicy?.();
