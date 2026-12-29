@@ -1098,22 +1098,27 @@ window.viewHdImage = async (id, e) => {
             safeSetLocal('work_pending_gallery_patches', queue);
         };
         window.flushGalleryMetadataPatches = async () => {
-            if (!navigator.onLine || !currentUser || !db) return;
-            const queue = getLocal('work_pending_gallery_patches', {});
-            for (const [id, queuedPatch] of Object.entries(queue)) {
-                try {
-                    const payload = { ...queuedPatch };
-                    delete payload.queuedAt;
-                    const deleteFields = Array.isArray(payload.__deleteFields) ? payload.__deleteFields : [];
-                    delete payload.__deleteFields;
-                    deleteFields.forEach(key => { payload[key] = deleteField(); });
-                    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', id), payload, { merge: true });
-                    delete queue[id];
-                    safeSetLocal('work_pending_gallery_patches', queue);
-                } catch (e) {
-                    console.error('圖庫 metadata 補傳失敗：', id, e);
-                    break;
+            if (!navigator.onLine || !currentUser || !db || window._flushingGalleryPatches) return;
+            window._flushingGalleryPatches = true;
+            try {
+                const queue = getLocal('work_pending_gallery_patches', {});
+                for (const [id, queuedPatch] of Object.entries(queue)) {
+                    try {
+                        const payload = { ...queuedPatch };
+                        delete payload.queuedAt;
+                        const deleteFields = Array.isArray(payload.__deleteFields) ? payload.__deleteFields : [];
+                        delete payload.__deleteFields;
+                        deleteFields.forEach(key => { payload[key] = deleteField(); });
+                        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', id), payload, { merge: true });
+                        delete queue[id];
+                        safeSetLocal('work_pending_gallery_patches', queue);
+                    } catch (e) {
+                        console.error('圖庫 metadata 補傳失敗（略過此筆繼續補傳其餘項目）：', id, e);
+                        if (e?.code === 'resource-exhausted' || e?.code === 'unauthenticated') break;
+                    }
                 }
+            } finally {
+                window._flushingGalleryPatches = false;
             }
         };
 
@@ -2383,8 +2388,11 @@ window._cachedExportDirHandle = null;
                         await writable.write(jpgBlob);
                         await writable.close();
 
+                        const expTs = Date.now();
                         item.isExported = true;
-                        item.exportedAt = Date.now();
+                        item.exportedAt = expTs;
+                        item.updatedAt = Math.max(Number(item.updatedAt) || 0, expTs);
+                        window.patchItemInUploadQueue?.(item.id, { isExported: true, exportedAt: expTs, updatedAt: item.updatedAt });
                         exportedItemsForCloud.push(item);
                         successCount++;
                         const pct = Math.round(((i + 1) / targetItems.length) * 100);
@@ -2396,20 +2404,38 @@ window._cachedExportDirHandle = null;
                 }
                 window.setUploadProgress(-1, '');
 
-                if (currentUser && db && exportedItemsForCloud.length) {
-                    try {
-                        for (let bIdx = 0; bIdx < exportedItemsForCloud.length; bIdx += 400) {
-                            const batch = writeBatch(db);
-                            exportedItemsForCloud.slice(bIdx, bIdx + 400).forEach(it => {
-                                batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(it.id)), {
+                if (exportedItemsForCloud.length) {
+                    if (navigator.onLine && currentUser && db) {
+                        try {
+                            for (let bIdx = 0; bIdx < exportedItemsForCloud.length; bIdx += 400) {
+                                const batch = writeBatch(db);
+                                exportedItemsForCloud.slice(bIdx, bIdx + 400).forEach(it => {
+                                    batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(it.id)), {
+                                        isExported: true,
+                                        exportedAt: it.exportedAt,
+                                        updatedAt: it.updatedAt || it.exportedAt
+                                    }, { merge: true });
+                                });
+                                await batch.commit();
+                            }
+                        } catch (syncErr) {
+                            console.warn('批次標記已導出狀態失敗，已排入離線補傳:', syncErr);
+                            exportedItemsForCloud.forEach(it => {
+                                window.queueGalleryMetadataPatch(it.id, {
                                     isExported: true,
-                                    exportedAt: it.exportedAt
-                                }, { merge: true });
+                                    exportedAt: it.exportedAt,
+                                    updatedAt: it.updatedAt || it.exportedAt
+                                });
                             });
-                            await batch.commit();
                         }
-                    } catch (syncErr) {
-                        console.warn('批次標記已導出狀態略過:', syncErr);
+                    } else {
+                        exportedItemsForCloud.forEach(it => {
+                            window.queueGalleryMetadataPatch(it.id, {
+                                isExported: true,
+                                exportedAt: it.exportedAt,
+                                updatedAt: it.updatedAt || it.exportedAt
+                            });
+                        });
                     }
                 }
 
@@ -2767,16 +2793,18 @@ return {
             fixableList.forEach(warn => {
                 const item = galleryItems.find(x => x.id === warn.itemId);
                 if (!item) return;
-const oldTitle = item.title || '無標題';
+                const oldTitle = item.title || '無標題';
+                const editTs = Date.now();
                 item.title = warn.suggested;
-                window.patchItemInUploadQueue(warn.itemId, { title: warn.suggested });
+                item.updatedAt = editTs;
+                window.patchItemInUploadQueue(warn.itemId, { title: warn.suggested, updatedAt: editTs });
                 changedLogs.push(`[${oldTitle}]→[${warn.suggested}]`);
 
                 delete window._stallAuditWarnings[warn.itemId];
                 if (batch) {
-                    batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(warn.itemId)), { title: warn.suggested }, { merge: true });
+                    batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(warn.itemId)), { title: warn.suggested, updatedAt: editTs }, { merge: true });
                 } else {
-                    window.queueGalleryMetadataPatch(warn.itemId, { title: warn.suggested });
+                    window.queueGalleryMetadataPatch(warn.itemId, { title: warn.suggested, updatedAt: editTs });
                 }
             });
 
@@ -2790,8 +2818,9 @@ const oldTitle = item.title || '無標題';
 
             await saveGalleryItemsSafe(galleryItems);
             if (batch) {
+                const batchFailTs = Date.now();
                 batch.commit().catch(() => {
-                    fixableList.forEach(w => window.queueGalleryMetadataPatch(w.itemId, { title: w.suggested }));
+                    fixableList.forEach(w => window.queueGalleryMetadataPatch(w.itemId, { title: w.suggested, updatedAt: batchFailTs }));
                 });
             }
 
@@ -2890,20 +2919,22 @@ const oldTitle = item.title || '無標題';
             const item = galleryItems.find(x => x.id === itemId);
             if (!item || !newTitle) return;
 
-const oldTitle = item.title || '無標題';
+            const oldTitle = item.title || '無標題';
+            const editTs = Date.now();
             item.title = newTitle;
-            window.patchItemInUploadQueue(itemId, { title: newTitle });
+            item.updatedAt = editTs;
+            window.patchItemInUploadQueue(itemId, { title: newTitle, updatedAt: editTs });
 
             delete window._stallAuditWarnings[itemId];
             window._stallAuditLastResults = (window._stallAuditLastResults || []).filter(x => x.itemId !== itemId);
 
             await saveGalleryItemsSafe(galleryItems);
             if (currentUser && db) {
-                setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', itemId), { title: newTitle }, { merge: true }).catch(() => {
-                    window.queueGalleryMetadataPatch(itemId, { title: newTitle });
+                setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', itemId), { title: newTitle, updatedAt: editTs }, { merge: true }).catch(() => {
+                    window.queueGalleryMetadataPatch(itemId, { title: newTitle, updatedAt: editTs });
                 });
             } else {
-                window.queueGalleryMetadataPatch(itemId, { title: newTitle });
+                window.queueGalleryMetadataPatch(itemId, { title: newTitle, updatedAt: editTs });
             }
 
             window.writeGalleryLog('修改圖片', `[${oldTitle}] → [${newTitle}]`, 'AI 核對一鍵修正檔號');
@@ -5198,10 +5229,20 @@ window._uploadQueue = (() => {
         };
 
 document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible' && navigator.onLine && window._uploadQueue.length > 0 && !window.isUploading) {
-                window._uploadRetryCount = 0;
-                window.showToast("🔄 螢幕解鎖，自動接續未完成的上傳...");
-                window.resumeBatchUploadQueue();
+            if (document.visibilityState === 'visible' && navigator.onLine) {
+                window.flushGalleryMetadataPatches?.();
+                if (window._uploadQueue.length > 0 && !window.isUploading) {
+                    window._uploadRetryCount = 0;
+                    window.showToast("🔄 螢幕解鎖，自動接續未完成的上傳...");
+                    window.resumeBatchUploadQueue();
+                }
+            }
+        });
+window.addEventListener('pagehide', () => {
+            if (window._uploadQueuePersistTimer) {
+                clearTimeout(window._uploadQueuePersistTimer);
+                window._uploadQueuePersistTimer = null;
+                window.persistUploadQueueSafe?.();
             }
         });
 
@@ -5244,7 +5285,7 @@ window.resumeBatchUploadQueue = async () => {
             try {
                 const activeIds = new Set();
                 let firstFatalErr = null;
-                const UPLOAD_CONCURRENCY = 3;
+                const UPLOAD_CONCURRENCY = 2;
 
                 const uploadOneItem = async (item) => {
                     const docId = String(item.tempId || item.id);
@@ -5284,25 +5325,27 @@ window.resumeBatchUploadQueue = async () => {
                         if (item.thumb) thumbImageCache.set(thumbVerKey, item.thumb);
                     }
 
+                    const latestLocal = (galleryItems || []).find(g => String(g?.id) === docId);
+                    const mergedMeta = latestLocal ? { ...item, ...latestLocal } : item;
                     const mainDocData = {
                         id: docId,
                         chunkCount: item.chunks.length,
-                        title: item.title || '無標題',
-                        markStatus: item.markStatus || '',
-                        category: item.category || '未分類',
-                        time: item.time || '12:00',
-                        createdAt: item.createdAt || Date.now(),
-                        updatedAt: item.updatedAt || item.createdAt || Date.now(),
-                        isDeleted: !!item.isDeleted,
+                        title: mergedMeta.title || '無標題',
+                        markStatus: mergedMeta.markStatus || '',
+                        category: mergedMeta.category || '未分類',
+                        time: mergedMeta.time || '12:00',
+                        createdAt: mergedMeta.createdAt || Date.now(),
+                        updatedAt: mergedMeta.updatedAt || mergedMeta.createdAt || Date.now(),
+                        isDeleted: !!mergedMeta.isDeleted,
                         sessionId: window.clientSessionId || 'default_sess'
                     };
-                    if (item.imgVersion) mainDocData.imgVersion = item.imgVersion;
+                    if (mergedMeta.imgVersion) mainDocData.imgVersion = mergedMeta.imgVersion;
                     if (item.thumb && typeof item.thumb === 'string' && item.thumb.length < 55000) {
                         mainDocData.thumb = item.thumb;
                     }
-                    if (item.isExported !== undefined) mainDocData.isExported = item.isExported;
-                    if (item.exportedAt !== undefined) mainDocData.exportedAt = item.exportedAt;
-                    if (item.restored !== undefined) mainDocData.restored = item.restored;
+                    if (mergedMeta.isExported !== undefined) mainDocData.isExported = mergedMeta.isExported;
+                    if (mergedMeta.exportedAt !== undefined) mainDocData.exportedAt = mergedMeta.exportedAt;
+                    if (mergedMeta.restored !== undefined) mainDocData.restored = mergedMeta.restored;
 
                     const singleBatch = writeBatch(db);
                     singleBatch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', docId), mainDocData, { merge: true });
@@ -5313,17 +5356,15 @@ window.resumeBatchUploadQueue = async () => {
 
                     await Promise.race([
                         singleBatch.commit(),
-                        new Promise((_, rej) => setTimeout(() => rej(new Error('upload-timeout-25s')), 25000))
+                        new Promise((_, rej) => setTimeout(() => rej(new Error('upload-timeout-45s')), 45000))
                     ]);
 
+                    window._recentlyUploadedIds = window._recentlyUploadedIds || new Map();
+                    window._recentlyUploadedIds.set(docId, Date.now());
                     window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
                     processedInThisRun++;
                     window._uploadRetryCount = 0;
-                    clearTimeout(window._uploadQueuePersistTimer);
-                    window._uploadQueuePersistTimer = setTimeout(() => {
-                        window._uploadQueuePersistTimer = null;
-                        persistSafeUploadQueue();
-                    }, 900);
+                    persistSafeUploadQueue();
 
                     const totalInRun = processedInThisRun + window._uploadQueue.length;
                     const currentPercent = Math.min(100, Math.max(0, Math.round((processedInThisRun / Math.max(1, totalInRun)) * 100)));
@@ -5381,9 +5422,13 @@ window.resumeBatchUploadQueue = async () => {
                     window.showToast(`⚠️ 雲端拒絕寫入圖片 (${err.code})，請聯繫管理員`, true);
                 } else {
                     window._uploadRetryCount = (window._uploadRetryCount || 0) + 1;
-                    const delaySec = Math.min(60, 3 * Math.pow(2, window._uploadRetryCount - 1));
-                    window.showToast(`⚠️ 網路不穩上傳受阻，${delaySec} 秒後自動重試（尚餘 ${window._uploadQueue.length} 張）`, true);
-                    if (window._uploadRetryCount <= 6) {
+                    const delaySec = Math.min(60, 3 * Math.pow(2, Math.min(5, window._uploadRetryCount - 1)));
+                    const errMsg = String(err?.message || err || '');
+                    const reasonText = /timeout/i.test(errMsg)
+                        ? '連線逾時'
+                        : (err?.code === 'unauthenticated' ? '登入憑證逾時' : (err?.code ? `連線異常:${err.code}` : '網路不穩'));
+                    window.showToast(`⚠️ ${reasonText}，${delaySec} 秒後自動重試（尚餘 ${window._uploadQueue.length} 張）`, true);
+                    if (window._uploadRetryCount <= 12) {
                         window._uploadRetryTimer = setTimeout(() => window.resumeBatchUploadQueue(), delaySec * 1000);
                     }
                 }

@@ -8205,6 +8205,12 @@ const galleryItemsQuery = query(
                     diskOfflineUploads.forEach(q => { if (q) pendingUploadIdSet.add(String(q.tempId || q.id || '')); });
                 }
 
+                const nowMergeTs = Date.now();
+                const recentUpMap = window._recentlyUploadedIds instanceof Map ? window._recentlyUploadedIds : null;
+                if (recentUpMap) {
+                    recentUpMap.forEach((ts, k) => { if (nowMergeTs - ts > 25000) recentUpMap.delete(k); });
+                }
+
                 const mergedMap = new Map();
                 galleryItems.forEach(localIt => {
                     const idStr = String(localIt.id);
@@ -8215,7 +8221,7 @@ const galleryItemsQuery = query(
                         } else {
                             mergedMap.set(idStr, (remoteIt.updatedAt || 0) >= (localIt.updatedAt || 0) ? remoteIt : localIt);
                         }
-                    } else if (pendingUploadIdSet.has(idStr)) {
+                    } else if (pendingUploadIdSet.has(idStr) || (recentUpMap && recentUpMap.has(idStr))) {
                         mergedMap.set(idStr, localIt);
                     }
                 });
@@ -8226,7 +8232,7 @@ const galleryItemsQuery = query(
                     }
                 });
 
-const _makeGallerySig = (arr) => (arr || []).map(x => `${x.id}_${x.title || ''}_${x.time || ''}_${x.category || ''}_${x.updatedAt || 0}_${!!x.isDeleted}_${!!x.isExported}`).join('|');
+const _makeGallerySig = (arr) => (arr || []).map(x => `${x.id}_${x.title || ''}_${x.time || ''}_${x.category || ''}_${x.updatedAt || 0}_${x.imgVersion || 0}_${!!x.isDeleted}_${!!x.isExported}`).join('|');
                 const _prevGallerySig = _makeGallerySig(galleryItems);
                 const _nextGalleryList = Array.from(mergedMap.values()).sort((a, b) => (b.id || '').localeCompare(a.id || ''));
                 const _galleryChanged = (_makeGallerySig(_nextGalleryList) !== _prevGallerySig);
@@ -8264,7 +8270,10 @@ if (newIncomingCount > 0) {
 if (_galleryChanged) {
                     window.scheduleDashboardUpdate?.();
                 }
-            }, console.error);
+            }, (err) => {
+                console.error('圖庫即時監聽中斷：', err);
+                window.reportCloudError?.('圖庫即時監聽中斷', err);
+            });
 
             // 操作日誌改為按需訂閱（點開操作日誌視窗時才啟用即時監聽），避免每次開機白白消耗 200 次雲端讀取配額
             window._galleryLogsSubscribed = false;
@@ -9011,6 +9020,7 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
             try {
                 if (typeof initializeFirestore === 'function' && typeof persistentLocalCache === 'function') {
                     dbInst = initializeFirestore(app, {
+                        experimentalAutoDetectLongPolling: true,
                         localCache: persistentLocalCache(
                             typeof persistentMultipleTabManager === 'function'
                                 ? { tabManager: persistentMultipleTabManager() }
