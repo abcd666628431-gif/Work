@@ -3318,12 +3318,16 @@ window.exportGalleryExcelCSV = async () => {
                     });
                 } else {
                     sidebar.dataset.catListSig = catListSig;
+                    const normalCats = galleryCategories.filter(c => c !== '未導出');
+                    const hasUnexported = galleryCategories.includes('未導出');
+                    const renderCatBtn = (cat) => `<button data-gallery-cat="${window.escAttr(cat)}" onclick="window.setGalleryCategory('${window.jsAttr(cat)}')" class="w-full text-center py-1.5 px-0.5 text-[13px] font-black rounded-md transition-colors truncate ${currentGalleryCategory === cat ? 'bg-blue-500 text-white' : 'text-slate-700 hover:bg-slate-200'}">${window.esc(cat)}</button>`;
                     sidebar.innerHTML = `
                         <div class="p-1.5 border-b border-slate-200 w-full flex justify-between items-center bg-slate-100">
                             <span class="text-[12px] font-black text-slate-600">分類</span>
                             <button onclick="window.openCategoryManager()" class="text-slate-400 hover:text-blue-500 p-0.5"><i data-lucide="settings" class="w-3.5 h-3.5"></i></button>
                         </div>
-                        ${galleryCategories.map(cat => `<button data-gallery-cat="${window.escAttr(cat)}" onclick="window.setGalleryCategory('${window.jsAttr(cat)}')" class="w-full text-center py-1.5 px-0.5 text-[13px] font-black rounded-md transition-colors truncate ${currentGalleryCategory === cat ? 'bg-blue-500 text-white' : 'text-slate-700 hover:bg-slate-200'}">${window.esc(cat)}</button>`).join('')}`;
+                        ${normalCats.map(renderCatBtn).join('')}
+                        ${hasUnexported ? `<div class="w-full border-t border-slate-300/80 my-1"></div>${renderCatBtn('未導出')}` : ''}`;
                     window.safeCreateIcons({ root: sidebar });
                 }
             }
