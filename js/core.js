@@ -918,6 +918,11 @@ if (!navigator.onLine || !currentUser || !db) { _logQueue().push(entry); _saveLo
         };
 
 window.openLogsModal = () => {
+            const eff = window.getEffectiveTabVisibilityForCurrentUser ? window.getEffectiveTabVisibilityForCurrentUser() : null;
+            if (eff && eff.menu_logs === false) {
+                window.showToast?.('🔒 此功能未開放權限', true);
+                return;
+            }
             window.ensureGalleryLogsSubscribed?.();
             window.saveAndPruneLogs5Days(galleryLogsStore, true);
             const userSpan = $('currentLogUserDisplay');
@@ -1987,6 +1992,16 @@ window.markSyncError = (key, data, merge, err) => {
             }
         };
 window.syncConfig = syncConfig; // 👈 必備：開放給 iframe 雲端同步使用
+window.fetchConfigDoc = async (key) => {
+    if (!navigator.onLine || !currentUser || !db || typeof getDoc !== 'function') return null;
+    try {
+        const snap = await getDoc(cfgDoc(key));
+        return snap.exists() ? snap.data() : null;
+    } catch (e) {
+        console.warn('讀取雲端設定失敗:', key, e);
+        return null;
+    }
+};
 
         // 成員排班：每分頁獨立客戶端識別碼 + Firestore 原子交易逐格合併（多台電腦同時互點互不覆蓋）
         window._schedCollabClientId = window._schedCollabClientId
@@ -2268,6 +2283,10 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                 return;
             }
             const forcePrompt = !!options?.forcePrompt;
+            if (!forcePrompt && window.isAdminUnlocked() && typeof options?.onSuccess === 'function') {
+                options.onSuccess();
+                return;
+            }
             const titleText = options?.title ? String(options.title) : '管理員驗證';
             window._pendingAdminAuthCallback = typeof options?.onSuccess === 'function' ? options.onSuccess : null;
 
@@ -2333,7 +2352,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             document.getElementById('adminAuthModal')?.remove();
             window.showToast('✅ 管理員密碼已設定');
             if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs();
-            if (typeof cb === 'function') cb();
+            if (typeof cb === 'function') cb(p1);
         };
         window._adminLogin = async () => {
             const now = Date.now();
@@ -2373,7 +2392,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
             document.getElementById('adminAuthModal')?.remove();
             window.showToast(typeof cb === 'function' ? '✅ 驗證通過' : '✅ 已解鎖（15 分鐘）');
             if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs();
-            if (typeof cb === 'function') cb();
+            if (typeof cb === 'function') cb(pwd);
         };
         window.lockAdminMode = () => {
             window._adminUnlockedUntil = 0;
@@ -2542,6 +2561,7 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
                 gateEnabled: !!curSaved.gateEnabled,
                 users: (curSaved.users && typeof curSaved.users === 'object') ? curSaved.users : {},
                 allowedDevices: nextAllowed,
+                guestTabVisibility: (curSaved.guestTabVisibility && typeof curSaved.guestTabVisibility === 'object') ? curSaved.guestTabVisibility : null,
                 updatedAt: nowTs
             };
             safeSetLocal('work_cache_user_access_passwords', payload);
@@ -2580,15 +2600,16 @@ const _verifyPwd = async (pwd, salt, storedHash) => {
 
         window.canCurrentUserViewCsMap = () => {
             const cfg = window.getUserAccessConfig();
+            const name = window.getCurrentVerifiedUser();
+            if (name && cfg.users?.[name]) {
+                if (cfg.users[name].tabVisibility && typeof cfg.users[name].tabVisibility === 'object') {
+                    return cfg.users[name].tabVisibility.map !== false && !!cfg.users[name].canViewCsMap;
+                }
+                if (cfg.users[name].canViewCsMap) return true;
+            }
             const devKeys = window.getCurrentDeviceKeys();
             if (cfg.allowedDevices && devKeys.some(k => !!cfg.allowedDevices[k]?.allowed)) {
                 return true;
-            }
-            const name = window.getCurrentVerifiedUser();
-            if (name && cfg.users?.[name]) {
-                if (cfg.users[name].tabVisibility && cfg.users[name].tabVisibility.map === false) return false;
-                if (cfg.users[name].canViewCsMap) return true;
-                if (cfg.users[name].tabVisibility) return false;
             }
             return !!(cfg.guestTabVisibility && cfg.guestTabVisibility.map !== false && cfg.guestTabVisibility._csMap);
         };
@@ -7379,12 +7400,16 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                     const parsedCfg = window.getUserAccessConfig();
                     const drafts = {};
                     const csMapPerms = {};
+                    const tabPerms = {};
                     window.getUserManageMemberList().forEach(({ name }) => {
                         drafts[name] = parsedCfg.users?.[name]?.password || '';
                         csMapPerms[name] = !!parsedCfg.users?.[name]?.canViewCsMap;
+                        tabPerms[name] = parsedCfg.users?.[name]?.tabVisibility ? { ...parsedCfg.users[name].tabVisibility } : null;
                     });
                     window._userManageState.drafts = drafts;
                     window._userManageState.csMapPerms = csMapPerms;
+                    window._userManageState.tabPerms = tabPerms;
+                    window._userManageState.guestTabVis = parsedCfg.guestTabVisibility ? { ...parsedCfg.guestTabVisibility } : null;
                     window.renderUserManageRows?.();
                 }
             });
@@ -8032,21 +8057,6 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
                 }
             });
 
-            bindSync('attendance_records', 'work_cache_attendance_records', d => {
-                if (d && d.months && typeof d.months === 'object') {
-                    const isSelfEcho = d.updatedAt && window._attLastSavedUpdatedAt && d.updatedAt === window._attLastSavedUpdatedAt;
-                    window.attendanceStore = {
-                        months: d.months,
-                        activeMonth: d.activeMonth || window.attendanceStore?.activeMonth || '',
-                        updatedAt: d.updatedAt || 0
-                    };
-                    safeSetLocal('work_cache_attendance_records', window.attendanceStore);
-                    if (!isSelfEcho && $('attendanceModal') && !$('attendanceModal').classList.contains('hidden')) {
-                        window.renderAttendanceModal?.();
-                    }
-                }
-            });
-
 const galleryItemsQuery = query(
                 collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items'),
                 orderBy('id', 'desc'),
@@ -8549,6 +8559,17 @@ if (_galleryChanged) {
 
 
 window.switchTab = (tab) => {
+            const eff = window.getEffectiveTabVisibilityForCurrentUser ? window.getEffectiveTabVisibilityForCurrentUser() : null;
+            if (eff && eff[tab] === false) {
+                const fallbackTab = (typeof tabOrderList !== 'undefined' ? tabOrderList : []).find(k => tabMetadataMap?.[k] && eff[k] !== false);
+                if (fallbackTab && fallbackTab !== tab) {
+                    window.showToast?.('🔒 此分頁未開放權限', true);
+                    tab = fallbackTab;
+                } else {
+                    window.showToast?.('🔒 此分頁未開放權限', true);
+                    return;
+                }
+            }
             if (tab !== 'gallery') {
                 window._deferredSyncFlushed = true;
                 window.flushDeferredSync?.();

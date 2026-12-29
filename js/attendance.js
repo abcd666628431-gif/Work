@@ -31,13 +31,87 @@
             }
         };
 
-        window.attendanceStore = (() => {
-            const raw = (typeof getLocal === 'function') ? getLocal(ATT_CACHE_KEY, null) : null;
-            if (raw && typeof raw === 'object' && raw.months && typeof raw.months === 'object') {
-                return raw;
+        // 打卡出勤資料採用端對端加密（AES-GCM-256），不於本機保留明文快取，驗證密碼後才按需讀取解密
+        let _attMemPwd = '';
+        try {
+            localStorage.removeItem(ATT_CACHE_KEY);
+            localStorage.removeItem('work_att_modal_open');
+            sessionStorage.removeItem('work_att_session_unlocked');
+        } catch (_) {}
+
+        window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
+
+        const _attBytesToB64 = (bytes) => {
+            let bin = '';
+            const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+            for (let i = 0; i < arr.length; i += 0x8000) {
+                bin += String.fromCharCode.apply(null, arr.subarray(i, i + 0x8000));
             }
-            return { months: {}, activeMonth: '', updatedAt: 0 };
-        })();
+            return btoa(bin);
+        };
+
+        const _attB64ToBytes = (b64) => {
+            const bin = atob(String(b64 || ''));
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            return arr;
+        };
+
+        const _attDeriveAesKey = async (pwd, saltBytes) => {
+            if (!window.crypto || !window.crypto.subtle) {
+                throw new Error('瀏覽器不支援安全加密模組（請使用 HTTPS 或現代瀏覽器）');
+            }
+            const enc = new TextEncoder();
+            const keyMaterial = await window.crypto.subtle.importKey(
+                'raw',
+                enc.encode(String(pwd || '')),
+                'PBKDF2',
+                false,
+                ['deriveKey']
+            );
+            return window.crypto.subtle.deriveKey(
+                { name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' },
+                keyMaterial,
+                { name: 'AES-GCM', length: 256 },
+                false,
+                ['encrypt', 'decrypt']
+            );
+        };
+
+        const _attEncryptPayload = async (plainObj, pwd) => {
+            const salt = window.crypto.getRandomValues(new Uint8Array(16));
+            const iv = window.crypto.getRandomValues(new Uint8Array(12));
+            const key = await _attDeriveAesKey(pwd, salt);
+            const enc = new TextEncoder();
+            const cipherBuf = await window.crypto.subtle.encrypt(
+                { name: 'AES-GCM', iv },
+                key,
+                enc.encode(JSON.stringify(plainObj))
+            );
+            return {
+                encrypted: true,
+                v: 1,
+                alg: 'AES-GCM-256',
+                salt: _attBytesToB64(salt),
+                iv: _attBytesToB64(iv),
+                cipher: _attBytesToB64(new Uint8Array(cipherBuf)),
+                updatedAt: plainObj.updatedAt || Date.now()
+            };
+        };
+
+        const _attDecryptPayload = async (docData, pwd) => {
+            const salt = _attB64ToBytes(docData.salt);
+            const iv = _attB64ToBytes(docData.iv);
+            const cipher = _attB64ToBytes(docData.cipher);
+            const key = await _attDeriveAesKey(pwd, salt);
+            const plainBuf = await window.crypto.subtle.decrypt(
+                { name: 'AES-GCM', iv },
+                key,
+                cipher
+            );
+            const dec = new TextDecoder();
+            return JSON.parse(dec.decode(plainBuf));
+        };
 
         const _attLoadLayoutPrefs = () => {
             const p = (typeof getLocal === 'function') ? getLocal('work_att_layout_prefs', null) : null;
@@ -199,25 +273,32 @@
             return k ? (window.attendanceStore.months[k] || null) : null;
         };
 
-        window.saveAttendanceStore = (silentToast = false) => {
+        window.saveAttendanceStore = async (silentToast = false) => {
             if (!window.attendanceStore || typeof window.attendanceStore !== 'object') {
                 window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
+            }
+            if (!_attMemPwd) {
+                window.showToast?.('🔒 請先通過密碼驗證再儲存', true);
+                return;
             }
             const nowTs = Date.now();
             window.attendanceStore.updatedAt = nowTs;
             window._attLastSavedUpdatedAt = nowTs;
-            if (typeof safeSetLocal === 'function') {
-                safeSetLocal(ATT_CACHE_KEY, window.attendanceStore);
-            }
-            if (typeof syncConfig === 'function') {
-                syncConfig('attendance_records', {
+            try {
+                const payload = await _attEncryptPayload({
                     months: window.attendanceStore.months,
                     activeMonth: window.attendanceStore.activeMonth || '',
                     updatedAt: nowTs
-                });
-            }
-            if (!silentToast && typeof window.showToast === 'function') {
-                window.showToast('☁️ 打卡出勤資料已同步至雲端');
+                }, _attMemPwd);
+                if (typeof syncConfig === 'function') {
+                    await syncConfig('attendance_records', payload);
+                }
+                if (!silentToast && typeof window.showToast === 'function') {
+                    window.showToast('🔒 打卡資料已加密並同步至雲端');
+                }
+            } catch (err) {
+                console.error('加密儲存打卡資料失敗：', err);
+                window.showToast?.(`⚠️ 加密儲存失敗：${err?.message || '請稍後再試'}`, true);
             }
         };
 
@@ -1519,7 +1600,12 @@
             window.renderAttendanceModal();
         };
 
-        window.openAttendanceModal = () => {
+        window._openAttendanceModalUnlocked = async (verifiedPwd) => {
+            if (verifiedPwd) _attMemPwd = String(verifiedPwd);
+            if (!_attMemPwd) {
+                window.showToast?.('🔒 請重新輸入密碼解鎖', true);
+                return;
+            }
             let modal = document.getElementById('attendanceModal');
             if (!modal) {
                 modal = document.createElement('div');
@@ -1529,8 +1615,55 @@
             }
             modal.classList.remove('hidden');
             modal.classList.add('flex');
-            try { localStorage.setItem('work_att_modal_open', '1'); } catch (_) {}
+            modal.innerHTML = `<div class="flex-1 flex flex-col items-center justify-center gap-2 text-slate-500 text-xs font-black">
+                <div class="w-8 h-8 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin"></div>
+                <div>🔒 正在從雲端讀取並解密打卡資料...</div>
+            </div>`;
+
+            try {
+                const cloudDoc = typeof window.fetchConfigDoc === 'function'
+                    ? await window.fetchConfigDoc('attendance_records')
+                    : null;
+                if (cloudDoc && cloudDoc.encrypted && cloudDoc.cipher) {
+                    const decrypted = await _attDecryptPayload(cloudDoc, _attMemPwd);
+                    window.attendanceStore = {
+                        months: (decrypted && decrypted.months && typeof decrypted.months === 'object') ? decrypted.months : {},
+                        activeMonth: decrypted?.activeMonth || '',
+                        updatedAt: decrypted?.updatedAt || cloudDoc.updatedAt || 0
+                    };
+                } else if (cloudDoc && cloudDoc.months && typeof cloudDoc.months === 'object') {
+                    // 舊版明文資料自動無痛升級為端對端加密存回雲端
+                    window.attendanceStore = {
+                        months: cloudDoc.months,
+                        activeMonth: cloudDoc.activeMonth || '',
+                        updatedAt: cloudDoc.updatedAt || Date.now()
+                    };
+                    window.saveAttendanceStore(true);
+                    window.showToast?.('🔒 已自動將舊打卡資料升級為雲端加密格式');
+                } else {
+                    window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
+                }
+            } catch (err) {
+                console.error('解密打卡資料失敗：', err);
+                _attMemPwd = '';
+                window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
+                window.closeAttendanceModal();
+                window.showToast?.('⚠️ 雲端打卡資料解密失敗（若曾更換管理員密碼，請重新匯入打卡表）', true);
+                return;
+            }
             window.renderAttendanceModal();
+        };
+
+        window.openAttendanceModal = () => {
+            if (typeof window.openAdminAuthModal === 'function') {
+                window.openAdminAuthModal({
+                    title: '打卡出勤驗證（加密區）',
+                    forcePrompt: true,
+                    onSuccess: (pwd) => window._openAttendanceModalUnlocked(pwd)
+                });
+            } else {
+                window.showToast?.('⚠️ 權限驗證模組尚未就緒', true);
+            }
         };
 
         window.closeAttendanceModal = () => {
@@ -1538,26 +1671,15 @@
             if (modal) {
                 modal.classList.add('hidden');
                 modal.classList.remove('flex');
+                modal.innerHTML = '';
             }
-            try { localStorage.setItem('work_att_modal_open', '0'); } catch (_) {}
+            // 關閉立即清除記憶體中的金鑰與明文資料
+            _attMemPwd = '';
+            window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
+            window._attUndoStack = [];
+            window._attRedoStack = [];
             window.closeAttendanceCellEditor();
         };
-
-        // 頁面重新整理後，若剛才停留在打卡出勤頁則自動還原同一畫面
-        if (typeof document !== 'undefined') {
-            const _attAutoRestore = () => {
-                try {
-                    if (localStorage.getItem('work_att_modal_open') === '1') {
-                        setTimeout(() => window.openAttendanceModal?.(), 120);
-                    }
-                } catch (_) {}
-            };
-            if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', _attAutoRestore, { once: true });
-            } else {
-                _attAutoRestore();
-            }
-        }
 
         // === 單頁主畫面渲染 ===
         window.renderAttendanceModal = () => {
@@ -2043,7 +2165,7 @@
                         <div class="min-w-0">
                             <div class="flex items-center gap-2">
                                 <h2 class="text-sm sm:text-base font-black text-slate-800 tracking-wide truncate">打卡出勤計算</h2>
-                                <span class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-black text-emerald-700">☁️ 雲端同步</span>
+                                <span class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-black text-emerald-700">🔒 端對端加密同步</span>
                             </div>
                             ${ds ? `<div class="text-[10px] font-bold text-slate-400 truncate">${window.esc(ds.fileName || activeMK)} · 共 ${ds.employees.length} 位有打卡人員</div>` : ''}
                         </div>

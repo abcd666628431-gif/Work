@@ -2352,7 +2352,7 @@ const prevScrollTop = bodyEl.scrollTop;
                         if (targetMins < 0 || curMins < targetMins || curMins > targetMins + 5) return;
                     } else {
                         const diff = s.sM - curMins;
-                        if (diff < 5 || diff > 15) return;
+                        if (diff < 5 || diff > 10) return;
                     }
                     if (!handoverByStart.has(s.start)) handoverByStart.set(s.start, []);
                     handoverByStart.get(s.start).push(s);
@@ -2393,7 +2393,7 @@ const prevScrollTop = bodyEl.scrollTop;
                         if (targetMins < 0 || curMins < targetMins || curMins > targetMins + 5) return;
                     } else {
                         const diff = s.sM - curMins;
-                        if (diff < 5 || diff > 15) return;
+                        if (diff < 5 || diff > 10) return;
                     }
                     if (!restByStart.has(s.start)) restByStart.set(s.start, []);
                     restByStart.get(s.start).push(s);
