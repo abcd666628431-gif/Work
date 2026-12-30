@@ -1,4 +1,4 @@
-﻿        // === 打卡出勤計算模組（匯入打卡表 + 嚴格缺人/保安互補/遲到/漏打卡 + 單頁互動編輯 + 雲端同步 + 異常表匯出） ===
+        // === 打卡出勤計算模組（匯入打卡表 + 嚴格缺人/保安互補/遲到/漏打卡 + 單頁互動編輯 + 雲端同步 + 異常表匯出） ===
         const ATT_CACHE_KEY = 'work_cache_attendance_records';
 
         const ATT_SHIFT_RULES = {
@@ -1369,72 +1369,459 @@
             }
         };
 
-        // === 導出完整打卡時間表 Excel（完全比照考勤機「打卡时间表」標準格式，支援再次匯入） ===
+        // === 原版「打卡时间表」.xlsm 模板（完整保留 WPS 巨集、底部按鈕、字型、框線、欄寬、列高與條件格式） ===
+        const ATT_XLSM_TEMPLATE_B64 = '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dG8+PHhkcjpjb2w+MzwveGRyOmNvbD48eGRyOmNvbE9mZj41NTExODA8L3hkcjpjb2xPZmY+PHhkcjpyb3c+MTExPC94ZHI6cm93Pjx4ZHI6cm93T2ZmPjQwMTMyMDwveGRyOnJvd09mZj48L3hkcjp0bz48eGRyOnNwIG1hY3JvPSJbMF0hTWFya0xhdGUiPjx4ZHI6bnZTcFByPjx4ZHI6Y052UHIgaWQ9IjIiIG5hbWU9IuWck+inkuefqeW9oiAxIi8+PHhkcjpjTnZTcFByLz48L3hkcjpudlNwUHI+PHhkcjpzcFByPjxhOnhmcm0+PGE6b2ZmIHg9IjI1NDEyNzAiIHk9IjM0OTkyOTQ1Ii8+PGE6ZXh0IGN4PSI1ODQ4MzUiIGN5PSI0MjEwMDUiLz48L2E6eGZybT48YTpwcnN0R2VvbSBwcnN0PSJyb3VuZFJlY3QiPjxhOmF2THN0Lz48L2E6cHJzdEdlb20+PGE6ZWZmZWN0THN0PjxhOmdsb3cgcmFkPSI2MzUwMCI+PGE6c2NoZW1lQ2xyIHZhbD0iYWNjZW50NCI+PGE6c2F0TW9kIHZhbD0iMTc1MDAwIi8+PGE6YWxwaGEgdmFsPSI0MDAwMCIvPjwvYTpzY2hlbWVDbHI+PC9hOmdsb3c+PGE6aW5uZXJTaGR3IGJsdXJSYWQ9IjYzNTAwIiBkaXN0PSI1MDgwMCIgZGlyPSIxMDgwMDAwMCI+PGE6cHJzdENsciB2YWw9ImJsYWNrIj48YTphbHBoYSB2YWw9IjUwMDAwIi8+PC9hOnByc3RDbHI+PC9hOmlubmVyU2hkdz48L2E6ZWZmZWN0THN0PjxhOnNjZW5lM2Q+PGE6Y2FtZXJhIHByc3Q9InBlcnNwZWN0aXZlQWJvdmUiLz48YTpsaWdodFJpZyByaWc9InRocmVlUHQiIGRpcj0idCIvPjwvYTpzY2VuZTNkPjwveGRyOnNwUHI+PHhkcjpzdHlsZT48YTpsblJlZiBpZHg9IjAiPjxhOnNyZ2JDbHIgdmFsPSJGRkZGRkYiLz48L2E6bG5SZWY+PGE6ZmlsbFJlZiBpZHg9IjMiPjxhOnNjaGVtZUNsciB2YWw9ImFjY2VudDEiLz48L2E6ZmlsbFJlZj48YTplZmZlY3RSZWYgaWR4PSIwIj48YTpzcmdiQ2xyIHZhbD0iRkZGRkZGIi8+PC9hOmVmZmVjdFJlZj48YTpmb250UmVmIGlkeD0ibWlub3IiPjxhOnNjaGVtZUNsciB2YWw9Imx0MSIvPjwvYTpmb250UmVmPjwveGRyOnN0eWxlPjx4ZHI6dHhCb2R5PjxhOmJvZHlQciB2ZXJ0T3ZlcmZsb3c9ImNsaXAiIGhvcnpPdmVyZmxvdz0iY2xpcCIgd3JhcD0ic3F1YXJlIiBydGxDb2w9IjAiIGFuY2hvcj0iY3RyIiBhbmNob3JDdHI9IjAiLz48YTpwPjxhOnBQciBhbGduPSJjdHIiLz48YTpyPjxhOnJQciBsYW5nPSJ6aC1UVyIgYWx0TGFuZz0iemgtSEsiIHN6PSIyMDAwIiBiPSIxIj48YTpzb2xpZEZpbGw+PGE6c3JnYkNsciB2YWw9IkZGMzUzNSIvPjwvYTpzb2xpZEZpbGw+PGE6bGF0aW4gdHlwZWZhY2U9IkFyaWFsIiBwYW5vc2U9IjAyMEIwNjA0MDIwMjAyMDIwMjA0IiBwaXRjaEZhbWlseT0iNyIgY2hhcnNldD0iMCIvPjwvYTpyUHI+PGE6dD7mipPpgbLliLA8L2E6dD48L2E6cj48YTplbmRQYXJhUlByIGxhbmc9InpoLVRXIiBhbHRMYW5nPSJ6aC1ISyIgc3o9IjIwMDAiIGI9IjEiPjxhOnNvbGlkRmlsbD48YTpzcmdiQ2xyIHZhbD0iRkYzNTM1Ii8+PC9hOnNvbGlkRmlsbD48YTpsYXRpbiB0eXBlZmFjZT0iQXJpYWwiIHBhbm9zZT0iMDIwQjA2MDQwMjAyMDIwMjAyMDQiIHBpdGNoRmFtaWx5PSI3IiBjaGFyc2V0PSIwIi8+PC9hOmVuZFBhcmFSUHI+PC9hOnA+PC94ZHI6dHhCb2R5PjwveGRyOnNwPjx4ZHI6Y2xpZW50RGF0YS8+PC94ZHI6dHdvQ2VsbEFuY2hvcj48eGRyOnR3b0NlbGxBbmNob3I+PHhkcjpmcm9tPjx4ZHI6Y29sPjQ8L3hkcjpjb2w+PHhkcjpjb2xPZmY+OTIwNzUwPC94ZHI6Y29sT2ZmPjx4ZHI6cm93PjExNjwveGRyOnJvdz48eGRyOnJvd09mZj4xNjE5MjU8L3hkcjpyb3dPZmY+PC94ZHI6ZnJvbT48eGRyOnRvPjx4ZHI6Y29sPjY8L3hkcjpjb2w+PHhkcjpjb2xPZmY+MTcxNDUwPC94ZHI6Y29sT2ZmPjx4ZHI6cm93PjEyMTwveGRyOnJvdz48eGRyOnJvd09mZj4yNTQwPC94ZHI6cm93T2ZmPjwveGRyOnRvPjx4ZHI6c3AgbWFjcm89IlswXSHmqJnoqJjmvI/miZPljaEiPjx4ZHI6bnZTcFByPjx4ZHI6Y052UHIgaWQ9IjMiIG5hbWU9IuapouWckyAyIi8+PHhkcjpjTnZTcFByLz48L3hkcjpudlNwUHI+PHhkcjpzcFByPjxhOnhmcm0+PGE6b2ZmIHg9IjMxMjYxMDUiIHk9IjM3NjgwOTAwIi8+PGE6ZXh0IGN4PSIwIiBjeT0iODQwNzQwIi8+PC9hOnhmcm0+PGE6cHJzdEdlb20gcHJzdD0iZWxsaXBzZSI+PGE6YXZMc3QvPjwvYTpwcnN0R2VvbT48YTpzb2xpZEZpbGw+PGE6c2NoZW1lQ2xyIHZhbD0iYWNjZW50NCI+PGE6bHVtTW9kIHZhbD0iNjAwMDAiLz48YTpsdW1PZmYgdmFsPSI0MDAwMCIvPjwvYTpzY2hlbWVDbHI+PC9hOnNvbGlkRmlsbD48YTpsbj48YTpzb2xpZEZpbGw+PGE6c2NoZW1lQ2xyIHZhbD0iYmcyIi8+PC9hOnNvbGlkRmlsbD48L2E6bG4+PGE6ZWZmZWN0THN0PjxhOm91dGVyU2hkdyBibHVyUmFkPSI1MDgwMCIgZGlzdD0iMzgxMDAiIGRpcj0iMjcwMDAwMCIgYWxnbj0idGwiIHJvdFdpdGhTaGFwZT0iMCI+PGE6cHJzdENsciB2YWw9ImJsYWNrIj48YTphbHBoYSB2YWw9IjQwMDAwIi8+PC9hOnByc3RDbHI+PC9hOm91dGVyU2hkdz48L2E6ZWZmZWN0THN0PjxhOnNjZW5lM2Q+PGE6Y2FtZXJhIHByc3Q9Im9ydGhvZ3JhcGhpY0Zyb250Ii8+PGE6bGlnaHRSaWcgcmlnPSJ0aHJlZVB0IiBkaXI9InQiLz48L2E6c2NlbmUzZD48YTpzcDNkIGV4dHJ1c2lvbkg9IjEyMDY1MCIgY29udG91clc9IjI1NDAwIi8+PC94ZHI6c3BQcj48eGRyOnN0eWxlPjxhOmxuUmVmIGlkeD0iMCI+PGE6c3JnYkNsciB2YWw9IkZGRkZGRiIvPjwvYTpsblJlZj48YTpmaWxsUmVmIGlkeD0iMyI+PGE6c2NoZW1lQ2xyIHZhbD0iYWNjZW50MSIvPjwvYTpmaWxsUmVmPjxhOmVmZmVjdFJlZiBpZHg9IjAiPjxhOnNyZ2JDbHIgdmFsPSJGRkZGRkYiLz48L2E6ZWZmZWN0UmVmPjxhOmZvbnRSZWYgaWR4PSJtaW5vciI+PGE6c2NoZW1lQ2xyIHZhbD0ibHQxIi8+PC9hOmZvbnRSZWY+PC94ZHI6c3R5bGU+PHhkcjp0eEJvZHk+PGE6Ym9keVByIHZlcnRPdmVyZmxvdz0iY2xpcCIgaG9yek92ZXJmbG93PSJjbGlwIiB3cmFwPSJzcXVhcmUiIHJ0bENvbD0iMCIgYW5jaG9yPSJjdHIiIGFuY2hvckN0cj0iMCIvPjxhOnA+PGE6cFByIGFsZ249ImN0ciIvPjxhOnI+PGE6clByIGxhbmc9InpoLUhLIiBhbHRMYW5nPSJlbi1VUyIgc3o9IjMyMDAiIGI9IjEiPjxhOnNvbGlkRmlsbD48YTpzY2hlbWVDbHIgdmFsPSJ0eDEiLz48L2E6c29saWRGaWxsPjwvYTpyUHI+PGE6dD7mvI/miZPljaE8L2E6dD48L2E6cj48YTplbmRQYXJhUlByIGxhbmc9InpoLUhLIiBhbHRMYW5nPSJlbi1VUyIgc3o9IjMyMDAiIGI9IjEiPjxhOnNvbGlkRmlsbD48YTpzY2hlbWVDbHIgdmFsPSJ0eDEiLz48L2E6c29saWRGaWxsPjwvYTplbmRQYXJhUlByPjwvYTpwPjwveGRyOnR4Qm9keT48L3hkcjpzcD48eGRyOmNsaWVudERhdGEvPjwveGRyOnR3b0NlbGxBbmNob3I+PHhkcjp0d29DZWxsQW5jaG9yPjx4ZHI6ZnJvbT48eGRyOmNvbD42PC94ZHI6Y29sPjx4ZHI6Y29sT2ZmPjM4MTYzNTwveGRyOmNvbE9mZj48eGRyOnJvdz4xMTY8L3hkcjpyb3c+PHhkcjpyb3dPZmY+MzY4MzA8L3hkcjpyb3dPZmY+PC94ZHI6ZnJvbT48eGRyOnRvPjx4ZHI6Y29sPjc8L3hkcjpjb2w+PHhkcjpjb2xPZmY+ODUyODA1PC94ZHI6Y29sT2ZmPjx4ZHI6cm93PjEyMDwveGRyOnJvdz48eGRyOnJvd09mZj4xNDg1OTA8L3hkcjpyb3dPZmY+PC94ZHI6dG8+PHhkcjpzcCBtYWNybz0iWzBdIeS4gOmNtemChOWOnyI+PHhkcjpudlNwUHI+PHhkcjpjTnZQciBpZD0iNSIgbmFtZT0i5ZyT6KeS55+p5b2iIDQiLz48eGRyOmNOdlNwUHIvPjwveGRyOm52U3BQcj48eGRyOnNwUHI+PGE6eGZybT48YTpvZmYgeD0iMzEyNjEwNSIgeT0iMzc1NTU4MDUiLz48YTpleHQgY3g9IjAiIGN5PSI5MTE4NjAiLz48L2E6eGZybT48YTpwcnN0R2VvbSBwcnN0PSJyb3VuZFJlY3QiPjxhOmF2THN0Lz48L2E6cHJzdEdlb20+PGE6c29saWRGaWxsPjxhOnNjaGVtZUNsciB2YWw9ImFjY2VudDQiPjxhOmx1bU1vZCB2YWw9IjYwMDAwIi8+PGE6bHVtT2ZmIHZhbD0iNDAwMDAiLz48L2E6c2NoZW1lQ2xyPjwvYTpzb2xpZEZpbGw+PGE6c2NlbmUzZD48YTpjYW1lcmEgcHJzdD0ib3J0aG9ncmFwaGljRnJvbnQiLz48YTpsaWdodFJpZyByaWc9InRocmVlUHQiIGRpcj0idCI+PGE6cm90IGxhdD0iMCIgbG9uPSIwIiByZXY9Ijc4MDAwMDAiLz48L2E6bGlnaHRSaWc+PC9hOnNjZW5lM2Q+PGE6c3AzZCBjb250b3VyVz0iMzgxMDAiLz48L3hkcjpzcFByPjx4ZHI6c3R5bGU+PGE6bG5SZWYgaWR4PSIyIj48YTpzY2hlbWVDbHIgdmFsPSJhY2NlbnQxIj48YTpsdW1Nb2QgdmFsPSI3NTAwMCIvPjwvYTpzY2hlbWVDbHI+PC9hOmxuUmVmPjxhOmZpbGxSZWYgaWR4PSIxIj48YTpzY2hlbWVDbHIgdmFsPSJhY2NlbnQxIi8+PC9hOmZpbGxSZWY+PGE6ZWZmZWN0UmVmIGlkeD0iMCI+PGE6c3JnYkNsciB2YWw9IkZGRkZGRiIvPjwvYTplZmZlY3RSZWY+PGE6Zm9udFJlZiBpZHg9Im1pbm9yIj48YTpzY2hlbWVDbHIgdmFsPSJsdDEiLz48L2E6Zm9udFJlZj48L3hkcjpzdHlsZT48eGRyOnR4Qm9keT48YTpib2R5UHIgdmVydE92ZXJmbG93PSJjbGlwIiBob3J6T3ZlcmZsb3c9ImNsaXAiIHdyYXA9InNxdWFyZSIgcnRsQ29sPSIwIiBhbmNob3I9ImN0ciIgYW5jaG9yQ3RyPSIwIi8+PGE6bHN0U3R5bGU+PGE6ZGVmUFByPjxhOmRlZlJQciBsYW5nPSJ6aC1ISyI+PGE6c29saWRGaWxsPjxhOnNjaGVtZUNsciB2YWw9Imx0MSIvPjwvYTpzb2xpZEZpbGw+PC9hOmRlZlJQcj48L2E6ZGVmUFByPjxhOmx2bDFwUHIgbWFyTD0iMCIgYWxnbj0ibCIgZGVmVGFiU3o9IjkxNDQwMCIgcnRsPSIwIiBlYUxuQnJrPSIxIiBsYXRpbkxuQnJrPSIwIiBoYW5naW5nUHVuY3Q9IjEiPjxhOmRlZlJQciBzej0iMTEwMCI+PGE6c29saWRGaWxsPjxhOnNjaGVtZUNsciB2YWw9Imx0MSIvPjwvYTpzb2xpZEZpbGw+PGE6bGF0aW4gdHlwZWZhY2U9Iittbi1sdCIvPjxhOmVhIHR5cGVmYWNlPSIrbW4tZWEiLz48YTpjcyB0eXBlZmFjZT0iK21uLWNzIi8+PC9hOmRlZlJQcj48L2E6bHZsMXBQcj48YTpsdmwycFByIG1hckw9IjQ1NzIwMCIgYWxnbj0ibCIgZGVmVGFiU3o9IjkxNDQwMCIgcnRsPSIwIiBlYUxuQnJrPSIxIiBsYXRpbkxuQnJrPSIwIiBoYW5naW5nUHVuY3Q9IjEiPjxhOmRlZlJQciBzej0iMTEwMCI+PGE6c29saWRGaWxsPjxhOnNjaGVtZUNsciB2YWw9Imx0MSIvPjwvYTpzb2xpZEZpbGw+PGE6bGF0aW4gdHlwZWZhY2U9Iittbi1sdCIvPjxhOmVhIHR5cGVmYWNlPSIrbW4tZWEiLz48YTpjcyB0eXBlZmFjZT0iK21uLWNzIi8+PC9hOmRlZlJQcj48L2E6bHZsMnBQcj48YTpsdmwzcFByIG1hckw9IjkxNDQwMCIgYWxnbj0ibCIgZGVmVGFiU3o9IjkxNDQwMCIgcnRsPSIwIiBlYUxuQnJrPSIxIiBsYXRpbkxuQnJrPSIwIiBoYW5naW5nUHVuY3Q9IjEiPjxhOmRlZlJQciBzej0iMTEwMCI+PGE6c29saWRGaWxsPjxhOnNjaGVtZUNsciB2YWw9Imx0MSIvPjwvYTpzb2xpZEZpbGw+PGE6bGF0aW4gdHlwZWZhY2U9Iittbi1sdCIvPjxhOmVhIHR5cGVmYWNlPSIrbW4tZWEiLz48YTpjcyB0eXBlZmFjZT0iK21uLWNzIi8+PC9hOmRlZlJQcj48L2E6bHZsM3BQcj48YTpsdmw0cFByIG1hckw9IjEzNzE2MDAiIGFsZ249ImwiIGRlZlRhYlN6PSI5MTQ0MDAiIHJ0bD0iMCIgZWFMbkJyaz0iMSIgbGF0aW5MbkJyaz0iMCIgaGFuZ2luZ1B1bmN0PSIxIj48YTpkZWZSUHIgc3o9IjExMDAiPjxhOnNvbGlkRmlsbD48YTpzY2hlbWVDbHIgdmFsPSJsdDEiLz48L2E6c29saWRGaWxsPjxhOmxhdGluIHR5cGVmYWNlPSIrbW4tbHQiLz48YTplYSB0eXBlZmFjZT0iK21uLWVhIi8+PGE6Y3MgdHlwZWZhY2U9Iittbi1jcyIvPjwvYTpkZWZSUHI+PC9hOmx2bDRwUHI+PGE6bHZsNXBQciBtYXJMPSIxODI4ODAwIiBhbGduPSJsIiBkZWZUYWJTej0iOTE0NDAwIiBydGw9IjAiIGVhTG5Ccms9IjEiIGxhdGluTG5Ccms9IjAiIGhhbmdpbmdQdW5jdD0iMSI+PGE6ZGVmUlByIHN6PSIxMTAwIj48YTpzb2xpZEZpbGw+PGE6c2NoZW1lQ2xyIHZhbD0ibHQxIi8+PC9hOnNvbGlkRmlsbD48YTpsYXRpbiB0eXBlZmFjZT0iK21uLWx0Ii8+PGE6ZWEgdHlwZWZhY2U9Iittbi1lYSIvPjxhOmNzIHR5cGVmYWNlPSIrbW4tY3MiLz48L2E6ZGVmUlByPjwvYTpsdmw1cFByPjxhOmx2bDZwUHIgbWFyTD0iMjI4NjAwMCIgYWxnbj0ibCIgZGVmVGFiU3o9IjkxNDQwMCIgcnRsPSIwIiBlYUxuQnJrPSIxIiBsYXRpbkxuQnJrPSIwIiBoYW5naW5nUHVuY3Q9IjEiPjxhOmRlZlJQciBzej0iMTEwMCI+PGE6c29saWRGaWxsPjxhOnNjaGVtZUNsciB2YWw9Imx0MSIvPjwvYTpzb2xpZEZpbGw+PGE6bGF0aW4gdHlwZWZhY2U9Iittbi1sdCIvPjxhOmVhIHR5cGVmYWNlPSIrbW4tZWEiLz48YTpjcyB0eXBlZmFjZT0iK21uLWNzIi8+PC9hOmRlZlJQcj48L2E6bHZsNnBQcj48YTpsdmw3cFByIG1hckw9IjI3NDMyMDAiIGFsZ249ImwiIGRlZlRhYlN6PSI5MTQ0MDAiIHJ0bD0iMCIgZWFMbkJyaz0iMSIgbGF0aW5MbkJyaz0iMCIgaGFuZ2luZ1B1bmN0PSIxIj48YTpkZWZSUHIgc3o9IjExMDAiPjxhOnNvbGlkRmlsbD48YTpzY2hlbWVDbHIgdmFsPSJsdDEiLz48L2E6c29saWRGaWxsPjxhOmxhdGluIHR5cGVmYWNlPSIrbW4tbHQiLz48YTplYSB0eXBlZmFjZT0iK21uLWVhIi8+PGE6Y3MgdHlwZWZhY2U9Iittbi1jcyIvPjwvYTpkZWZSUHI+PC9hOmx2bDdwUHI+PGE6bHZsOHBQciBtYXJMPSIzMjAwNDAwIiBhbGduPSJsIiBkZWZUYWJTej0iOTE0NDAwIiBydGw9IjAiIGVhTG5Ccms9IjEiIGxhdGluTG5Ccms9IjAiIGhhbmdpbmdQdW5jdD0iMSI+PGE6ZGVmUlByIHN6PSIxMTAwIj48YTpzb2xpZEZpbGw+PGE6c2NoZW1lQ2xyIHZhbD0ibHQxIi8+PC9hOnNvbGlkRmlsbD48YTpsYXRpbiB0eXBlZmFjZT0iK21uLWx0Ii8+PGE6ZWEgdHlwZWZhY2U9Iittbi1lYSIvPjxhOmNzIHR5cGVmYWNlPSIrbW4tY3MiLz48L2E6ZGVmUlByPjwvYTpsdmw4cFByPjxhOmx2bDlwUHIgbWFyTD0iMzY1NzYwMCIgYWxnbj0ibCIgZGVmVGFiU3o9IjkxNDQwMCIgcnRsPSIwIiBlYUxuQnJrPSIxIiBsYXRpbkxuQnJrPSIwIiBoYW5naW5nUHVuY3Q9IjEiPjxhOmRlZlJQciBzej0iMTEwMCI+PGE6c29saWRGaWxsPjxhOnNjaGVtZUNsciB2YWw9Imx0MSIvPjwvYTpzb2xpZEZpbGw+PGE6bGF0aW4gdHlwZWZhY2U9Iittbi1sdCIvPjxhOmVhIHR5cGVmYWNlPSIrbW4tZWEiLz48YTpjcyB0eXBlZmFjZT0iK21uLWNzIi8+PC9hOmRlZlJQcj48L2E6bHZsOXBQcj48L2E6bHN0U3R5bGU+PGE6cD48YTpwUHIgYWxnbj0iY3RyIi8+PGE6cj48YTpyUHIgbGFuZz0iemgtSEsiIGFsdExhbmc9ImVuLVVTIiBzej0iMjgwMCIgYj0iMSI+PGE6c29saWRGaWxsPjxhOnNjaGVtZUNsciB2YWw9InR4MSIvPjwvYTpzb2xpZEZpbGw+PGE6bGF0aW4gdHlwZWZhY2U9IlNlZ29lIFVJIEVtb2ppIiBwYW5vc2U9IjAyMEIwNTAyMDQwMjA0MDIwMjAzIiBjaGFyc2V0PSIwIi8+PGE6ZWEgdHlwZWZhY2U9Ik1pY3Jvc29mdCBZYUhlaSIgcGFub3NlPSIwMjBCMDUwMzAyMDIwNDAyMDIwNCIgY2hhcnNldD0iLTEyMiIvPjxhOnN5bSB0eXBlZmFjZT0iK21uLWVhIi8+PC9hOnJQcj48YTp0PvCflIQ8L2E6dD48L2E6cj48YTpyPjxhOnJQciBsYW5nPSJ6aC1ISyIgYWx0TGFuZz0iZW4tVVMiIHN6PSIyMDAwIiBiPSIxIj48YTpzb2xpZEZpbGw+PGE6c2NoZW1lQ2xyIHZhbD0idHgxIi8+PC9hOnNvbGlkRmlsbD48YTpsYXRpbiB0eXBlZmFjZT0iU2Vnb2UgVUkgRW1vamkiIHBhbm9zZT0iMDIwQjA1MDIwNDAyMDQwMjAyMDMiIGNoYXJzZXQ9IjAiLz48YTplYSB0eXBlZmFjZT0iTWljcm9zb2Z0IFlhSGVpIiBwYW5vc2U9IjAyMEIwNTAzMDIwMjA0MDIwMjA0IiBjaGFyc2V0PSItMTIyIi8+PGE6c3ltIHR5cGVmYWNlPSIrbW4tZWEiLz48L2E6clByPjxhOnQ+5LiA6Y216YKE5Y6fPC9hOnQ+PC9hOnI+PGE6ZW5kUGFyYVJQciBsYW5nPSJlbi1VUyIgYWx0TGFuZz0iemgtSEsiIHN6PSIyODAwIiBiPSIxIj48YTpzb2xpZEZpbGw+PGE6c2NoZW1lQ2xyIHZhbD0idHgxIi8+PC9hOnNvbGlkRmlsbD48YTpsYXRpbiB0eXBlZmFjZT0iU2Vnb2UgVUkgRW1vamkiIHBhbm9zZT0iMDIwQjA1MDIwNDAyMDQwMjAyMDMiIGNoYXJzZXQ9IjAiLz48L2E6ZW5kUGFyYVJQcj48L2E6cD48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DkBEBSxfKvYfE4k5oiRWua6HgSYlt3qjU3tzyXVrb57n3NUg48kE+7JiphyqtUKJdfUVwdmAzRTpoyg4Q2M644egHOV16pkDAyLk0psB4Vpyl15caVeLUjS+ACtLFGgaweJE0Zt5Ac+fl3S0feRMV3fl2lw4DkebOHVfLLTSNCsOkE5lF3t9h7zGqmln5Vl7XXer9vxT4tUPBI3alp1a006t6uzY4IVAM9eu8FujMpqveBqsZq2r3Svz0dp/Gtj4rsr8gbquzqgUbgna+RtQSwMEFAAAAAgAsYOeXU6zP6d9BgAAeAYAAA8AAAB4bC93b3JrYm9vay54bWwBeAaH+Tw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04IiBzdGFuZGFsb25lPSJ5ZXMiPz4NCjx3b3JrYm9vayB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3NwcmVhZHNoZWV0bWwvMjAwNi9tYWluIiB4bWxuczpyPSJodHRwOi8vc2NoZW1hcy5vcGVueG1sZm9ybWF0cy5vcmcvb2ZmaWNlRG9jdW1lbnQvMjAwNi9yZWxhdGlvbnNoaXBzIiB4bWxuczpkYnNoZWV0PSJodHRwOi8vd2ViLndwcy5jbi9ldC8yMDIxL2Ric2hlZXQiIHhtbG5zOm1jPSJodHRwOi8vc2NoZW1hcy5vcGVueG1sZm9ybWF0cy5vcmcvbWFya3VwLWNvbXBhdGliaWxpdHkvMjAwNiIgbWM6SWdub3JhYmxlPSJ4MTUiIHhtbG5zOngxNT0iaHR0cDovL3NjaGVtYXMubWljcm9zb2Z0LmNvbS9vZmZpY2Uvc3ByZWFkc2hlZXRtbC8yMDEwLzExL21haW4iPjxmaWxlVmVyc2lvbiBhcHBOYW1lPSJ4bCIgbGFzdEVkaXRlZD0iMyIgbG93ZXN0RWRpdGVkPSI1IiBydXBCdWlsZD0iOTMwMiIvPjx3b3JrYm9va1ByIGNvZGVOYW1lPSJUaGlzV29ya2Jvb2siLz48bWM6QWx0ZXJuYXRlQ29udGVudCB4bWxuczptYz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL21hcmt1cC1jb21wYXRpYmlsaXR5LzIwMDYiPjxtYzpDaG9pY2UgUmVxdWlyZXM9IngxNSI+PHgxNWFjOmFic1BhdGggdXJsPSJDOlxVc2Vyc1xQdWJsaWNcRG9jdW1lbnRzXCIgeG1sbnM6eDE1YWM9Imh0dHA6Ly9zY2hlbWFzLm1pY3Jvc29mdC5jb20vb2ZmaWNlL3NwcmVhZHNoZWV0bWwvMjAxMC8xMS9hYyIvPjwvbWM6Q2hvaWNlPjwvbWM6QWx0ZXJuYXRlQ29udGVudD48Ym9va1ZpZXdzPjx3b3JrYm9va1ZpZXcgd2luZG93V2lkdGg9IjIyNDI1IiB3aW5kb3dIZWlnaHQ9IjE0MTAwIi8+PC9ib29rVmlld3M+PHNoZWV0cz48c2hlZXQgbmFtZT0i5omT5Y2h5pe26Ze06KGoIiBzaGVldElkPSIxIiByOmlkPSJySWQxIi8+PC9zaGVldHM+PGRlZmluZWROYW1lcz48ZGVmaW5lZE5hbWUgbmFtZT0iX3hsbm0uX0ZpbHRlckRhdGFiYXNlIiBsb2NhbFNoZWV0SWQ9IjAiIGhpZGRlbj0iMSI+5omT5Y2h5pe26Ze06KGoISRBJDE6JEFJJDEwMjwvZGVmaW5lZE5hbWU+PC9kZWZpbmVkTmFtZXM+PGNhbGNQciBjYWxjSWQ9IjE5MTAyOSIvPjxleHRMc3Q+PGV4dCB1cmk9IntCNThCMDM5Mi00RjFGLTQxOTAtQkI2NC01REYzNTcxRENFNUZ9IiB4bWxuczp4Y2FsY2Y9Imh0dHA6Ly9zY2hlbWFzLm1pY3Jvc29mdC5jb20vb2ZmaWNlL3NwcmVhZHNoZWV0bWwvMjAxOC9jYWxjZmVhdHVyZXMiPjx4Y2FsY2Y6Y2FsY0ZlYXR1cmVzPjx4Y2FsY2Y6ZmVhdHVyZSBuYW1lPSJtaWNyb3NvZnQuY29tOlJEIi8+PHhjYWxjZjpmZWF0dXJlIG5hbWU9Im1pY3Jvc29mdC5jb206U2luZ2xlIi8+PHhjYWxjZjpmZWF0dXJlIG5hbWU9Im1pY3Jvc29mdC5jb206RlYiLz48eGNhbGNmOmZlYXR1cmUgbmFtZT0ibWljcm9zb2Z0LmNvbTpDTk1UTSIvPjx4Y2FsY2Y6ZmVhdHVyZSBuYW1lPSJtaWNyb3NvZnQuY29tOkxFVF9XRiIvPjx4Y2FsY2Y6ZmVhdHVyZSBuYW1lPSJtaWNyb3NvZnQuY29tOkxBTUJEQV9XRiIvPjx4Y2FsY2Y6ZmVhdHVyZSBuYW1lPSJtaWNyb3NvZnQuY29tOkFSUkFZVEVYVF9XRiIvPjwveGNhbGNmOmNhbGNGZWF0dXJlcz48L2V4dD48L2V4dExzdD48L3dvcmtib29rPlBLAwQUAAAACACxg55dFa+qPLUAAAArAQAAIwAAAHhsL3dvcmtzaGVldHMvX3JlbHMvc2hlZXQxLnhtbC5yZWxzjc/LCsIwEAXQveA/hNmbtC5EpGk3InQr9QOGZPrANglJfPTvzUax4MLlzGXOcIvqOY3sTj4M1kjIeQaMjLJ6MJ2ES3Pa7IGFiEbjaA1JmClAVa5XxZlGjOko9IMLLCkmSOhjdAchguppwsCtI5OS1voJYxp9JxyqK3Yktlm2E/7bgHJhslpL8LXOgTWzo39s27aDoqNVt4lM/PFCaI+P1CyR6DuKEjh/7z5hzhMLoizEomL5AlBLAQIUABQAAAAIALGDnl3BVirbmgEAAD8GAAATAAAAAAAAAAAAAAAAAAAAAABbQ29udGVudF9UeXBlc10ueG1sUEsBAhQAFAAAAAgAsYOeXXs4drz5AAAA3wIAAAsAAAAAAAAAAAAAAAAAywEAAF9yZWxzLy5yZWxzUEsBAhQAFAAAAAgAsYOeXe2cak43AQAAPQIAABAAAAAAAAAAAAAAAAAA7QIAAGRvY1Byb3BzL2FwcC54bWxQSwECFAAUAAAACACxg55di+qit04BAABhAgAAEQAAAAAAAAAAAAAAAABSBAAAZG9jUHJvcHMvY29yZS54bWxQSwECFAAUAAAACACxg55dNJCjFUIBAACEAgAAEwAAAAAAAAAAAAAAAADPBQAAZG9jUHJvcHMvY3VzdG9tLnhtbFBLAQIUABQAAAAIALGDnl1u+52oIQEAAKoDAAAaAAAAAAAAAAAAAAAAAEIHAAB4bC9fcmVscy93b3JrYm9vay54bWwucmVsc1BLAQIUABQAAAAIALGDnl3fAlQ3pCEAAJ8hAAAYAAAAAAAAAAAAAAAAAJsIAAB4bC9kcmF3aW5ncy9kcmF3aW5nMS54bWxQSwECFAAUAAAACACxg55dC2RFXUkUAAAlYAAADgAAAAAAAAAAAAAAAAB1KgAAeGwvSkRFRGF0YS5iaW5QSwECFAAUAAAACACxg55dIvIYNqYBAAAqAwAADwAAAAAAAAAAAAAAAADqPgAAeGwvbWV0YWRhdGEueG1sUEsBAhQAFAAAAAgAsYOeXclkNcBvCwAANnUAAA0AAAAAAAAAAAAAAAAAvUAAAHhsL3N0eWxlcy54bWxQSwECFAAUAAAACACxg55dfCgApCIFAAAoGQAAEwAAAAAAAAAAAAAAAABXTAAAeGwvdGhlbWUvdGhlbWUxLnhtbFBLAQIUABQAAAAIALGDnl1Osz+nfQYAAHgGAAAPAAAAAAAAAAAAAAAAAKpRAAB4bC93b3JrYm9vay54bWxQSwECFAAUAAAACACxg55dFa+qPLUAAAArAQAAIwAAAAAAAAAAAAAAAABUWAAAeGwvd29ya3NoZWV0cy9fcmVscy9zaGVldDEueG1sLnJlbHNQSwUGAAAAAA0ADQBJAwAASlkAAAAA';
+
+        const _attCrc32Table = (() => {
+            const tbl = new Uint32Array(256);
+            for (let n = 0; n < 256; n++) {
+                let c = n;
+                for (let k = 0; k < 8; k++) {
+                    c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+                }
+                tbl[n] = c >>> 0;
+            }
+            return tbl;
+        })();
+
+        const _attCrc32 = (bytes) => {
+            let c = 0xFFFFFFFF;
+            for (let i = 0; i < bytes.length; i++) {
+                c = _attCrc32Table[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+            }
+            return (c ^ 0xFFFFFFFF) >>> 0;
+        };
+
+        const _attBase64ToBytes = (b64) => {
+            const bin = atob(b64);
+            const out = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+        };
+
+        // 零外部依賴 PKZIP 解析與局部替換：未改動項目（JDEData.bin / styles.xml / theme1.xml 等）逐位元原樣保留
+        const _attPatchZipEntries = (zipBytes, replacementsMap) => {
+            const dv = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+            const dec = new TextDecoder('utf-8');
+            const enc = new TextEncoder();
+
+            // 1. 尋找 End of Central Directory (0x06054b50)
+            let eocdPos = -1;
+            const minSearch = Math.max(0, zipBytes.length - 65557);
+            for (let p = zipBytes.length - 22; p >= minSearch; p--) {
+                if (dv.getUint32(p, true) === 0x06054b50) {
+                    eocdPos = p;
+                    break;
+                }
+            }
+            if (eocdPos < 0) throw new Error('模板壓縮檔格式無效');
+
+            const cdCount = dv.getUint16(eocdPos + 10, true);
+            const cdOffset = dv.getUint32(eocdPos + 16, true);
+            const entries = [];
+            let ptr = cdOffset;
+            for (let i = 0; i < cdCount; i++) {
+                if (dv.getUint32(ptr, true) !== 0x02014b50) throw new Error('模板目錄表損毀');
+                const verMade = dv.getUint16(ptr + 4, true);
+                const verNeed = dv.getUint16(ptr + 6, true);
+                const flags = dv.getUint16(ptr + 8, true) & ~0x0008;
+                const method = dv.getUint16(ptr + 10, true);
+                const modTime = dv.getUint16(ptr + 12, true);
+                const modDate = dv.getUint16(ptr + 14, true);
+                const crc32 = dv.getUint32(ptr + 16, true);
+                const compSize = dv.getUint32(ptr + 20, true);
+                const uncompSize = dv.getUint32(ptr + 24, true);
+                const nameLen = dv.getUint16(ptr + 28, true);
+                const extraLen = dv.getUint16(ptr + 30, true);
+                const commentLen = dv.getUint16(ptr + 32, true);
+                const localOffset = dv.getUint32(ptr + 42, true);
+                const nameBytes = zipBytes.subarray(ptr + 46, ptr + 46 + nameLen);
+                const name = dec.decode(nameBytes);
+
+                const lfhNameLen = dv.getUint16(localOffset + 26, true);
+                const lfhExtraLen = dv.getUint16(localOffset + 28, true);
+                const dataStart = localOffset + 30 + lfhNameLen + lfhExtraLen;
+                const rawPayload = zipBytes.subarray(dataStart, dataStart + compSize);
+
+                entries.push({
+                    name, nameBytes, verMade, verNeed, flags, method, modTime, modDate,
+                    crc32, compSize, uncompSize, payload: rawPayload
+                });
+                ptr += 46 + nameLen + extraLen + commentLen;
+            }
+
+            // 2. 套用替換或新增項目（使用標準 STORE method=0，計算精確 CRC-32）
+            const now = new Date();
+            const dosTime = ((now.getHours() & 0x1F) << 11) | ((now.getMinutes() & 0x3F) << 5) | ((now.getSeconds() >> 1) & 0x1F);
+            const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7F) << 9) | (((now.getMonth() + 1) & 0x0F) << 5) | (now.getDate() & 0x1F);
+
+            const byName = new Map(entries.map(e => [e.name, e]));
+            Object.entries(replacementsMap || {}).forEach(([name, content]) => {
+                if (content == null) return;
+                const payload = typeof content === 'function'
+                    ? (() => {
+                        const existing = byName.get(name);
+                        const origText = (existing && existing.method === 0) ? dec.decode(existing.payload) : '';
+                        return enc.encode(String(content(origText)));
+                    })()
+                    : (content instanceof Uint8Array ? content : enc.encode(String(content)));
+                const nameBytes = enc.encode(name);
+                const nextEntry = {
+                    name,
+                    nameBytes,
+                    verMade: 20,
+                    verNeed: 20,
+                    flags: 0x0800,
+                    method: 0,
+                    modTime: dosTime,
+                    modDate: dosDate,
+                    crc32: _attCrc32(payload),
+                    compSize: payload.length,
+                    uncompSize: payload.length,
+                    payload
+                };
+                const existing = byName.get(name);
+                if (existing) {
+                    Object.assign(existing, nextEntry);
+                } else {
+                    entries.push(nextEntry);
+                    byName.set(name, nextEntry);
+                }
+            });
+
+            // 3. 重新組裝標準 PKZIP 位元組
+            let totalLocalSize = 0;
+            let totalCdSize = 0;
+            entries.forEach(e => {
+                totalLocalSize += 30 + e.nameBytes.length + e.payload.length;
+                totalCdSize += 46 + e.nameBytes.length;
+            });
+            const out = new Uint8Array(totalLocalSize + totalCdSize + 22);
+            const odv = new DataView(out.buffer);
+            let offset = 0;
+            const localOffsets = [];
+
+            entries.forEach(e => {
+                localOffsets.push(offset);
+                odv.setUint32(offset, 0x04034b50, true);
+                odv.setUint16(offset + 4, e.verNeed || 20, true);
+                odv.setUint16(offset + 6, e.flags, true);
+                odv.setUint16(offset + 8, e.method, true);
+                odv.setUint16(offset + 10, e.modTime, true);
+                odv.setUint16(offset + 12, e.modDate, true);
+                odv.setUint32(offset + 14, e.crc32, true);
+                odv.setUint32(offset + 18, e.compSize, true);
+                odv.setUint32(offset + 22, e.uncompSize, true);
+                odv.setUint16(offset + 26, e.nameBytes.length, true);
+                odv.setUint16(offset + 28, 0, true);
+                out.set(e.nameBytes, offset + 30);
+                offset += 30 + e.nameBytes.length;
+                out.set(e.payload, offset);
+                offset += e.payload.length;
+            });
+
+            const newCdOffset = offset;
+            entries.forEach((e, idx) => {
+                odv.setUint32(offset, 0x02014b50, true);
+                odv.setUint16(offset + 4, e.verMade || 20, true);
+                odv.setUint16(offset + 6, e.verNeed || 20, true);
+                odv.setUint16(offset + 8, e.flags, true);
+                odv.setUint16(offset + 10, e.method, true);
+                odv.setUint16(offset + 12, e.modTime, true);
+                odv.setUint16(offset + 14, e.modDate, true);
+                odv.setUint32(offset + 16, e.crc32, true);
+                odv.setUint32(offset + 20, e.compSize, true);
+                odv.setUint32(offset + 24, e.uncompSize, true);
+                odv.setUint16(offset + 28, e.nameBytes.length, true);
+                odv.setUint16(offset + 30, 0, true);
+                odv.setUint16(offset + 32, 0, true);
+                odv.setUint16(offset + 34, 0, true);
+                odv.setUint16(offset + 36, 0, true);
+                odv.setUint32(offset + 38, 0, true);
+                odv.setUint32(offset + 42, localOffsets[idx], true);
+                out.set(e.nameBytes, offset + 46);
+                offset += 46 + e.nameBytes.length;
+            });
+
+            const newCdSize = offset - newCdOffset;
+            odv.setUint32(offset, 0x06054b50, true);
+            odv.setUint16(offset + 4, 0, true);
+            odv.setUint16(offset + 6, 0, true);
+            odv.setUint16(offset + 8, entries.length, true);
+            odv.setUint16(offset + 10, entries.length, true);
+            odv.setUint32(offset + 12, newCdSize, true);
+            odv.setUint32(offset + 16, newCdOffset, true);
+            odv.setUint16(offset + 20, 0, true);
+            return out;
+        };
+
+        const _attColLetter = (col1) => {
+            let n = col1;
+            let s = '';
+            while (n > 0) {
+                const r = (n - 1) % 26;
+                s = String.fromCharCode(65 + r) + s;
+                n = Math.floor((n - 1) / 26);
+            }
+            return s;
+        };
+
+        const _attXmlEsc = (str) => String(str == null ? '' : str)
+            .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&apos;');
+
+        // 依原版 .xlsm 結構產生完整工作表與共用字串（完整保留巨集、按鈕、樣式、框線與公式）
+        const _attBuildPunchXlsmBytes = (ds, analysis, deptFilter = 'all') => {
+            const allEmps = Array.isArray(ds.employees) ? ds.employees : [];
+            const [yrStr, moStr] = String(ds.monthKey || '2026-12').split('-');
+            const yr = parseInt(yrStr, 10) || new Date().getFullYear();
+            const mo = parseInt(moStr, 10) || (new Date().getMonth() + 1);
+            const daysInMonth = new Date(yr, mo, 0).getDate();
+            const totalCols = Math.max(daysInMonth, (ds.days || []).length);
+            const lastColIdx = 4 + totalCols;
+            const lastColLetter = _attColLetter(lastColIdx);
+
+            // 共用字串表（去重）
+            const ssList = [];
+            const ssMap = new Map();
+            let ssRefCount = 0;
+            const addSS = (val) => {
+                const s = String(val == null ? '' : val);
+                ssRefCount++;
+                let idx = ssMap.get(s);
+                if (idx === undefined) {
+                    idx = ssList.length;
+                    ssList.push(s);
+                    ssMap.set(s, idx);
+                }
+                return idx;
+            };
+            const sCell = (ref, styleId, text) => `<c r="${ref}" s="${styleId}" t="s"><v>${addSS(text)}</v></c>`;
+
+            // 建立表頭列（Row 1）
+            const dayHeaders = [];
+            for (let i = 0; i < totalCols; i++) {
+                const dObj = ds.days?.[i];
+                const dayNum = Number(dObj?.dayNum || (i + 1));
+                let dow = -1;
+                if (dObj?.date && /^\d{4}-\d{2}-\d{2}$/.test(dObj.date)) {
+                    const [y2, m2, d2] = dObj.date.split('-').map(Number);
+                    dow = new Date(y2, (m2 || 1) - 1, d2 || 1).getDay();
+                } else if (dayNum >= 1 && dayNum <= daysInMonth) {
+                    dow = new Date(yr, mo - 1, dayNum).getDay();
+                }
+                const wkSuffix = dow === 6 ? '周六' : (dow === 0 ? '周日' : '');
+                dayHeaders.push(`${dayNum}${wkSuffix}`);
+            }
+
+            const filterDeptLabel = deptFilter === 'clean' ? '清潔人員'
+                : (deptFilter === 'cs' ? '客服人員' : (deptFilter === 'security' ? '保安人員' : ''));
+
+            const rowsXml = [];
+            // Row 1: 標題列
+            let r1Cells = sCell('A1', 3, '姓名') + sCell('B1', 3, '部门名称') + sCell('C1', 3, '工号') + sCell('D1', 3, '考勤规则');
+            for (let i = 0; i < totalCols; i++) {
+                r1Cells += sCell(`${_attColLetter(5 + i)}1`, 3, dayHeaders[i]);
+            }
+            rowsXml.push(`<row r="1" spans="1:${lastColIdx}">${r1Cells}</row>`);
+
+            // Rows 2..lastEmpRow: 全部員工打卡數據（套用遲到 s=5 淺紅底、漏打卡 s=6 黃底、正常 s=4）
+            const lastEmpRow = Math.max(2, 1 + allEmps.length);
+            for (let eIdx = 0; eIdx < allEmps.length; eIdx++) {
+                const emp = allEmps[eIdx];
+                const rNum = eIdx + 2;
+                const empDeptKey = _attNormDeptKey(emp.dept);
+                const isHiddenRow = !!(filterDeptLabel && empDeptKey !== deptFilter);
+                const hiddenAttr = isHiddenRow ? ' hidden="1"' : '';
+                let rowCells = ''
+                    + sCell(`A${rNum}`, 4, String(emp.name || ''))
+                    + sCell(`B${rNum}`, 4, String(emp.dept || ''))
+                    + sCell(`C${rNum}`, 4, String(emp.empNo || ''))
+                    + sCell(`D${rNum}`, 4, String(emp.rule || '紅街市考勤'));
+
+                for (let dIdx = 0; dIdx < totalCols; dIdx++) {
+                    const col = _attColLetter(5 + dIdx);
+                    const cellRef = `${col}${rNum}`;
+                    const raw = emp.cells ? emp.cells[dIdx] : '';
+                    const punches = _attParsePunches(raw);
+                    const meta = analysis?.cellMeta?.[`${eIdx}_${dIdx}`] || null;
+                    const dayHasData = !!analysis?.dayStats?.[dIdx]?.hasData;
+
+                    // 樣式完全對齊原檔：s=5 遲到淺紅底 (#FF9999)、s=6 漏打卡黃底 (#FFCC00)、s=4 正常格
+                    const styleId = meta?.isLate ? 5 : (meta?.isMissing ? 6 : 4);
+                    if (punches.length > 0) {
+                        const valText = punches.map(m => _attMinsToHHMM(m, true)).join('\n');
+                        rowCells += sCell(cellRef, styleId, valText);
+                    } else if (raw && String(raw).trim() && String(raw).trim() !== '-') {
+                        rowCells += sCell(cellRef, styleId, String(raw).trim());
+                    } else if (dayHasData) {
+                        rowCells += sCell(cellRef, styleId, '-');
+                    } else {
+                        rowCells += `<c r="${cellRef}" s="4"/>`;
+                    }
+                }
+                rowsXml.push(`<row r="${rNum}" ht="31.5"${hiddenAttr} spans="1:${lastColIdx}">${rowCells}</row>`);
+            }
+
+            // 保留與原檔一致的底部第 113–115 列統計區（若員工數超過 111 人則自動順延並同步平移按鈕）
+            const summaryStart = Math.max(113, allEmps.length + 5);
+            const dataEndRow = summaryStart - 1;
+            const rowShiftDelta = summaryStart - 113;
+
+            // 緩衝列（最後一列保留原檔分隔樣式）
+            rowsXml.push(`<row r="${dataEndRow}" ht="16.5" spans="1:${lastColIdx}"><c r="B${dataEndRow}" s="8"/><c r="C${dataEndRow}" s="2"/><c r="D${dataEndRow}" s="8"/></row>`);
+
+            // 底部 3 列達標公式與即時計算快取值（支援 WPS 巨集即時重算，且在未啟用巨集時直接顯示正確結果）
+            const rClean = summaryStart;
+            const rCs = summaryStart + 1;
+            const rSec = summaryStart + 2;
+
+            let cleanCells = sCell(`B${rClean}`, 9, '清潔人員') + `<c r="C${rClean}" s="10"/><c r="D${rClean}" s="10"/>`;
+            let csCells = sCell(`B${rCs}`, 13, '客服人員') + `<c r="C${rCs}" s="14"/><c r="D${rCs}" s="14"/>`;
+            let secCells = sCell(`B${rSec}`, 17, '保安人員') + `<c r="C${rSec}" s="18"/><c r="D${rSec}" s="18"/>`;
+
+            for (let dIdx = 0; dIdx < totalCols; dIdx++) {
+                const col = _attColLetter(5 + dIdx);
+                const isLastCol = dIdx === totalCols - 1;
+                const dStat = analysis?.dayStats?.[dIdx] || null;
+                const hasData = !!dStat?.hasData;
+
+                // 1. 清潔人員達標統計列
+                const cl = dStat?.clean || { ok: false, a: 0, b: 0, c: 0 };
+                const cleanVal = (hasData && cl.ok)
+                    ? `✅ 完美達標！\nA時段人數：${cl.a}\nB時段人數：${cl.b}\nC時段人數：${cl.c}`
+                    : `❌ 有人缺席\nA時段人數：${cl.a}\nB時段人數：${cl.b}\nC時段人數：${cl.c}`;
+                cleanCells += `<c r="${col}${rClean}" s="${isLastCol ? 12 : 11}" t="str" cm="1"><f ca="1" t="array" ref="${col}${rClean}">CheckShiftGaps(${col}2:${col}${dataEndRow},$B$2:$B$${dataEndRow})</f><v>${_attXmlEsc(cleanVal)}</v></c>`;
+
+                // 2. 客服人員達標統計列
+                const cs = dStat?.cs || { ok: false, c2200: 0, c1930: 0, c1900: 0 };
+                const csVal = (hasData && cs.ok)
+                    ? `✅完美達標\n07:00-22:00：${cs.c2200}人\n07:00-19:30：${cs.c1930}人\n07:00-19:00：${cs.c1900}人`
+                    : `❌有人缺席\n07:00-22:00：${cs.c2200}人\n07:00-19:30：${cs.c1930}人\n07:00-19:00：${cs.c1900}人`;
+                csCells += `<c r="${col}${rCs}" s="${isLastCol ? 16 : 15}" t="str" cm="1"><f ca="1" t="array" ref="${col}${rCs}">CheckCSGaps(${col}2:${col}${dataEndRow},$B$2:$B$${dataEndRow})</f><v>${_attXmlEsc(csVal)}</v></c>`;
+
+                // 3. 保安人員達標統計列
+                const sec = dStat?.security || { ok: false, minCore: 0, shortages: [] };
+                let secVal = '✅ 完美達標！';
+                if (!hasData) {
+                    secVal = '❌ 保安缺席\n07:00-19:00：少2人 (0/2)';
+                } else if (!sec.ok) {
+                    const lackNum = Math.max(1, 2 - (sec.minCore || 0));
+                    const firstGap = Array.isArray(sec.shortages) && sec.shortages.length
+                        ? `${_attMinsToHHMM(sec.shortages[0].start)}-${_attMinsToHHMM(sec.shortages[0].end)}`
+                        : '07:00-19:00';
+                    secVal = `❌ 保安缺席\n${firstGap}：少${lackNum}人 (${sec.minCore || 0}/2)`;
+                }
+                secCells += `<c r="${col}${rSec}" s="19" t="str" cm="1"><f ca="1" t="array" ref="${col}${rSec}">CheckSecurityGaps($E$2:$${lastColLetter}$${dataEndRow},$B$2:$B$${dataEndRow},COLUMN(${col}2)-COLUMN($E$2)+1)</f><v>${_attXmlEsc(secVal)}</v></c>`;
+            }
+
+            rowsXml.push(`<row r="${rClean}" ht="50" customHeight="1" spans="2:${lastColIdx}">${cleanCells}</row>`);
+            rowsXml.push(`<row r="${rCs}" ht="50" customHeight="1" spans="2:${lastColIdx}">${csCells}</row>`);
+            rowsXml.push(`<row r="${rSec}" ht="50" customHeight="1" spans="2:${lastColIdx}">${secCells}</row>`);
+
+            // 底部兩列保留原檔格式佔位
+            const rFoot1 = summaryStart + 3;
+            const rFoot2 = summaryStart + 4;
+            const footCells1 = ['E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'].map(c => `<c r="${c}${rFoot1}" s="7"/>`).join('');
+            const footCells2 = ['E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'].map(c => `<c r="${c}${rFoot2}" s="7"/>`).join('');
+            rowsXml.push(`<row r="${rFoot1}" spans="2:${lastColIdx}">${footCells1}</row>`);
+            rowsXml.push(`<row r="${rFoot2}" spans="2:${lastColIdx}">${footCells2}</row>`);
+
+            // 自動篩選設定（與原檔結構一致）
+            const sheetPrXml = filterDeptLabel ? '<sheetPr filterMode="1"/>' : '<sheetPr/>';
+            const autoFilterXml = filterDeptLabel
+                ? `<autoFilter ref="A1:${lastColLetter}${lastEmpRow}" xmlns:etc="http://www.wps.cn/officeDocument/2017/etCustomData" etc:filterBottomFollowUsedRange="0"><filterColumn colId="1"><customFilters><customFilter operator="equal" val="${_attXmlEsc(filterDeptLabel)}"/></customFilters></filterColumn><extLst/></autoFilter>`
+                : `<autoFilter ref="A1:${lastColLetter}${lastEmpRow}" xmlns:etc="http://www.wps.cn/officeDocument/2017/etCustomData" etc:filterBottomFollowUsedRange="0"><extLst/></autoFilter>`;
+
+            // 組裝完整 sheet1.xml
+            const sheet1Xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n`
+                + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:etc="http://www.wps.cn/officeDocument/2017/etCustomData">`
+                + sheetPrXml
+                + `<dimension ref="A1:${lastColLetter}${rFoot2}"/>`
+                + `<sheetViews><sheetView tabSelected="1" zoomScale="85" zoomScaleNormal="85" topLeftCell="A1" workbookViewId="0"><selection activeCell="A1" sqref="A1"/></sheetView></sheetViews>`
+                + `<sheetFormatPr defaultColWidth="9" defaultRowHeight="15.75"/>`
+                + `<cols>`
+                + `<col min="1" max="1" width="20.8857142857143" customWidth="1"/>`
+                + `<col min="2" max="2" width="15" customWidth="1"/>`
+                + `<col min="3" max="3" width="11" customWidth="1"/>`
+                + `<col min="4" max="4" width="14.2666666666667" hidden="1" customWidth="1"/>`
+                + `<col min="5" max="${lastColIdx}" width="8.62857142857143" style="2" customWidth="1"/>`
+                + `</cols>`
+                + `<sheetData>${rowsXml.join('')}</sheetData>`
+                + autoFilterXml
+                + `<conditionalFormatting sqref="E${rClean}:${lastColLetter}${rSec}"><cfRule type="containsText" dxfId="0" priority="1" operator="between" text="❌"><formula>NOT(ISERROR(SEARCH(&quot;❌&quot;,E${rClean})))</formula></cfRule></conditionalFormatting>`
+                + `<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`
+                + `<pageSetup paperSize="9" orientation="portrait"/>`
+                + `<headerFooter/>`
+                + `<drawing r:id="rId1"/>`
+                + `</worksheet>`;
+
+            // 組裝完整 sharedStrings.xml
+            const ssItemsXml = ssList.map(s => {
+                const esc = _attXmlEsc(s);
+                const preserve = (/^\s|\s$|\n/.test(s)) ? ' xml:space="preserve"' : '';
+                return `<si><t${preserve}>${esc}</t></si>`;
+            }).join('');
+            const sharedStringsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n`
+                + `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${ssRefCount}" uniqueCount="${ssList.length}">${ssItemsXml}</sst>`;
+
+            const replacements = {
+                'xl/worksheets/sheet1.xml': sheet1Xml,
+                'xl/sharedStrings.xml': sharedStringsXml,
+                'xl/workbook.xml': (origXml) => origXml.replace(
+                    /打卡时间表!\$A\$1:\$[A-Z]+\$\d+/,
+                    `打卡时间表!$A$1:$${lastColLetter}$${lastEmpRow}`
+                )
+            };
+            if (rowShiftDelta > 0) {
+                replacements['xl/drawings/drawing1.xml'] = (origDr) => origDr.replace(
+                    /<xdr:row>(\d+)<\/xdr:row>/g,
+                    (_, n) => `<xdr:row>${parseInt(n, 10) + rowShiftDelta}</xdr:row>`
+                );
+            }
+
+            const tplBytes = _attBase64ToBytes(ATT_XLSM_TEMPLATE_B64);
+            return {
+                bytes: _attPatchZipEntries(tplBytes, replacements),
+                yr,
+                mo,
+                totalCols,
+                empCount: allEmps.length
+            };
+        };
+
+        // === 導出完整打卡時間表 .xlsm（以原版「打卡时间表_已更新.xlsm」為底板，只更新數據並完整保留格式、巨集、公式與按鈕） ===
         window.exportAttendancePunchSheetExcel = async () => {
             const ds = _attGetActiveDataset();
             if (!ds) return window.showToast?.('尚未匯入任何打卡資料', true);
-            const deptFilter = window._attUI.deptFilter;
-            const targetEmps = (ds.employees || []).filter(emp => deptFilter === 'all' || _attNormDeptKey(emp.dept) === deptFilter);
-            if (!targetEmps.length) {
-                return window.showToast?.('目前篩選條件下沒有人員可導出', true);
+            const allEmps = Array.isArray(ds.employees) ? ds.employees : [];
+            if (!allEmps.length) {
+                return window.showToast?.('目前沒有人員打卡資料可導出', true);
             }
 
             try {
-                await window.ensureXlsxLoaded();
-                const [yrStr, moStr] = String(ds.monthKey || '2026-12').split('-');
-                const yr = parseInt(yrStr, 10) || new Date().getFullYear();
-                const mo = parseInt(moStr, 10) || (new Date().getMonth() + 1);
-                const daysInMonth = new Date(yr, mo, 0).getDate();
-                const totalCols = Math.max(daysInMonth, (ds.days || []).length);
+                const deptFilter = window._attUI.deptFilter || 'all';
+                const analysis = _attAnalyzeDataset(ds);
+                const { bytes, yr, mo, totalCols, empCount } = _attBuildPunchXlsmBytes(ds, analysis, deptFilter);
 
-                // 建立表頭：姓名 | 部门名称 | 工号 | 考勤规则 | 1 | 2 | ... | 5周六 | 6周日 ...
-                const dayHeaders = [];
-                for (let i = 0; i < totalCols; i++) {
-                    const dObj = ds.days[i];
-                    const dayNum = Number(dObj?.dayNum || (i + 1));
-                    let dow = -1;
-                    if (dObj?.date && /^\d{4}-\d{2}-\d{2}$/.test(dObj.date)) {
-                        const [y2, m2, d2] = dObj.date.split('-').map(Number);
-                        dow = new Date(y2, (m2 || 1) - 1, d2 || 1).getDay();
-                    } else if (dayNum >= 1 && dayNum <= daysInMonth) {
-                        dow = new Date(yr, mo - 1, dayNum).getDay();
-                    }
-                    const wkSuffix = dow === 6 ? '周六' : (dow === 0 ? '周日' : '');
-                    dayHeaders.push(`${dayNum}${wkSuffix}`);
-                }
-
-                const aoa = [['姓名', '部门名称', '工号', '考勤规则', ...dayHeaders]];
-
-                targetEmps.forEach(emp => {
-                    const row = [
-                        String(emp.name || ''),
-                        String(emp.dept || ''),
-                        String(emp.empNo || ''),
-                        String(emp.rule || '紅街市考勤')
-                    ];
-                    for (let i = 0; i < totalCols; i++) {
-                        const raw = emp.cells ? emp.cells[i] : '';
-                        const punches = _attParsePunches(raw);
-                        row.push(punches.length ? punches.map(m => _attMinsToHHMM(m, true)).join('\n') : '-');
-                    }
-                    aoa.push(row);
-                });
-
-                const wb = XLSX.utils.book_new();
-                const ws = XLSX.utils.aoa_to_sheet(aoa);
-                ws['!cols'] = [
-                    { wch: 28 }, // 姓名
-                    { wch: 11 }, // 部门名称
-                    { wch: 10 }, // 工号
-                    { wch: 13 }, // 考勤规则
-                    ...Array.from({ length: totalCols }, () => ({ wch: 9 }))
-                ];
-
-                XLSX.utils.book_append_sheet(wb, ws, '打卡时间表');
                 const ym = `${yr}${_attPad2(mo)}`;
                 const deptSuffix = deptFilter === 'all' ? '' : `_${ATT_DEPT_META[deptFilter]?.short || deptFilter}`;
-                XLSX.writeFile(wb, `打卡时间表${ym}01-${ym}${_attPad2(totalCols)}${deptSuffix}.xlsx`);
-                window.showToast?.(`📥 已導出打卡表（共 ${targetEmps.length} 人）`);
+                const fileName = `打卡时间表${ym}01-${ym}${_attPad2(totalCols)}${deptSuffix}_已更新.xlsm`;
+
+                const blob = new Blob([bytes], { type: 'application/vnd.ms-excel.sheet.macroEnabled.12' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = fileName;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
+                window.showToast?.(`📥 已導出原格式打卡表 .xlsm（共 ${empCount} 人，已保留巨集、公式與紅黃標記）`);
             } catch (err) {
                 console.error('導出打卡表失敗：', err);
                 window.showToast?.(`⚠️ 導出打卡表失敗：${err?.message || '請稍後再試'}`, true);
@@ -2390,8 +2777,8 @@
                                 <button type="button" onclick="document.getElementById('attExportDropdown')?.classList.add('hidden'); window.exportAttendancePunchSheetExcel();" class="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-left text-xs font-black text-emerald-700 hover:bg-emerald-50 transition-colors">
                                     <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i>
                                     <div>
-                                        <div>導出打卡表</div>
-                                        <div class="text-[9.5px] font-bold text-slate-400">考勤機標準格式</div>
+                                        <div>導出打卡表 (.xlsm)</div>
+                                        <div class="text-[9.5px] font-bold text-slate-400">原版格式（含巨集與公式）</div>
                                     </div>
                                 </button>
                             </div>
