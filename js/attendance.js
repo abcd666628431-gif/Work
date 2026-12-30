@@ -31,15 +31,20 @@
             }
         };
 
-        // 打卡出勤資料採用端對端加密（AES-GCM-256），不於本機保留明文快取，驗證密碼後才按需讀取解密
-        let _attMemPwd = '';
-        try {
-            localStorage.removeItem(ATT_CACHE_KEY);
-            localStorage.removeItem('work_att_modal_open');
-            sessionStorage.removeItem('work_att_session_unlocked');
-        } catch (_) {}
-
-        window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
+        // 打卡出勤資料免密碼直接讀取與同步，並於本機保留快取以秒開
+        window.attendanceStore = (() => {
+            try {
+                const cached = typeof getLocal === 'function' ? getLocal(ATT_CACHE_KEY, null) : JSON.parse(localStorage.getItem(ATT_CACHE_KEY) || 'null');
+                if (cached && cached.months && typeof cached.months === 'object') {
+                    return {
+                        months: cached.months,
+                        activeMonth: cached.activeMonth || '',
+                        updatedAt: Number(cached.updatedAt) || 0
+                    };
+                }
+            } catch (_) {}
+            return { months: {}, activeMonth: '', updatedAt: 0 };
+        })();
 
         const _attBytesToB64 = (bytes) => {
             let bin = '';
@@ -161,9 +166,34 @@
             rowPy: _attInitLayout.rowPy,
             colW: _attInitLayout.colW,
             fontSize: _attInitLayout.fontSize,
+            mobileZoom: Math.max(0.65, Math.min(1.45, Number(_attInitLayout.mobileZoom) || 0.85)),
+            mobileFiltersOpen: false,
             selectedDayIdx: null,
             showExportPanel: true,
             editingCell: null
+        };
+
+        window.attAdjustMobileZoom = (delta, exactVal = null) => {
+            const cur = Number(window._attUI.mobileZoom) || 0.85;
+            const next = Math.max(0.65, Math.min(1.45, Math.round(((exactVal !== null ? exactVal : (cur + delta))) * 20) / 20));
+            window._attUI.mobileZoom = next;
+            const wrap = document.getElementById('attTableScrollWrap');
+            if (wrap) wrap.style.setProperty('--att-m-zoom', String(next));
+            const lbl = document.getElementById('attMobileZoomLabel');
+            if (lbl) lbl.textContent = `${Math.round(next * 100)}%`;
+            if (typeof safeSetLocal === 'function') {
+                safeSetLocal('work_att_layout_prefs', {
+                    rowPy: window._attUI.rowPy,
+                    colW: window._attUI.colW,
+                    fontSize: window._attUI.fontSize,
+                    mobileZoom: window._attUI.mobileZoom
+                });
+            }
+        };
+
+        window.attToggleMobileFilters = () => {
+            window._attUI.mobileFiltersOpen = !window._attUI.mobileFiltersOpen;
+            window.renderAttendanceModal();
         };
 
         window.attUpdateLayoutVar = (key, val) => {
@@ -182,7 +212,8 @@
                 safeSetLocal('work_att_layout_prefs', {
                     rowPy: window._attUI.rowPy,
                     colW: window._attUI.colW,
-                    fontSize: window._attUI.fontSize
+                    fontSize: window._attUI.fontSize,
+                    mobileZoom: window._attUI.mobileZoom
                 });
             }
         };
@@ -277,28 +308,31 @@
             if (!window.attendanceStore || typeof window.attendanceStore !== 'object') {
                 window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
             }
-            if (!_attMemPwd) {
-                window.showToast?.('🔒 請先通過密碼驗證再儲存', true);
-                return;
-            }
             const nowTs = Date.now();
             window.attendanceStore.updatedAt = nowTs;
             window._attLastSavedUpdatedAt = nowTs;
+            const payload = {
+                months: window.attendanceStore.months,
+                activeMonth: window.attendanceStore.activeMonth || '',
+                updatedAt: nowTs
+            };
             try {
-                const payload = await _attEncryptPayload({
-                    months: window.attendanceStore.months,
-                    activeMonth: window.attendanceStore.activeMonth || '',
-                    updatedAt: nowTs
-                }, _attMemPwd);
+                if (typeof safeSetLocal === 'function') {
+                    safeSetLocal(ATT_CACHE_KEY, payload);
+                } else {
+                    localStorage.setItem(ATT_CACHE_KEY, JSON.stringify(payload));
+                }
+            } catch (_) {}
+            try {
                 if (typeof syncConfig === 'function') {
                     await syncConfig('attendance_records', payload);
                 }
                 if (!silentToast && typeof window.showToast === 'function') {
-                    window.showToast('🔒 打卡資料已加密並同步至雲端');
+                    window.showToast('✅ 打卡資料已同步至雲端');
                 }
             } catch (err) {
-                console.error('加密儲存打卡資料失敗：', err);
-                window.showToast?.(`⚠️ 加密儲存失敗：${err?.message || '請稍後再試'}`, true);
+                console.error('儲存打卡資料失敗：', err);
+                window.showToast?.(`⚠️ 儲存失敗：${err?.message || '請稍後再試'}`, true);
             }
         };
 
@@ -1335,6 +1369,95 @@
             }
         };
 
+        // === 導出完整打卡時間表 Excel（完全比照考勤機「打卡时间表」標準格式，支援再次匯入） ===
+        window.exportAttendancePunchSheetExcel = async () => {
+            const ds = _attGetActiveDataset();
+            if (!ds) return window.showToast?.('尚未匯入任何打卡資料', true);
+            const deptFilter = window._attUI.deptFilter;
+            const targetEmps = (ds.employees || []).filter(emp => deptFilter === 'all' || _attNormDeptKey(emp.dept) === deptFilter);
+            if (!targetEmps.length) {
+                return window.showToast?.('目前篩選條件下沒有人員可導出', true);
+            }
+
+            try {
+                await window.ensureXlsxLoaded();
+                const [yrStr, moStr] = String(ds.monthKey || '2026-12').split('-');
+                const yr = parseInt(yrStr, 10) || new Date().getFullYear();
+                const mo = parseInt(moStr, 10) || (new Date().getMonth() + 1);
+                const daysInMonth = new Date(yr, mo, 0).getDate();
+                const totalCols = Math.max(daysInMonth, (ds.days || []).length);
+
+                // 建立表頭：姓名 | 部门名称 | 工号 | 考勤规则 | 1 | 2 | ... | 5周六 | 6周日 ...
+                const dayHeaders = [];
+                for (let i = 0; i < totalCols; i++) {
+                    const dObj = ds.days[i];
+                    const dayNum = Number(dObj?.dayNum || (i + 1));
+                    let dow = -1;
+                    if (dObj?.date && /^\d{4}-\d{2}-\d{2}$/.test(dObj.date)) {
+                        const [y2, m2, d2] = dObj.date.split('-').map(Number);
+                        dow = new Date(y2, (m2 || 1) - 1, d2 || 1).getDay();
+                    } else if (dayNum >= 1 && dayNum <= daysInMonth) {
+                        dow = new Date(yr, mo - 1, dayNum).getDay();
+                    }
+                    const wkSuffix = dow === 6 ? '周六' : (dow === 0 ? '周日' : '');
+                    dayHeaders.push(`${dayNum}${wkSuffix}`);
+                }
+
+                const aoa = [['姓名', '部门名称', '工号', '考勤规则', ...dayHeaders]];
+
+                targetEmps.forEach(emp => {
+                    const row = [
+                        String(emp.name || ''),
+                        String(emp.dept || ''),
+                        String(emp.empNo || ''),
+                        String(emp.rule || '紅街市考勤')
+                    ];
+                    for (let i = 0; i < totalCols; i++) {
+                        const raw = emp.cells ? emp.cells[i] : '';
+                        const punches = _attParsePunches(raw);
+                        row.push(punches.length ? punches.map(m => _attMinsToHHMM(m, true)).join('\n') : '-');
+                    }
+                    aoa.push(row);
+                });
+
+                const wb = XLSX.utils.book_new();
+                const ws = XLSX.utils.aoa_to_sheet(aoa);
+                ws['!cols'] = [
+                    { wch: 28 }, // 姓名
+                    { wch: 11 }, // 部门名称
+                    { wch: 10 }, // 工号
+                    { wch: 13 }, // 考勤规则
+                    ...Array.from({ length: totalCols }, () => ({ wch: 9 }))
+                ];
+
+                XLSX.utils.book_append_sheet(wb, ws, '打卡时间表');
+                const ym = `${yr}${_attPad2(mo)}`;
+                const deptSuffix = deptFilter === 'all' ? '' : `_${ATT_DEPT_META[deptFilter]?.short || deptFilter}`;
+                XLSX.writeFile(wb, `打卡时间表${ym}01-${ym}${_attPad2(totalCols)}${deptSuffix}.xlsx`);
+                window.showToast?.(`📥 已導出打卡表（共 ${targetEmps.length} 人）`);
+            } catch (err) {
+                console.error('導出打卡表失敗：', err);
+                window.showToast?.(`⚠️ 導出打卡表失敗：${err?.message || '請稍後再試'}`, true);
+            }
+        };
+
+        window.toggleAttendanceExportMenu = (e) => {
+            if (e) e.stopPropagation();
+            const menu = document.getElementById('attExportDropdown');
+            if (!menu) return;
+            const willOpen = menu.classList.contains('hidden');
+            menu.classList.toggle('hidden', !willOpen);
+            if (willOpen && !window._attExportMenuOutsideBound) {
+                window._attExportMenuOutsideBound = true;
+                document.addEventListener('click', (ev) => {
+                    const m = document.getElementById('attExportDropdown');
+                    if (m && !m.classList.contains('hidden') && !ev.target.closest?.('#attExportMenuWrap')) {
+                        m.classList.add('hidden');
+                    }
+                });
+            }
+        };
+
         // === 手動編輯儲存格（打卡時間 / 應返時間 / 遲到原因 / 備註 / 排除遲到） ===
         // === 行內直接修改打卡時間（不跳彈窗） ===
         window.startAttendanceInlineEdit = (tdEl, eIdx, dIdx) => {
@@ -1600,12 +1723,7 @@
             window.renderAttendanceModal();
         };
 
-        window._openAttendanceModalUnlocked = async (verifiedPwd) => {
-            if (verifiedPwd) _attMemPwd = String(verifiedPwd);
-            if (!_attMemPwd) {
-                window.showToast?.('🔒 請重新輸入密碼解鎖', true);
-                return;
-            }
+        window._openAttendanceModalUnlocked = async () => {
             let modal = document.getElementById('attendanceModal');
             if (!modal) {
                 modal = document.createElement('div');
@@ -1615,41 +1733,58 @@
             }
             modal.classList.remove('hidden');
             modal.classList.add('flex');
-            modal.innerHTML = `<div class="flex-1 flex flex-col items-center justify-center gap-2 text-slate-500 text-xs font-black">
-                <div class="w-8 h-8 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin"></div>
-                <div>🔒 正在從雲端讀取並解密打卡資料...</div>
-            </div>`;
+
+            const hasLocal = !!(window.attendanceStore && window.attendanceStore.months && Object.keys(window.attendanceStore.months).length);
+            if (hasLocal) {
+                window.renderAttendanceModal();
+            } else {
+                modal.innerHTML = `<div class="flex-1 flex flex-col items-center justify-center gap-2 text-slate-500 text-xs font-black">
+                    <div class="w-8 h-8 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin"></div>
+                    <div>正在從雲端讀取打卡資料...</div>
+                </div>`;
+            }
 
             try {
                 const cloudDoc = typeof window.fetchConfigDoc === 'function'
                     ? await window.fetchConfigDoc('attendance_records')
                     : null;
-                if (cloudDoc && cloudDoc.encrypted && cloudDoc.cipher) {
-                    const decrypted = await _attDecryptPayload(cloudDoc, _attMemPwd);
-                    window.attendanceStore = {
-                        months: (decrypted && decrypted.months && typeof decrypted.months === 'object') ? decrypted.months : {},
-                        activeMonth: decrypted?.activeMonth || '',
-                        updatedAt: decrypted?.updatedAt || cloudDoc.updatedAt || 0
-                    };
-                } else if (cloudDoc && cloudDoc.months && typeof cloudDoc.months === 'object') {
-                    // 舊版明文資料自動無痛升級為端對端加密存回雲端
+                if (cloudDoc && cloudDoc.months && typeof cloudDoc.months === 'object') {
                     window.attendanceStore = {
                         months: cloudDoc.months,
                         activeMonth: cloudDoc.activeMonth || '',
                         updatedAt: cloudDoc.updatedAt || Date.now()
                     };
-                    window.saveAttendanceStore(true);
-                    window.showToast?.('🔒 已自動將舊打卡資料升級為雲端加密格式');
-                } else {
-                    window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
+                    if (typeof safeSetLocal === 'function') {
+                        safeSetLocal(ATT_CACHE_KEY, window.attendanceStore);
+                    }
+                } else if (cloudDoc && cloudDoc.encrypted && cloudDoc.cipher) {
+                    // 若雲端仍保留舊版加密資料，僅在第一次提供輸入舊密碼自動解密並轉存回免密碼格式
+                    if (typeof window.openAdminAuthModal === 'function') {
+                        window.openAdminAuthModal({
+                            title: '偵測到舊版加密打卡資料（輸入一次舊密碼即可永久解除）',
+                            forcePrompt: true,
+                            onSuccess: async (oldPwd) => {
+                                try {
+                                    const decrypted = await _attDecryptPayload(cloudDoc, oldPwd);
+                                    window.attendanceStore = {
+                                        months: (decrypted && decrypted.months && typeof decrypted.months === 'object') ? decrypted.months : {},
+                                        activeMonth: decrypted?.activeMonth || '',
+                                        updatedAt: Date.now()
+                                    };
+                                    await window.saveAttendanceStore(true);
+                                    window.showToast?.('✅ 已永久解除加密，之後開啟不再需要密碼');
+                                    window.renderAttendanceModal();
+                                } catch (decErr) {
+                                    console.error('舊版加密資料解密失敗：', decErr);
+                                    window.showToast?.('⚠️ 舊密碼不符，可直接重新匯入打卡表覆蓋', true);
+                                    window.renderAttendanceModal();
+                                }
+                            }
+                        });
+                    }
                 }
             } catch (err) {
-                console.error('解密打卡資料失敗：', err);
-                _attMemPwd = '';
-                window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
-                window.closeAttendanceModal();
-                window.showToast?.('⚠️ 雲端打卡資料解密失敗（若曾更換管理員密碼，請重新匯入打卡表）', true);
-                return;
+                console.error('讀取雲端打卡資料失敗：', err);
             }
             window.renderAttendanceModal();
         };
@@ -1659,15 +1794,7 @@
                 window.showToast?.('🔒 此功能未開放權限', true);
                 return;
             }
-            if (typeof window.openAdminAuthModal === 'function') {
-                window.openAdminAuthModal({
-                    title: '打卡出勤驗證（加密區）',
-                    forcePrompt: true,
-                    onSuccess: (pwd) => window._openAttendanceModalUnlocked(pwd)
-                });
-            } else {
-                window.showToast?.('⚠️ 權限驗證模組尚未就緒', true);
-            }
+            window._openAttendanceModalUnlocked();
         };
 
         window.closeAttendanceModal = () => {
@@ -1677,9 +1804,6 @@
                 modal.classList.remove('flex');
                 modal.innerHTML = '';
             }
-            // 關閉立即清除記憶體中的金鑰與明文資料
-            _attMemPwd = '';
-            window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
             window._attUndoStack = [];
             window._attRedoStack = [];
             window.closeAttendanceCellEditor();
@@ -1890,9 +2014,35 @@
                     </div>
                 </div>
             ` : `
-                <div id="attMainScrollArea" class="flex-1 min-h-0 flex flex-col p-2.5 sm:p-3.5 gap-2.5 overflow-hidden">
-                    <!-- 1. 篩選列 + 異常標記開關 -->
-                    <div class="bg-white rounded-2xl border border-[#e5dfd3] shadow-2xs p-2.5 space-y-2 shrink-0">
+                <div id="attMainScrollArea" class="flex-1 min-h-0 flex flex-col p-1.5 sm:p-3.5 gap-1.5 sm:gap-2.5 overflow-hidden">
+                    <!-- 0. 手機版單行快捷列（預設收合大型篩選區，把最大螢幕空間留給表格，並支援即時縮放） -->
+                    <div class="sm:hidden bg-white rounded-xl border border-[#e5dfd3] shadow-2xs px-2 py-1.5 flex items-center justify-between gap-1.5 shrink-0">
+                        <div class="flex items-center gap-1 overflow-x-auto scrollbar-hide min-w-0 flex-1">
+                            ${[
+                                { k: 'all', label: '全部' },
+                                { k: 'clean', label: '清潔' },
+                                { k: 'cs', label: '客服' },
+                                { k: 'security', label: '保安' }
+                            ].map(item => `
+                                <button type="button" onclick="window.attSetFilter('deptFilter', '${item.k}')"
+                                    class="px-2 py-1 rounded-lg text-[11px] font-black shrink-0 transition-all ${ui.deptFilter === item.k ? 'bg-slate-800 text-white shadow-2xs' : 'bg-[#f4f1ea] text-slate-700'}">
+                                    ${item.label}
+                                </button>
+                            `).join('')}
+                            <button type="button" onclick="window.attToggleMobileFilters()"
+                                class="px-2 py-1 rounded-lg text-[11px] font-black shrink-0 border transition-all ${ui.mobileFiltersOpen ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50 text-indigo-700 border-indigo-200'}">
+                                ${ui.mobileFiltersOpen ? '收合篩選' : '篩選/搜尋'}
+                            </button>
+                        </div>
+                        <div class="flex items-center gap-0.5 bg-[#f4f1ea] rounded-lg px-1 py-0.5 border border-[#e0d9cc] shrink-0">
+                            <button type="button" onclick="window.attAdjustMobileZoom(-0.1)" class="w-5 h-5 rounded bg-white text-slate-700 font-black text-xs flex items-center justify-center active:scale-90">－</button>
+                            <span id="attMobileZoomLabel" onclick="window.attAdjustMobileZoom(0, 0.85)" title="點擊重設縮放" class="text-[10px] font-mono font-black text-slate-700 w-8 text-center">${Math.round((ui.mobileZoom || 0.85) * 100)}%</span>
+                            <button type="button" onclick="window.attAdjustMobileZoom(0.1)" class="w-5 h-5 rounded bg-white text-slate-700 font-black text-xs flex items-center justify-center active:scale-90">＋</button>
+                        </div>
+                    </div>
+
+                    <!-- 1. 篩選列 + 異常標記開關（桌機常駐顯示，手機可折疊） -->
+                    <div class="${ui.mobileFiltersOpen ? 'block' : 'hidden'} sm:block bg-white rounded-2xl border border-[#e5dfd3] shadow-2xs p-2.5 space-y-2 shrink-0 max-h-[42dvh] sm:max-h-none overflow-y-auto sm:overflow-visible">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <!-- 部門篩選 -->
                             <div class="flex items-center gap-1 flex-wrap">
@@ -2010,35 +2160,59 @@
 
                     <!-- 2. 全月出勤主表格（滿版顯示，點擊任意格手動修改） -->
                     <div class="flex-1 min-h-0 bg-white rounded-2xl border border-[#e0d9cc] shadow-xs flex flex-col overflow-hidden">
-                        <div class="px-3.5 py-2 bg-[#f8f6f0] border-b border-[#e5dfd3] flex items-center justify-between gap-2 shrink-0">
-                            <span class="text-xs font-black text-slate-800">出勤總表（顯示 ${filteredEmps.length} 人 · 點擊姓名／編號／日期格皆可直接修改）</span>
-                            <div class="flex items-center gap-1.5 shrink-0">
+                        <div class="px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-[#f8f6f0] border-b border-[#e5dfd3] flex items-center justify-between gap-2 shrink-0">
+                            <span class="text-[11px] sm:text-xs font-black text-slate-800 truncate">出勤總表（${filteredEmps.length} 人<span class="hidden sm:inline"> · 點擊姓名／編號／日期格皆可直接修改</span>）</span>
+                            <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
                                 <button type="button" onclick="window.attUndo()" ${(window._attUndoStack || []).length ? '' : 'disabled'}
-                                    class="px-2 py-1 rounded-lg border text-[11px] font-black transition-all ${(window._attUndoStack || []).length ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300 active:scale-95' : 'bg-slate-100 text-slate-300 border-slate-200 cursor-not-allowed'}"
-                                    title="復原上一步修改">↶ 復原${(window._attUndoStack || []).length ? ` (${window._attUndoStack.length})` : ''}</button>
+                                    class="px-1.5 sm:px-2 py-1 rounded-lg border text-[10.5px] sm:text-[11px] font-black transition-all ${(window._attUndoStack || []).length ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300 active:scale-95' : 'bg-slate-100 text-slate-300 border-slate-200 cursor-not-allowed'}"
+                                    title="復原上一步修改">↶<span class="hidden sm:inline"> 復原</span>${(window._attUndoStack || []).length ? ` (${window._attUndoStack.length})` : ''}</button>
                                 <button type="button" onclick="window.attRedo()" ${(window._attRedoStack || []).length ? '' : 'disabled'}
-                                    class="px-2 py-1 rounded-lg border text-[11px] font-black transition-all ${(window._attRedoStack || []).length ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300 active:scale-95' : 'bg-slate-100 text-slate-300 border-slate-200 cursor-not-allowed'}"
-                                    title="重做下一步修改">↷ 重做</button>
-                                <button type="button" onclick="window.openAttendanceAddEmployeeModal()" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black flex items-center gap-1 shadow-2xs active:scale-95 transition-all">
-                                    <span>＋ 新增人員</span>
+                                    class="px-1.5 sm:px-2 py-1 rounded-lg border text-[10.5px] sm:text-[11px] font-black transition-all ${(window._attRedoStack || []).length ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300 active:scale-95' : 'bg-slate-100 text-slate-300 border-slate-200 cursor-not-allowed'}"
+                                    title="重做下一步修改">↷<span class="hidden sm:inline"> 重做</span></button>
+                                <button type="button" onclick="window.openAttendanceAddEmployeeModal()" class="px-2 sm:px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10.5px] sm:text-[11px] font-black flex items-center gap-1 shadow-2xs active:scale-95 transition-all">
+                                    <span>＋<span class="hidden sm:inline"> 新增人員</span><span class="sm:hidden">人員</span></span>
                                 </button>
-                                ${ui.statusFilter !== 'all' ? `<button type="button" onclick="window.attSetFilter('statusFilter', 'all')" class="text-[10.5px] font-black text-indigo-600 hover:underline">重置篩選</button>` : ''}
+                                ${ui.statusFilter !== 'all' ? `<button type="button" onclick="window.attSetFilter('statusFilter', 'all')" class="text-[10.5px] font-black text-indigo-600 hover:underline">重置</button>` : ''}
                             </div>
                         </div>
-                        <div id="attTableScrollWrap" class="flex-1 min-h-0 overflow-auto" style="--att-py:${ui.rowPy}px; --att-col-w:${ui.colW}px; --att-fs:${ui.fontSize}px;">
+                        <div id="attTableScrollWrap" class="flex-1 min-h-0 overflow-auto" style="--att-py:${ui.rowPy}px; --att-col-w:${ui.colW}px; --att-fs:${ui.fontSize}px; --att-m-zoom:${ui.mobileZoom || 0.85}; -webkit-overflow-scrolling: touch;">
                             <style>
                                 #attTableScrollWrap td.att-data-cell { padding-top: var(--att-py); padding-bottom: var(--att-py); font-size: var(--att-fs); line-height: 1.15; min-width: var(--att-col-w); width: var(--att-col-w); }
                                 #attTableScrollWrap th.att-day-th { min-width: var(--att-col-w); width: var(--att-col-w); font-size: var(--att-fs); }
                                 #attTableScrollWrap td.att-meta-cell { padding-top: var(--att-py); padding-bottom: var(--att-py); font-size: var(--att-fs); }
                                 #attTableScrollWrap tfoot td.att-foot-cell { min-width: var(--att-col-w); width: var(--att-col-w); font-size: calc(var(--att-fs) - 0.5px); }
+                                @media (max-width: 639px) {
+                                    #attTableScrollWrap td.att-data-cell,
+                                    #attTableScrollWrap th.att-day-th,
+                                    #attTableScrollWrap tfoot td.att-foot-cell {
+                                        min-width: calc(56px * var(--att-m-zoom));
+                                        width: calc(56px * var(--att-m-zoom));
+                                        font-size: calc(10.5px * var(--att-m-zoom));
+                                        padding-top: calc(4px * var(--att-m-zoom));
+                                        padding-bottom: calc(4px * var(--att-m-zoom));
+                                    }
+                                    #attTableScrollWrap th.att-name-th,
+                                    #attTableScrollWrap td.att-name-td {
+                                        left: 0 !important;
+                                        min-width: calc(94px * var(--att-m-zoom));
+                                        max-width: calc(106px * var(--att-m-zoom));
+                                        width: calc(98px * var(--att-m-zoom));
+                                        font-size: calc(10.5px * var(--att-m-zoom));
+                                    }
+                                    #attTableScrollWrap .att-foot-label-td {
+                                        min-width: calc(94px * var(--att-m-zoom));
+                                        max-width: calc(106px * var(--att-m-zoom));
+                                        font-size: calc(10px * var(--att-m-zoom));
+                                    }
+                                }
                             </style>
                             <table class="w-max border-collapse text-[11px]">
                                 <thead class="sticky top-0 z-30">
                                     <tr class="bg-[#efeae0] text-slate-700 border-b border-[#d9d1c3]">
-                                        <th class="sticky left-0 z-40 bg-[#efeae0] py-1 px-1 text-center font-black border-r border-[#d9d1c3] w-[36px] min-w-[36px] max-w-[36px]">序號</th>
-                                        <th class="sticky left-[36px] z-40 bg-[#efeae0] py-1 px-2 text-left font-black border-r border-[#d9d1c3] min-w-[128px] max-w-[168px]">姓名</th>
-                                        <th class="py-1 px-1.5 text-center font-black border-r border-[#d9d1c3] whitespace-nowrap min-w-[66px]">部門名稱</th>
-                                        <th class="py-1 px-1.5 text-center font-black border-r border-[#d9d1c3] whitespace-nowrap min-w-[64px]">員工編號</th>
+                                        <th class="hidden sm:table-cell sticky left-0 z-40 bg-[#efeae0] py-1 px-1 text-center font-black border-r border-[#d9d1c3] w-[36px] min-w-[36px] max-w-[36px]">序號</th>
+                                        <th class="att-name-th sticky left-0 sm:left-[36px] z-40 bg-[#efeae0] py-1 px-1.5 sm:px-2 text-left font-black border-r border-[#d9d1c3] min-w-[92px] sm:min-w-[128px] max-w-[168px]">姓名</th>
+                                        <th class="hidden sm:table-cell py-1 px-1.5 text-center font-black border-r border-[#d9d1c3] whitespace-nowrap min-w-[66px]">部門名稱</th>
+                                        <th class="hidden sm:table-cell py-1 px-1.5 text-center font-black border-r border-[#d9d1c3] whitespace-nowrap min-w-[64px]">員工編號</th>
                                         ${visibleDays.map(({ d, dIdx, st }) => {
                                             const hdr = _attFormatDayHeader(d, dIdx);
                                             const isShort = isDeptShortOnDay(st, ui.deptFilter);
@@ -2059,20 +2233,26 @@
                                         const meta = ATT_DEPT_META[stat.deptKey] || { short: emp.dept, pillCls: 'bg-slate-100 text-slate-700 border-slate-200' };
                                         return `
                                         <tr class="hover:bg-[#faf7f0] transition-colors">
-                                            <td class="att-meta-cell sticky left-0 z-20 bg-[#f8f6f0] px-1 text-center font-sans tabular-nums font-bold text-slate-500 border-r border-slate-200 w-[36px] min-w-[36px] max-w-[36px]">${rowIdx + 1}</td>
+                                            <td class="hidden sm:table-cell att-meta-cell sticky left-0 z-20 bg-[#f8f6f0] px-1 text-center font-sans tabular-nums font-bold text-slate-500 border-r border-slate-200 w-[36px] min-w-[36px] max-w-[36px]">${rowIdx + 1}</td>
                                             <td onclick="window.startAttendanceInlineMetaEdit(this, ${eIdx}, 'name')" title="點擊直接修改姓名"
-                                                class="att-meta-cell group sticky left-[36px] z-20 bg-white hover:bg-indigo-50/60 px-2 border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] cursor-pointer">
+                                                class="att-meta-cell att-name-td group sticky left-0 sm:left-[36px] z-20 bg-white hover:bg-indigo-50/60 px-1.5 sm:px-2 border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] cursor-pointer">
                                                 <div class="flex items-center justify-between gap-1">
-                                                    <span class="font-black text-slate-800 leading-tight truncate max-w-[144px]" title="${window.escAttr(emp.name)}">${window.esc(emp.name)}</span>
+                                                    <div class="min-w-0">
+                                                        <div class="font-black text-slate-800 leading-tight truncate max-w-[86px] sm:max-w-[144px]" title="${window.escAttr(emp.name)}">${window.esc(emp.name)}</div>
+                                                        <div class="sm:hidden flex items-center gap-1 mt-0.5 text-[8.5px] font-bold text-slate-500 leading-none truncate">
+                                                            <span class="px-1 py-[1px] rounded border ${meta.pillCls}">${window.esc(meta.short || emp.dept)}</span>
+                                                            ${emp.empNo ? `<span class="font-mono">${window.esc(emp.empNo)}</span>` : ''}
+                                                        </div>
+                                                    </div>
                                                     <button type="button" onclick="window.attDeleteEmployee(${eIdx}, event)" title="刪除此人員"
                                                         class="opacity-0 group-hover:opacity-100 focus:opacity-100 shrink-0 w-4 h-4 rounded-full bg-rose-100 hover:bg-rose-500 text-rose-600 hover:text-white text-[10px] font-black leading-none flex items-center justify-center transition-all">×</button>
                                                 </div>
                                             </td>
-                                            <td class="att-meta-cell px-1 text-center border-r border-slate-200 whitespace-nowrap">
+                                            <td class="hidden sm:table-cell att-meta-cell px-1 text-center border-r border-slate-200 whitespace-nowrap">
                                                 <span class="px-1 py-0 rounded-md border font-black ${meta.pillCls}">${window.esc(emp.dept)}</span>
                                             </td>
                                             <td onclick="window.startAttendanceInlineMetaEdit(this, ${eIdx}, 'empNo')" title="點擊直接修改員工編號"
-                                                class="att-meta-cell px-1 text-center font-sans tabular-nums font-bold text-slate-600 hover:bg-indigo-50/60 border-r border-slate-200 whitespace-nowrap cursor-pointer">${window.esc(emp.empNo || '-')}</td>
+                                                class="hidden sm:table-cell att-meta-cell px-1 text-center font-sans tabular-nums font-bold text-slate-600 hover:bg-indigo-50/60 border-r border-slate-200 whitespace-nowrap cursor-pointer">${window.esc(emp.empNo || '-')}</td>
                                             ${visibleDays.map(({ dIdx }) => {
                                                 const cm = analysis.cellMeta[`${eIdx}_${dIdx}`] || { punches: [], rawText: '', isMissing: false, isLate: false, lateItems: [] };
                                                 const showMissCls = ui.markMissing && cm.isMissing;
@@ -2109,10 +2289,13 @@
                                         const meta = ATT_DEPT_META[dk];
                                         return `
                                         <tr class="border-b border-[#d6cfc0]">
-                                            <td colspan="4" class="sticky left-0 z-40 bg-[#f4f1ea] py-1.5 px-2.5 font-black text-[10.5px] text-slate-700 border-r border-[#cfc6b4] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                                            <td colspan="4" class="hidden sm:table-cell sticky left-0 z-40 bg-[#f4f1ea] py-1.5 px-2.5 font-black text-[10.5px] text-slate-700 border-r border-[#cfc6b4] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                                                 <div class="flex items-center gap-1.5">
                                                     <span class="px-1.5 py-0.5 rounded border ${meta.pillCls}">${meta.label}</span>
                                                 </div>
+                                            </td>
+                                            <td class="sm:hidden att-foot-label-td sticky left-0 z-40 bg-[#f4f1ea] py-1 px-1.5 font-black text-[10px] text-slate-700 border-r border-[#cfc6b4] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                                                <span class="px-1 py-0.5 rounded border ${meta.pillCls}">${meta.short || meta.label}</span>
                                             </td>
                                             ${visibleDays.map(({ dIdx, st }) => {
                                                 if (!st.hasData) return `<td class="py-1 px-1 text-center text-slate-300 bg-[#f8f6f0] border-r border-[#e0d9cc] text-[10px]">-</td>`;
@@ -2169,7 +2352,6 @@
                         <div class="min-w-0">
                             <div class="flex items-center gap-2">
                                 <h2 class="text-sm sm:text-base font-black text-slate-800 tracking-wide truncate">打卡出勤計算</h2>
-                                <span class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-black text-emerald-700">🔒 端對端加密同步</span>
                             </div>
                             ${ds ? `<div class="text-[10px] font-bold text-slate-400 truncate">${window.esc(ds.fileName || activeMK)} · 共 ${ds.employees.length} 位有打卡人員</div>` : ''}
                         </div>
@@ -2191,11 +2373,29 @@
                         </label>
 
                         ${ds ? `
-                        <button type="button" onclick="window.exportAttendanceLateExcel()" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 shadow-xs active:scale-95 transition-all">
-                            <i data-lucide="download" class="w-3.5 h-3.5"></i>
-                            <span class="hidden sm:inline">導出遲到名單</span>
-                            <span class="sm:hidden">導出</span>
-                        </button>` : ''}
+                        <div id="attExportMenuWrap" class="relative">
+                            <button type="button" onclick="window.toggleAttendanceExportMenu(event)" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1 shadow-xs active:scale-95 transition-all">
+                                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                                <span>導出</span>
+                                <i data-lucide="chevron-down" class="w-3 h-3 opacity-85"></i>
+                            </button>
+                            <div id="attExportDropdown" class="hidden absolute right-0 mt-1.5 w-44 bg-white rounded-2xl shadow-xl border border-slate-200 p-1.5 z-[10090] space-y-1">
+                                <button type="button" onclick="document.getElementById('attExportDropdown')?.classList.add('hidden'); window.exportAttendanceLateExcel();" class="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-left text-xs font-black text-rose-700 hover:bg-rose-50 transition-colors">
+                                    <i data-lucide="clock-alert" class="w-3.5 h-3.5 text-rose-500 shrink-0"></i>
+                                    <div>
+                                        <div>導出遲到</div>
+                                        <div class="text-[9.5px] font-bold text-slate-400">異常情況記錄表</div>
+                                    </div>
+                                </button>
+                                <button type="button" onclick="document.getElementById('attExportDropdown')?.classList.add('hidden'); window.exportAttendancePunchSheetExcel();" class="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-left text-xs font-black text-emerald-700 hover:bg-emerald-50 transition-colors">
+                                    <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i>
+                                    <div>
+                                        <div>導出打卡表</div>
+                                        <div class="text-[9.5px] font-bold text-slate-400">考勤機標準格式</div>
+                                    </div>
+                                </button>
+                            </div>
+                        </div>` : ''}
 
                         <button type="button" onclick="window.closeAttendanceModal()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-black active:scale-95 transition-all">關閉</button>
                     </div>
@@ -2206,7 +2406,40 @@
             const nextScrollEl = document.getElementById('attMainScrollArea');
             if (nextScrollEl && prevScrollTop > 0) nextScrollEl.scrollTop = prevScrollTop;
             const nextTableEl = document.getElementById('attTableScrollWrap');
-            if (nextTableEl && prevTableLeft > 0) nextTableEl.scrollLeft = prevTableLeft;
+            if (nextTableEl) {
+                if (prevTableLeft > 0) nextTableEl.scrollLeft = prevTableLeft;
+                // 手機雙指捏合平滑縮放（與排班表一致）
+                if (!nextTableEl._attPinchBound) {
+                    nextTableEl._attPinchBound = true;
+                    let pinchStartDist = 0;
+                    let pinchStartZoom = 0.85;
+                    let pinchRaf = 0;
+                    let pendingZoom = 0.85;
+                    const getDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+                    nextTableEl.addEventListener('touchstart', (e) => {
+                        if (window.innerWidth >= 640) return;
+                        if (e.touches && e.touches.length === 2) {
+                            pinchStartDist = Math.max(10, getDist(e.touches[0], e.touches[1]));
+                            pinchStartZoom = Number(window._attUI.mobileZoom) || 0.85;
+                        }
+                    }, { passive: true });
+                    nextTableEl.addEventListener('touchmove', (e) => {
+                        if (window.innerWidth >= 640 || !pinchStartDist || !e.touches || e.touches.length !== 2) return;
+                        if (e.cancelable) e.preventDefault();
+                        const ratio = getDist(e.touches[0], e.touches[1]) / pinchStartDist;
+                        pendingZoom = Math.max(0.65, Math.min(1.45, Math.round(pinchStartZoom * ratio * 20) / 20));
+                        if (!pinchRaf) {
+                            pinchRaf = requestAnimationFrame(() => {
+                                pinchRaf = 0;
+                                window.attAdjustMobileZoom(0, pendingZoom);
+                            });
+                        }
+                    }, { passive: false });
+                    const endPinch = () => { pinchStartDist = 0; };
+                    nextTableEl.addEventListener('touchend', endPinch, { passive: true });
+                    nextTableEl.addEventListener('touchcancel', endPinch, { passive: true });
+                }
+            }
             if (wasSearchFocused) {
                 const nextSearchInp = document.getElementById('attSearchInput');
                 if (nextSearchInp) {

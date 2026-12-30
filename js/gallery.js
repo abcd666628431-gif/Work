@@ -3190,18 +3190,16 @@ window.exportGalleryExcelCSV = async () => {
             const collapseBtn = $('gallerySidebarCollapseBtn');
             if (!wrapper) return;
 
-            const isClosed = wrapper.classList.contains('w-0');
+            const isClosed = wrapper.classList.contains('hidden');
             const shouldOpen = forceState !== undefined ? forceState : isClosed;
 
             if (shouldOpen) {
                 if (strip) strip.classList.add('hidden');
-                wrapper.classList.remove('w-0');
-                wrapper.classList.add('w-[75px]');
+                wrapper.classList.remove('hidden');
                 if (collapseBtn) collapseBtn.classList.replace('hidden', 'flex');
             } else {
                 if (collapseBtn) collapseBtn.classList.replace('flex', 'hidden');
-                wrapper.classList.remove('w-[75px]');
-                wrapper.classList.add('w-0');
+                wrapper.classList.add('hidden');
                 if (strip) strip.classList.remove('hidden');
             }
         };
