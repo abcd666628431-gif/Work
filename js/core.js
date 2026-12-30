@@ -146,11 +146,8 @@ const parts = [];
 
             collect('math', () => `${Math.tan(-1e300)}|${Math.sinh(1)}|${Math.acos(0.5)}`);
 
-            collect('media', () => {
-                const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'D' : 'L';
-                const motion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'R' : 'N';
-                return `${dark}${motion}`;
-            });
+            // 不把會隨日落自動切換的 prefers-color-scheme（深色模式）與動態偏好納入硬體指紋，避免手機換色瞬間拔除實名與圖庫權限
+            collect('media', () => 'stable');
 
             collect('codecs', () => {
                 const v = document.createElement('video');
@@ -327,6 +324,7 @@ const parts = [];
                 userTag.innerText = sysUserName;
                 userTag.style.color = sysUserColor;
             }
+            window.updateHeaderUserNameUI?.();
             window.applyCsMapAccessPolicy?.();
 
             if (typeof idbSet === 'function') {
@@ -883,9 +881,7 @@ const LOG_KEEP_MS = 5 * 24 * 60 * 60 * 1000;
                 else expired.push(l);
             });
             galleryLogsStore = kept;
-            try {
-                localStorage.setItem('work_cache_gallery_logs_5d', JSON.stringify(kept));
-            } catch (e) {
+            if (!safeSetLocal('work_cache_gallery_logs_5d', kept)) {
                 if (typeof idbSet === 'function') idbSet('work_cache_gallery_logs_5d', kept).catch(err => console.error('IDB 日誌快取寫入失敗:', err));
             }
             // 安全防護：僅允許已解鎖管理員於真實時鐘下清理雲端過期日誌，避免非管理員透過改系統時間清空稽核紀錄
@@ -893,9 +889,11 @@ const LOG_KEEP_MS = 5 * 24 * 60 * 60 * 1000;
                 && !!window.isAdminUnlocked?.()
                 && (typeof window.isUsingRealClockForPrune !== 'function' || window.isUsingRealClockForPrune());
             if (canDeleteCloudLogs && currentUser && db && expired.length > 0) {
-                for (let i = 0; i < expired.length; i += 450) {
+                const safeDeleteCutoff = (window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now()) - LOG_KEEP_MS - 120000;
+                const safeExpired = expired.filter(l => l.id && (Number(l.timestamp) || 0) < safeDeleteCutoff);
+                for (let i = 0; i < safeExpired.length; i += 450) {
                     const batch = writeBatch(db);
-                    expired.slice(i, i + 450).forEach(l => {
+                    safeExpired.slice(i, i + 450).forEach(l => {
                         if (l.id) batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_logs', l.id));
                     });
                     await batch.commit().catch(err => console.error('清除雲端逾 5 日日誌失敗:', err));
@@ -942,29 +940,44 @@ const _saveLogQueue = () => {
             if (!action) return null;
             const isSystemArchive = (action === '每日歸檔' && raw.user === '系統自動' && raw.deviceId === 'system');
             const verifiedName = window.getCurrentVerifiedUser?.() || sysUserName || '未知';
+            const nowAligned = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
             const ts = Number(raw.timestamp);
-            const safeTs = (Number.isFinite(ts) && ts > 0 && ts <= Date.now() + 300000) ? ts : Date.now();
+            // 超過 5 天保留窗的過期日誌直接跳過，避免撞規則卡死佇列隊頭
+            if (Number.isFinite(ts) && ts > 0 && ts < (nowAligned - LOG_KEEP_MS + 60000)) return null;
+            const safeTs = (Number.isFinite(ts) && ts > 0 && ts <= nowAligned + 300000) ? ts : nowAligned;
             return {
                 timestamp: safeTs,
                 user: isSystemArchive ? '系統自動' : String(verifiedName).slice(0, 40),
                 color: isSystemArchive ? '#64748b' : (/^#[0-9a-fA-F]{3,8}$/.test(String(sysUserColor || '')) ? sysUserColor : '#38bdf8'),
-                deviceId: isSystemArchive ? 'system' : String(window.clientDeviceId || clientDeviceId || ''),
-                sessionId: String(clientSessionId || ''),
+                deviceId: isSystemArchive ? 'system' : String(window.clientDeviceId || clientDeviceId || '').slice(0, 120),
+                sessionId: String(clientSessionId || '').slice(0, 120),
                 action,
                 targetName: String(raw.targetName || '無標題').slice(0, 120),
                 detail: String(raw.detail || '').slice(0, 300)
             };
         };
         window.flushPendingGalleryLogs = async () => {
-            if (!currentUser || !db || window._isFlushingGalleryLogs) return;
+            if (!currentUser || !db || !navigator.onLine || window._isFlushingGalleryLogs) return;
             window._isFlushingGalleryLogs = true;
             try {
                 const q = _logQueue();
-                while (q.length) {
+                while (q.length && navigator.onLine) {
                     const nextItem = q[0];
                     const cleanEntry = _sanitizeLogEntryForWrite(nextItem);
                     if (cleanEntry) {
-                        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'gallery_logs'), cleanEntry);
+                        const docId = (typeof nextItem._logId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(nextItem._logId))
+                            ? nextItem._logId
+                            : `log_${cleanEntry.timestamp}_${Math.random().toString(36).slice(2, 10)}`;
+                        try {
+                            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_logs', docId), cleanEntry);
+                        } catch (itemErr) {
+                            const code = String(itemErr?.code || '');
+                            if (code === 'permission-denied' || code === 'invalid-argument') {
+                                console.warn('略過異常操作日誌條目：', code, cleanEntry.action);
+                            } else {
+                                throw itemErr;
+                            }
+                        }
                     }
                     if (q[0] === nextItem) q.shift();
                     _saveLogQueue();
@@ -978,27 +991,37 @@ const _saveLogQueue = () => {
         window.writeGalleryLog = async (action, targetName, detail = '', customUser = null, customColor = null) => {
             const allowSystemTag = (customUser === '系統自動' && String(action || '').trim() === '每日歸檔');
             const verifiedName = window.getCurrentVerifiedUser?.() || sysUserName || '未知';
+            const nowAligned = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
+            const safeColorRaw = allowSystemTag ? (customColor || '#64748b') : sysUserColor;
+            const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(String(safeColorRaw || '')) ? String(safeColorRaw) : '#38bdf8';
+            const logDocId = `log_${nowAligned}_${Math.random().toString(36).slice(2, 10)}`;
             const entry = {
-                timestamp: Date.now(),
+                timestamp: nowAligned,
                 user: allowSystemTag ? '系統自動' : String(verifiedName).slice(0, 40),
-                color: allowSystemTag ? (customColor || '#64748b') : sysUserColor,
-                deviceId: allowSystemTag ? 'system' : (window.clientDeviceId || clientDeviceId),
-                sessionId: clientSessionId,
+                color: safeColor,
+                deviceId: allowSystemTag ? 'system' : String(window.clientDeviceId || clientDeviceId || '').slice(0, 120),
+                sessionId: String(clientSessionId || '').slice(0, 120),
                 action: String(action || '').trim().slice(0, 60),
                 targetName: String(targetName || '無標題').slice(0, 120),
                 detail: String(detail || '').slice(0, 300)
             };
             if (!entry.action) return;
-            if (!navigator.onLine || !currentUser || !db) { _logQueue().push(entry); _saveLogQueue(); return; }
+            if (!navigator.onLine || !currentUser || !db) { _logQueue().push({ ...entry, _logId: logDocId }); _saveLogQueue(); return; }
+            let timer;
             try {
                 await Promise.race([
-                    addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'gallery_logs'), entry),
-                    new Promise((_, rej) => setTimeout(() => rej(new Error('log-timeout-8s')), 8000))
+                    setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_logs', logDocId), entry),
+                    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('log-timeout-8s')), 8000); })
                 ]);
             } catch (e) {
-                console.error('日誌寫入失敗或逾時，已排入補傳佇列：', e);
-                _logQueue().push(entry);
-                _saveLogQueue();
+                const code = String(e?.code || '');
+                if (code !== 'permission-denied' && code !== 'invalid-argument') {
+                    console.error('日誌寫入失敗或逾時，已排入補傳佇列：', e);
+                    _logQueue().push({ ...entry, _logId: logDocId });
+                    _saveLogQueue();
+                }
+            } finally {
+                clearTimeout(timer);
             }
         };
 
@@ -1845,6 +1868,7 @@ if (localStorage.getItem('work_last_ls_purge_day') !== new Date().toISOString().
             return `${s.length}_${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
         };
         const _safeLocalHashMap = new Map();
+        window._clearSafeLocalHash = (k) => { if (k) _safeLocalHashMap.delete(k); else _safeLocalHashMap.clear(); };
 
         const safeSetLocal = (k, d) => {
             if (k === 'market_reports_all_data') {
@@ -1855,10 +1879,15 @@ if (localStorage.getItem('work_last_ls_purge_day') !== new Date().toISOString().
             const slimData = window.shrinkDataForLocalStorage(k, d);
             const jsonStr = JSON.stringify(slimData);
             const hash = _fastFpHash(jsonStr);
-            if (_safeLocalHashMap.get(k) === hash) return true;
+            let existingRaw = null;
+            try { existingRaw = localStorage.getItem(k); } catch (_) {}
+            if (existingRaw !== null && _safeLocalHashMap.get(k) === hash) return true;
             try {
                 localStorage.setItem(k, jsonStr);
                 _safeLocalHashMap.set(k, hash);
+                if (typeof idbDel === 'function' && k.startsWith('work_pending_')) {
+                    idbDel(`ls_backup_${k}`).catch(() => {});
+                }
                 return true;
             } catch (e) {
                 window.purgeObsoleteLocalStorage(true);
@@ -1870,7 +1899,7 @@ if (localStorage.getItem('work_last_ls_purge_day') !== new Date().toISOString().
                 } catch (retryErr) {
                     try {
                         ['work_cache_patrol_history', 'work_cache_cs_multiday_schedules', 'work_cache_clean_multiday_schedules', 'work_cache_member_profiles'].forEach(ck => {
-                            if (ck !== k) localStorage.removeItem(ck);
+                            if (ck !== k) { localStorage.removeItem(ck); _safeLocalHashMap.delete(ck); }
                         });
                         localStorage.setItem(k, jsonStr);
                         _safeLocalHashMap.set(k, hash);
@@ -1927,7 +1956,7 @@ window.isRestoreItemExpired = (it) => {
                 return 0;
             };
             const idMatch = String(it.id || '').match(/img_(\d{13})/);
-            const ts = parseTs(it.createdAt) || parseTs(it.deletedAt) || parseTs(it.archivedAt) || (idMatch ? Number(idMatch[1]) : 0);
+            const ts = parseTs(it.deletedAt) || parseTs(it.archivedAt) || parseTs(it.createdAt) || (idMatch ? Number(idMatch[1]) : 0);
             if (!ts) return true;
             const itemDateStr = window.formatDateStrHK ? window.formatDateStrHK(ts) : new Date(ts + 8 * 3600000).toISOString().slice(0, 10);
             return itemDateStr < window.getRestoreCutoffDateStr();
@@ -1943,12 +1972,13 @@ window.isRestoreItemExpired = (it) => {
                 && (typeof window.isUsingRealClockForPrune !== 'function' || window.isUsingRealClockForPrune());
             if (canDeleteCloudRestore && currentUser && db && navigator.onLine) {
                 try {
-                    for (let i = 0; i < expired.length; i += 80) {
+                    // 每次僅刪 5 張（<=10 次規則 parent 查詢且 <=30 筆寫入），避免突破 Firestore 單批 20 次規則查詢上限
+                    for (let i = 0; i < expired.length; i += 5) {
                         const batch = writeBatch(db);
-                        expired.slice(i, i + 80).forEach(it => {
+                        expired.slice(i, i + 5).forEach(it => {
                             const idStr = String(it.id);
                             batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr));
-                            const chunkCount = Number(it.chunkCount) || 0;
+                            const chunkCount = Math.max(4, Number(it.chunkCount) || 4);
                             for (let p = 0; p < chunkCount; p++) {
                                 batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr, 'chunks', `part_${p}`));
                             }
@@ -1982,7 +2012,8 @@ const expiredIds = new Set(expired.map(it => String(it.id)));
             return true;
         };
 
-        const saveGalleryItemsSafe = async (items) => {
+        let _saveGalleryItemsLock = Promise.resolve();
+        const saveGalleryItemsSafe = (items) => {
             const cleanList = (items || [])
                 .filter(it => !window.isRestoreItemExpired(it))
                 .map(it => {
@@ -1991,18 +2022,29 @@ const expiredIds = new Set(expired.map(it => String(it.id)));
                     delete copy.chunks;
                     return copy;
                 });
-            localStorage.removeItem('work_cache_gallery_items');
-            try {
-                await idbSet('app_gallery_metadata_list', cleanList);
-                await idbSet('app_restore_list_5d_cache', cleanList.filter(it => it.isDeleted));
-                try { localStorage.setItem('work_gallery_sync_ping', String(Date.now())); } catch (err) {}
-            } catch (e) {
-                console.error('圖庫清單寫入 IndexedDB 失敗：', e);
-                if (!window._idbWarned) {
-                    window._idbWarned = true;
-                    window.showToast('⚠️ 本機圖庫索引寫入失敗，請檢查瀏覽器儲存空間', true);
+            _saveGalleryItemsLock = _saveGalleryItemsLock.then(async () => {
+                try {
+                    await idbSet('app_gallery_metadata_list', cleanList);
+                    await idbSet('app_restore_list_5d_cache', cleanList.filter(it => it.isDeleted));
+                    try { localStorage.removeItem('work_cache_gallery_items'); } catch (_) {}
+                    try { localStorage.setItem('work_gallery_sync_ping', String(Date.now())); } catch (err) {}
+                } catch (e) {
+                    console.error('圖庫清單寫入 IndexedDB 失敗：', e);
+                    if (!window._idbRetryGcDone && typeof window.cleanupOrphanedGalleryIdbCache === 'function') {
+                        window._idbRetryGcDone = true;
+                        try {
+                            await window.cleanupOrphanedGalleryIdbCache(true);
+                            await idbSet('app_gallery_metadata_list', cleanList);
+                            return;
+                        } catch (_) {}
+                    }
+                    if (!window._idbWarned) {
+                        window._idbWarned = true;
+                        window.showToast('⚠️ 本機圖庫索引寫入失敗，請檢查瀏覽器儲存空間', true);
+                    }
                 }
-            }
+            });
+            return _saveGalleryItemsLock;
         };
 
         const cfgDoc = (key) => doc(db, 'artifacts', appId, 'public', 'data', 'config', key);
@@ -2075,6 +2117,7 @@ const expiredIds = new Set(expired.map(it => String(it.id)));
         };
         window._flushSyncQueue = async (forceNow = false) => {
             if (!navigator.onLine || !currentUser || !db || !window._syncQueue.length || window._isFlushingSyncQueue) return;
+            if (!window.isAdminUnlocked?.() && !window._userAccessCloudLoaded && !getLocal('work_cache_user_access_passwords', null)) return;
             if (!forceNow && window._syncQuotaBlockedUntil && Date.now() < window._syncQuotaBlockedUntil) return;
             window._isFlushingSyncQueue = true;
             try {
@@ -3123,16 +3166,42 @@ window.safeSetLocal = safeSetLocal;
                 });
             }
             const curTab = localStorage.getItem('activeTab') || 'gallery';
+            const hasVisibleMainPage = !!document.querySelector('main:not(.hidden)');
             if (eff[curTab] !== true) {
                 const firstVisible = tabOrderList.find(k => tabMetadataMap[k] && eff[k] === true);
                 if (typeof window.switchTab === 'function') {
                     window.switchTab(firstVisible || '__NO_ACCESS__');
                 }
+            } else if (!hasVisibleMainPage && typeof window.switchTab === 'function') {
+                window.switchTab(curTab);
             }
-            _purgeRevokedLocalSensitiveCaches(eff, window.canCurrentUserViewCsMap?.());
+            if (window._userAccessCloudLoaded && window._devicesCloudLoaded) {
+                _purgeRevokedLocalSensitiveCaches(eff, window.canCurrentUserViewCsMap?.());
+            }
+            if (window._userAccessCloudLoaded && window._syncQueue?.length > 0 && navigator.onLine) {
+                window._flushSyncQueue?.();
+            }
+            // 若啟動初期因權限未就緒導致待傳相片佇列被略過，權限開放為 gallery=true 後立即補啟上傳
+            if (eff.gallery === true && navigator.onLine && (window._uploadQueue || []).some(q => q && !q._uploadFailed) && !window.isUploading) {
+                window.resumeBatchUploadQueue?.();
+            }
+        };
+
+        window.updateHeaderUserNameUI = () => {
+            const nameEl = document.getElementById('headerUserNameText');
+            const dotEl = document.getElementById('headerUserColorDot');
+            const badgeEl = document.getElementById('headerUserNameBadge');
+            if (!nameEl) return;
+            const verified = typeof window.getCurrentVerifiedUser === 'function' ? window.getCurrentVerifiedUser() : '';
+            const displayName = (verified || (typeof sysUserName !== 'undefined' ? sysUserName : '') || '訪客').trim();
+            const color = (typeof sysUserColor !== 'undefined' && /^#[0-9a-fA-F]{3,8}$/.test(String(sysUserColor))) ? sysUserColor : '#38bdf8';
+            nameEl.textContent = displayName;
+            if (dotEl) dotEl.style.backgroundColor = color;
+            if (badgeEl) badgeEl.title = `目前使用者：${displayName}`;
         };
 
         window.applyCsMapAccessPolicy = () => {
+            window.updateHeaderUserNameUI?.();
             const allowed = window.canCurrentUserViewCsMap();
             const roleBtn = document.getElementById('mapRoleToggleBtn');
             if (roleBtn) roleBtn.classList.toggle('hidden', !allowed);
@@ -4032,6 +4101,9 @@ window.safeSetLocal = safeSetLocal;
                     req.onblocked = () => reject(new Error('IndexedDB 被其他分頁阻擋'));
                     req.onsuccess = () => {
                         const instance = req.result;
+                        instance.onclose = () => {
+                            _idbInstancePromise = null;
+                        };
                         instance.onversionchange = () => {
                             instance.close();
                             _idbInstancePromise = null;
@@ -4048,72 +4120,81 @@ window.safeSetLocal = safeSetLocal;
             return _idbInstancePromise;
         };
 
-        const idbSet = async (key, val) => {
-            const dbInstance = await openIDB();
-            return new Promise((resolve, reject) => {
-                const tx = dbInstance.transaction(IDB_STORE, 'readwrite');
-                tx.objectStore(IDB_STORE).put(val, key);
-                tx.oncomplete = () => resolve(true);
-                tx.onerror = () => reject(tx.error || new Error(`IndexedDB 寫入失敗：${key}`));
-                tx.onabort = () => reject(tx.error || new Error(`IndexedDB 寫入中止：${key}`));
-            });
+        const _runIdbOpWithReconnect = async (opFn) => {
+            try {
+                const dbInstance = await openIDB();
+                return await opFn(dbInstance);
+            } catch (err) {
+                const name = String(err?.name || '');
+                const msg = String(err?.message || '');
+                if (name === 'InvalidStateError' || /closing|closed|database connection is closing/i.test(msg)) {
+                    _idbInstancePromise = null;
+                    const freshDb = await openIDB();
+                    return await opFn(freshDb);
+                }
+                throw err;
+            }
         };
-        const idbSetMany = async (entries) => {
-            if (!Array.isArray(entries) || !entries.length) return true;
-            const dbInstance = await openIDB();
-            return new Promise((resolve, reject) => {
+
+        const idbSet = (key, val) => _runIdbOpWithReconnect((dbInstance) => new Promise((resolve, reject) => {
+            const tx = dbInstance.transaction(IDB_STORE, 'readwrite');
+            tx.objectStore(IDB_STORE).put(val, key);
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => reject(tx.error || new Error(`IndexedDB 寫入失敗：${key}`));
+            tx.onabort = () => reject(tx.error || new Error(`IndexedDB 寫入中止：${key}`));
+        }));
+        const idbSetMany = (entries) => {
+            if (!Array.isArray(entries) || !entries.length) return Promise.resolve(true);
+            return _runIdbOpWithReconnect((dbInstance) => new Promise((resolve, reject) => {
                 const tx = dbInstance.transaction(IDB_STORE, 'readwrite');
                 const store = tx.objectStore(IDB_STORE);
                 entries.forEach(([k, v]) => { if (k && v !== undefined) store.put(v, k); });
                 tx.oncomplete = () => resolve(true);
                 tx.onerror = () => reject(tx.error || new Error('IndexedDB 批次寫入失敗'));
                 tx.onabort = () => reject(tx.error || new Error('IndexedDB 批次寫入中止'));
-            });
+            }));
         };
-        const idbGet = async (key) => {
-            const dbInstance = await openIDB();
-            return new Promise((resolve, reject) => {
-                const tx = dbInstance.transaction(IDB_STORE, 'readonly');
-                const req = tx.objectStore(IDB_STORE).get(key);
-                req.onsuccess = () => resolve(req.result);
-                req.onerror = () => reject(req.error || new Error(`IndexedDB 讀取失敗：${key}`));
-                tx.onabort = () => reject(tx.error || new Error(`IndexedDB 讀取中止：${key}`));
-            });
-        };
-        const idbDel = async (key) => {
-            const dbInstance = await openIDB();
-            return new Promise((resolve, reject) => {
-                const tx = dbInstance.transaction(IDB_STORE, 'readwrite');
-                tx.objectStore(IDB_STORE).delete(key);
-                tx.oncomplete = () => resolve(true);
-                tx.onerror = () => reject(tx.error || new Error(`IndexedDB 刪除失敗：${key}`));
-                tx.onabort = () => reject(tx.error || new Error(`IndexedDB 刪除中止：${key}`));
-            });
-        };
-        const idbGetAllKeys = async () => {
-            const dbInstance = await openIDB();
-            return new Promise((resolve, reject) => {
-                const tx = dbInstance.transaction(IDB_STORE, 'readonly');
-                const req = tx.objectStore(IDB_STORE).getAllKeys();
-                req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
-                req.onerror = () => reject(req.error || new Error('IndexedDB 讀取鍵值清單失敗'));
-                tx.onabort = () => reject(tx.error || new Error('IndexedDB 讀取鍵值清單中止'));
-            });
-        };
+        const idbGet = (key) => _runIdbOpWithReconnect((dbInstance) => new Promise((resolve, reject) => {
+            const tx = dbInstance.transaction(IDB_STORE, 'readonly');
+            const req = tx.objectStore(IDB_STORE).get(key);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error(`IndexedDB 讀取失敗：${key}`));
+            tx.onabort = () => reject(tx.error || new Error(`IndexedDB 讀取中止：${key}`));
+        }));
+        const idbDel = (key) => _runIdbOpWithReconnect((dbInstance) => new Promise((resolve, reject) => {
+            const tx = dbInstance.transaction(IDB_STORE, 'readwrite');
+            tx.objectStore(IDB_STORE).delete(key);
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => reject(tx.error || new Error(`IndexedDB 刪除失敗：${key}`));
+            tx.onabort = () => reject(tx.error || new Error(`IndexedDB 刪除中止：${key}`));
+        }));
+        const idbGetAllKeys = () => _runIdbOpWithReconnect((dbInstance) => new Promise((resolve, reject) => {
+            const tx = dbInstance.transaction(IDB_STORE, 'readonly');
+            const req = tx.objectStore(IDB_STORE).getAllKeys();
+            req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+            req.onerror = () => reject(req.error || new Error('IndexedDB 讀取鍵值清單失敗'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB 讀取鍵值清單中止'));
+        }));
         window.cleanupOrphanedGalleryIdbCache = async (force = false) => {
             try {
-                if (!window._galleryCloudLoaded || !navigator.onLine) return 0;
+                if (!window._galleryCloudLoaded || window._galleryLastSnapshotFromCache || !navigator.onLine) return 0;
                 const lastRun = Number(localStorage.getItem('work_last_idb_gc_ts') || 0);
                 if (!force && (Date.now() - lastRun) < 12 * 3600 * 1000) return 0;
                 localStorage.setItem('work_last_idb_gc_ts', String(Date.now()));
 
-                const keepVerMap = new Map();
+                const keepVerSetById = new Map();
+                const addKeepVer = (idStr, ver) => {
+                    if (!idStr) return;
+                    if (!keepVerSetById.has(idStr)) keepVerSetById.set(idStr, new Set());
+                    if (ver !== undefined && ver !== null && String(ver)) keepVerSetById.get(idStr).add(String(ver));
+                };
                 (galleryItems || []).forEach(it => {
                     if (!it?.id) return;
                     const idStr = String(it.id);
-                    keepVerMap.set(idStr, String(window.getGalleryImgVer ? window.getGalleryImgVer(it) : (it.imgVersion || it.createdAt || 0)));
+                    const ver = window.getGalleryImgVer ? window.getGalleryImgVer(it) : (it.imgVersion || it.createdAt || 0);
+                    addKeepVer(idStr, ver);
                 });
-                const protectedIds = new Set(keepVerMap.keys());
+                const protectedIds = new Set(keepVerSetById.keys());
                 const pendingSources = [
                     ...(window._uploadQueue || []),
                     ...(window.pendingUploadImages || []),
@@ -4121,8 +4202,14 @@ window.safeSetLocal = safeSetLocal;
                 ];
                 pendingSources.forEach(q => {
                     const qid = String(q?.tempId || q?.id || '');
-                    if (qid) protectedIds.add(qid);
+                    if (!qid) return;
+                    protectedIds.add(qid);
+                    const qVer = window.getGalleryImgVer ? window.getGalleryImgVer(q) : (q.imgVersion || q.createdAt || 0);
+                    addKeepVer(qid, qVer);
                 });
+                if (window._recentlyUploadedIds instanceof Map) {
+                    window._recentlyUploadedIds.forEach((_, k) => { if (k) protectedIds.add(String(k)); });
+                }
 
                 const allKeys = await idbGetAllKeys();
                 const toDelete = [];
@@ -4135,7 +4222,7 @@ window.safeSetLocal = safeSetLocal;
                     const verStr = vIdx > 0 ? body.slice(vIdx + 3) : '';
                     if (!protectedIds.has(baseId)) {
                         toDelete.push(k);
-                    } else if (verStr && keepVerMap.has(baseId) && verStr !== keepVerMap.get(baseId)) {
+                    } else if (verStr && keepVerSetById.has(baseId) && keepVerSetById.get(baseId).size > 0 && !keepVerSetById.get(baseId).has(verStr)) {
                         toDelete.push(k);
                     }
                 });
@@ -7176,13 +7263,39 @@ const modal = $('scheduleManageModal');
         window.isFastForwarding = false;
 
 
+        window._serverClockOffsetMs = 0;
+        window._serverClockSynced = false;
+        window.syncServerClockOnce = async (force = false) => {
+            if (!navigator.onLine || typeof fetch !== 'function' || location.protocol === 'file:') return;
+            const nowLocal = Date.now();
+            if (!force && window._lastClockSyncAttempt && (nowLocal - window._lastClockSyncAttempt) < 10 * 60 * 1000) return;
+            window._lastClockSyncAttempt = nowLocal;
+            try {
+                const t0 = Date.now();
+                const resp = await fetch(`index.html?_clk=${t0}`, { method: 'HEAD', cache: 'no-store' });
+                const dateHdr = resp.headers?.get?.('Date');
+                if (dateHdr) {
+                    const srvMs = Date.parse(dateHdr);
+                    const t1 = Date.now();
+                    if (Number.isFinite(srvMs) && srvMs > 1700000000000) {
+                        const rttHalf = Math.round((t1 - t0) / 2);
+                        const offset = (srvMs + rttHalf) - t1;
+                        window._serverClockOffsetMs = Math.abs(offset) > 3000 ? offset : 0;
+                        window._serverClockSynced = true;
+                    }
+                }
+            } catch (_) {}
+        };
+        window.getServerAlignedNowMs = () => Date.now() + (Number(window._serverClockOffsetMs) || 0);
+
         window.getRealNow = () => {
-            const now = new Date();
+            const alignedMs = window.getServerAlignedNowMs();
+            const now = new Date(alignedMs);
             const utcMs = now.getTime() + (now.getTimezoneOffset() * 60000);
             return new Date(utcMs + (8 * 3600000));
         };
 
-        window.getRealTimeTs = () => Date.now();
+        window.getRealTimeTs = () => window.getServerAlignedNowMs();
 
         window.getNow = () => {
             return new Date(window.getRealNow().getTime() + (Number(window.timeOffset) || 0));
@@ -7563,53 +7676,118 @@ window.addEventListener('storage', async (e) => {
                 try {
                     const latestList = await idbGet('app_gallery_metadata_list');
                     if (Array.isArray(latestList)) {
-                        galleryItems = latestList;
+                        const keepLocalIds = new Set((window._uploadQueue || []).map(q => String(q?.tempId || q?.id || '')).filter(Boolean));
+                        if (window._recentlyUploadedIds instanceof Map) {
+                            window._recentlyUploadedIds.forEach((_, k) => keepLocalIds.add(String(k)));
+                        }
+                        const merged = new Map();
+                        latestList.forEach(it => { if (it?.id) merged.set(String(it.id), it); });
+                        (galleryItems || []).forEach(it => {
+                            const idStr = String(it?.id || '');
+                            if (!idStr) return;
+                            const existing = merged.get(idStr);
+                            if (keepLocalIds.has(idStr) && (!existing || (it.updatedAt || 0) >= (existing.updatedAt || 0))) {
+                                merged.set(idStr, it);
+                            }
+                        });
+                        galleryItems = Array.from(merged.values()).sort((a, b) => (b.id || '').localeCompare(a.id || ''));
                         window._lastRenderFingerprint = '';
                         if (!$('galleryPage')?.classList.contains('hidden')) window.renderGallery();
                         window.renderDashboard?.();
                     }
                 } catch (err) {}
+            } else if (e.key) {
+                window._clearSafeLocalHash?.(e.key);
             }
         });
 
 window.addEventListener('online', () => {
             window._uploadRetryCount = 0;
             window._patrolRetryCount = 0;
+            window.syncServerClockOnce?.(true);
+            window.checkAppVersionUpdate?.(false);
+            if (!currentUser && auth) {
+                initAuth();
+            }
             const offlinePending = getLocal('work_pending_offline_uploads', []);
             if (offlinePending.length > 0) {
-                window.enqueueGalleryUploads(offlinePending);
+                window.enqueueGalleryUploads?.(offlinePending);
             }
-            const hasGalleryPending = (window._uploadQueue || []).length > 0;
+            if (Array.isArray(window._uploadQueue) && window._uploadQueue.length > 0) {
+                let revived = false;
+                window._uploadQueue = window._uploadQueue.map(q => {
+                    if (q && q._uploadFailed && q._uploadError !== 'permission-denied' && q._uploadError !== 'invalid-argument') {
+                        revived = true;
+                        return { ...q, _uploadFailed: false, _uploadError: '' };
+                    }
+                    return q;
+                });
+                if (revived) window.persistUploadQueueSafe?.();
+            }
+            const hasGalleryPending = (window._uploadQueue || []).some(q => q && !q._uploadFailed);
             const hasPatrolPending = window.getPendingPatrolCount && window.getPendingPatrolCount() > 0;
 
             if (hasGalleryPending || hasPatrolPending) {
                 window.showToast("🌐 網路已恢復，正在自動上傳離線資料...");
             }
-            if (hasGalleryPending) {
-                window.resumeBatchUploadQueue();
+            if (hasGalleryPending && currentUser) {
+                window.resumeBatchUploadQueue?.();
             }
             if (hasPatrolPending) {
                 window.resumePatrolUploadQueue(true);
             }
-window.flushPendingGalleryLogs?.();
+            window.flushPendingGalleryLogs?.();
             window.flushGalleryMetadataPatches?.();
             window.flushPendingTempSync?.();
             window._flushSyncQueue?.(true);
             window.retryMissingGalleryThumbs?.();
             const dot = $('connectionDot'), st = $('connectionStatus');
-            if (currentUser) {
+            if (currentUser && !window._gallerySnapshotDead) {
                 if (dot) { dot.classList.remove('bg-red-500', 'bg-amber-500'); dot.classList.add('bg-green-500'); }
                 if (st) st.textContent = '系統已連線並同步';
             }
             if (document.getElementById('connectionStatusModal')) window.measureCloudLatency?.();
         });
 
-        document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible' && navigator.onLine) {
-                if (window.getPendingPatrolCount && window.getPendingPatrolCount() > 0) {
-                    window.resumePatrolUploadQueue(true);
+        window.checkAppVersionUpdate = async (force = false) => {
+            if (!navigator.onLine || typeof fetch !== 'function' || location.protocol === 'file:' || !window.APP_BUILD_VERSION) return;
+            const nowTs = Date.now();
+            if (!force && window._lastVersionCheckTs && (nowTs - window._lastVersionCheckTs) < 10 * 60 * 1000) return;
+            window._lastVersionCheckTs = nowTs;
+            try {
+                const resp = await fetch(`index.html?_ver=${nowTs}`, { cache: 'no-store' });
+                if (!resp.ok) return;
+                const txt = await resp.text();
+                const m = txt.match(/APP_BUILD_VERSION\s*=\s*['"]([A-Za-z0-9_.-]+)['"]/);
+                if (m && m[1] && m[1] !== window.APP_BUILD_VERSION && !window._staleVersionNotified) {
+                    window._staleVersionNotified = true;
+                    window.showToast('🔄 偵測到新版網頁，建議重新整理以確保圖庫同步正常', true);
                 }
+            } catch (_) {}
+        };
+
+        const _onAppResumeSyncAll = (evt) => {
+            if (document.visibilityState === 'hidden') return;
+            if (!navigator.onLine) return;
+            window.syncServerClockOnce?.(false);
+            window.checkAppVersionUpdate?.(!!(evt && evt.persisted));
+            if (!currentUser && auth) {
+                initAuth();
             }
+            if (window.getPendingPatrolCount && window.getPendingPatrolCount() > 0) {
+                window.resumePatrolUploadQueue(true);
+            }
+            if (currentUser && (window._uploadQueue || []).some(q => q && !q._uploadFailed) && !window.isUploading) {
+                window._uploadRetryCount = 0;
+                window.resumeBatchUploadQueue?.();
+            }
+            window.flushPendingGalleryLogs?.();
+            window.flushGalleryMetadataPatches?.();
+            window._flushSyncQueue?.();
+        };
+        document.addEventListener('visibilitychange', _onAppResumeSyncAll);
+        window.addEventListener('pageshow', (e) => {
+            if (e && e.persisted) _onAppResumeSyncAll(e);
         });
 
 
@@ -7667,17 +7845,49 @@ window.flushPendingGalleryLogs?.();
 
             let idbGallery;
             let cachedRestore5d;
-            const [galRes, restRes] = await Promise.allSettled([
+            const [galRes, restRes, upBakRes, patchBakRes, logBakRes, logCacheBakRes] = await Promise.allSettled([
                 idbGet('app_gallery_metadata_list'),
-                idbGet('app_restore_list_5d_cache')
+                idbGet('app_restore_list_5d_cache'),
+                idbGet('ls_backup_work_pending_offline_uploads'),
+                idbGet('ls_backup_work_pending_gallery_patches'),
+                idbGet('_pending_gallery_logs_v1'),
+                idbGet('work_cache_gallery_logs_5d')
             ]);
+            if (upBakRes.status === 'fulfilled' && Array.isArray(upBakRes.value) && upBakRes.value.length > 0) {
+                window.enqueueGalleryUploads?.(upBakRes.value);
+            }
+            if (patchBakRes.status === 'fulfilled' && patchBakRes.value && typeof patchBakRes.value === 'object') {
+                const curPatches = getLocal('work_pending_gallery_patches', {});
+                const mergedPatches = { ...patchBakRes.value, ...(curPatches && typeof curPatches === 'object' ? curPatches : {}) };
+                safeSetLocal('work_pending_gallery_patches', mergedPatches);
+            }
+            if (logBakRes.status === 'fulfilled' && Array.isArray(logBakRes.value) && logBakRes.value.length > 0) {
+                const q = _logQueue();
+                const seen = new Set(q.map(x => `${x.timestamp}_${x.action}_${x.targetName}`));
+                logBakRes.value.forEach(x => {
+                    const sig = `${x?.timestamp}_${x?.action}_${x?.targetName}`;
+                    if (x && !seen.has(sig)) { q.push(x); seen.add(sig); }
+                });
+            }
+            if (logCacheBakRes.status === 'fulfilled' && Array.isArray(logCacheBakRes.value) && logCacheBakRes.value.length > galleryLogsStore.length) {
+                const cutoffLog = Date.now() - LOG_KEEP_MS;
+                galleryLogsStore = logCacheBakRes.value.filter(l => (Number(l?.timestamp) || 0) >= cutoffLog);
+            }
             if (galRes.status === 'fulfilled') {
                 idbGallery = galRes.value;
             } else {
                 console.error('讀取 IndexedDB 圖庫索引失敗，改讀 localStorage：', galRes.reason);
                 window.showToast('⚠️ 圖庫本機索引讀取失敗，暫以備用快取載入', true);
             }
-            galleryItems = Array.isArray(idbGallery) ? idbGallery : getLocal('work_cache_gallery_items', []);
+            const localSeed = Array.isArray(idbGallery) ? idbGallery : getLocal('work_cache_gallery_items', []);
+            if (window._galleryCloudLoaded && Array.isArray(galleryItems) && galleryItems.length > 0) {
+                const mergeSeed = new Map();
+                localSeed.forEach(x => { if (x?.id) mergeSeed.set(String(x.id), x); });
+                galleryItems.forEach(x => { if (x?.id) mergeSeed.set(String(x.id), x); });
+                galleryItems = Array.from(mergeSeed.values());
+            } else {
+                galleryItems = localSeed;
+            }
             if (restRes.status === 'fulfilled') {
                 cachedRestore5d = restRes.value;
                 if (Array.isArray(cachedRestore5d) && cachedRestore5d.length) {
@@ -7718,7 +7928,7 @@ function setupPureRealtimeSync() {
             }
 
             window.pingDeviceLastOnline = (force = false) => {
-                if (!db || !currentUser || !window.deviceHwKey || !window._hwSigVerified) return;
+                if (!db || !currentUser || !window.deviceHwKey || !window._hwSigVerified || !window._devicesCloudLoaded) return;
                 const now = Date.now();
                 const lastPing = Number(localStorage.getItem('work_last_online_ping_ts') || window._lastDeviceOnlinePingTs || 0);
                 if (!force && lastPing && (now - lastPing) < 4 * 3600000) return;
@@ -7847,13 +8057,25 @@ window._bindSyncFpMap = window._bindSyncFpMap || {};
             const bindSync = (key, localKey, onUpdate) => {
                 const startListen = () => {
                     onSnapshot(cfgDoc(key), (snap) => {
-                        if (!snap.exists()) return;
+                        if (!snap.exists()) {
+                            if (key === 'user_access_passwords') {
+                                window._userAccessCloudLoaded = true;
+                                window.applyCsMapAccessPolicy?.();
+                            }
+                            return;
+                        }
                         const data = snap.data();
                         const fp = _fastFpHash(JSON.stringify(data));
                         if (window._bindSyncFpMap[key] === fp) return;
                         window._bindSyncFpMap[key] = fp;
                         onUpdate(data);
-                    }, console.error);
+                    }, (err) => {
+                        console.error(err);
+                        if (key === 'user_access_passwords') {
+                            window._userAccessCloudLoaded = true;
+                            window.applyCsMapAccessPolicy?.();
+                        }
+                    });
                 };
                 if (IMMEDIATE_SYNC_KEYS.has(key) || window._deferredSyncFlushed) {
                     startListen();
@@ -8715,162 +8937,234 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
                 }
             });
 
-const galleryItemsQuery = query(
+            const galleryItemsQuery = query(
                 collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items'),
                 orderBy('id', 'desc'),
-                limit(400)
+                limit(600)
             );
             const _galleryRemoteMap = new Map();
+            window._galleryRemoteMetaMap = _galleryRemoteMap;
+            window._galleryConfirmedRemoteIds = window._galleryConfirmedRemoteIds || new Set();
+            window._galleryPendingWriteIds = window._galleryPendingWriteIds || new Set();
+            window._galleryLastSnapshotFromCache = true;
+            window._gallerySnapshotDead = false;
             let _gallerySnapshotInited = false;
             let _galleryIdbSaveTimer = null;
-            onSnapshot(galleryItemsQuery, (snap) => {
-                const changes = _gallerySnapshotInited && typeof snap.docChanges === 'function' ? snap.docChanges() : null;
-                if (changes && changes.length === 0) return;
+            let _galleryUnsub = null;
+            let _galleryResubDelayMs = 3000;
+            let _galleryResubTimer = null;
 
-                const currentLocalMap = new Map();
-                const currentLocalDeleted = new Map();
-                for (let i = 0; i < galleryItems.length; i++) {
-                    const it = galleryItems[i];
-                    if (!it?.id) continue;
-                    const idStr = String(it.id);
-                    currentLocalMap.set(idStr, it);
-                    if (it.isDeleted) currentLocalDeleted.set(idStr, it);
-                }
-
-                let newIncomingCount = 0;
-                window._notifiedPhotoIds = window._notifiedPhotoIds || new Set();
-
-                const processRemoteDoc = (d) => {
-                    const it = d.data();
-                    if (!it?.id) return;
-                    const idStr = String(it.id);
-
-                    if (it.isDeleted === true) {
-                        it.isDeleted = true;
-                        it.deletedAt = it.deletedAt || currentLocalDeleted.get(idStr)?.deletedAt || Date.now();
-                    } else if (it.isDeleted === false) {
-                        it.isDeleted = false;
-                        delete it.deletedAt;
-                    } else if (currentLocalDeleted.has(idStr)) {
-                        it.isDeleted = true;
-                        it.deletedAt = currentLocalDeleted.get(idStr)?.deletedAt || Date.now();
-                    } else {
-                        it.isDeleted = false;
-                    }
-
-                    const existingLocal = currentLocalMap.get(idStr);
-                    if (existingLocal && window.getGalleryImgVer(it) !== window.getGalleryImgVer(existingLocal)) {
-                        const oldVer = window.getGalleryImgVer(existingLocal);
-                        memoryImageCache.delete(`${idStr}_v_${oldVer}`);
-                        thumbImageCache.delete(`thumb_${idStr}_v_${oldVer}`);
-                        idbDel(`${idStr}_v_${oldVer}`).catch(() => {});
-                        idbDel(`thumb_${idStr}_v_${oldVer}`).catch(() => {});
-                    }
-
-                    const isBrandNew = (Date.now() - (it.createdAt || 0)) < 30000;
-                    const isNotMe = !it.sessionId || it.sessionId !== window.clientSessionId;
-                    const alreadyExistsLocally = currentLocalMap.has(idStr);
-
-                    if (isBrandNew && isNotMe && !alreadyExistsLocally && !it.isDeleted && !window._notifiedPhotoIds.has(idStr)) {
-                        window._notifiedPhotoIds.add(idStr);
-                        newIncomingCount++;
-                    }
-
-                    _galleryRemoteMap.set(idStr, it);
-                };
-
-                if (!_gallerySnapshotInited || !changes) {
-                    _galleryRemoteMap.clear();
-                    snap.docs.forEach(processRemoteDoc);
-                    _gallerySnapshotInited = true;
-                } else {
-                    for (let ci = 0; ci < changes.length; ci++) {
-                        const ch = changes[ci];
-                        if (ch.type === 'removed') {
-                            _galleryRemoteMap.delete(String(ch.doc.id));
-                        } else {
-                            processRemoteDoc(ch.doc);
-                        }
-                    }
-                }
-                const remoteMap = _galleryRemoteMap;
-
-                const pendingUploadIdSet = new Set();
-                (window._uploadQueue || []).forEach(q => { if (q) pendingUploadIdSet.add(String(q.tempId || q.id || '')); });
-                const diskOfflineUploads = getLocal('work_pending_offline_uploads', []);
-                if (Array.isArray(diskOfflineUploads)) {
-                    diskOfflineUploads.forEach(q => { if (q) pendingUploadIdSet.add(String(q.tempId || q.id || '')); });
-                }
-
-                const nowMergeTs = Date.now();
-                const recentUpMap = window._recentlyUploadedIds instanceof Map ? window._recentlyUploadedIds : null;
-                if (recentUpMap) {
-                    recentUpMap.forEach((ts, k) => { if (nowMergeTs - ts > 25000) recentUpMap.delete(k); });
-                }
-
-                const mergedMap = new Map();
-                galleryItems.forEach(localIt => {
-                    const idStr = String(localIt.id);
-                    if (remoteMap.has(idStr)) {
-                        const remoteIt = remoteMap.get(idStr);
-                        if (localIt.isDeleted === true && localIt.isManualDeleted === false && remoteIt.isDeleted === false && !remoteIt.restored) {
-                            mergedMap.set(idStr, localIt);
-                        } else {
-                            mergedMap.set(idStr, (remoteIt.updatedAt || 0) >= (localIt.updatedAt || 0) ? remoteIt : localIt);
-                        }
-                    } else if (pendingUploadIdSet.has(idStr) || (recentUpMap && recentUpMap.has(idStr))) {
-                        mergedMap.set(idStr, localIt);
-                    }
-                });
-
-                remoteMap.forEach((remoteIt, idStr) => {
-                    if (!mergedMap.has(idStr)) {
-                        mergedMap.set(idStr, remoteIt);
-                    }
-                });
-
-const _makeGallerySig = (arr) => (arr || []).map(x => `${x.id}_${x.title || ''}_${x.time || ''}_${x.category || ''}_${x.updatedAt || 0}_${x.imgVersion || 0}_${!!x.isDeleted}_${!!x.isExported}`).join('|');
-                const _prevGallerySig = _makeGallerySig(galleryItems);
-                const _nextGalleryList = Array.from(mergedMap.values()).sort((a, b) => (b.id || '').localeCompare(a.id || ''));
-                const _galleryChanged = (_makeGallerySig(_nextGalleryList) !== _prevGallerySig);
-
-                galleryItems = _nextGalleryList;
-                if (_galleryChanged) {
+            window.addEventListener('pagehide', () => {
+                if (_galleryIdbSaveTimer) {
                     clearTimeout(_galleryIdbSaveTimer);
-                    _galleryIdbSaveTimer = setTimeout(() => {
-                        _galleryIdbSaveTimer = null;
-                        saveGalleryItemsSafe(galleryItems);
-                    }, 300);
+                    _galleryIdbSaveTimer = null;
+                    saveGalleryItemsSafe(galleryItems);
                 }
-
-                window._galleryCloudLoaded = true;
-                if (!window._scheduledIdbGc) {
-                    window._scheduledIdbGc = true;
-                    setTimeout(() => window.cleanupOrphanedGalleryIdbCache?.(false), 4500);
-                }
-                if ((Number(window.timeOffset) || 0) === 0 && !isFastForwarding) {
-                    window._lastAutoArchiveRunTs = 0;
-                    window.autoCleanupGalleryToTrash();
-                }
-                if (_galleryChanged) {
-                    if (!$('galleryPage')?.classList.contains('hidden')) window.renderGallery();
-                    window.autoSyncClosedStallsToPatrol(true);
-                    if ($('galleryTrashModal') && !$('galleryTrashModal').classList.contains('hidden')) {
-                        window.renderTrashList();
-                    }
-                }
-
-if (newIncomingCount > 0) {
-                    window.playAlertSound();
-                    window.showGalleryTopNotification(newIncomingCount);
-                }
-if (_galleryChanged) {
-                    window.scheduleDashboardUpdate?.();
-                }
-            }, (err) => {
-                console.error('圖庫即時監聽中斷：', err);
-                window.reportCloudError?.('圖庫即時監聽中斷', err);
             });
+
+            const subscribeGalleryItems = () => {
+                if (_galleryUnsub) { try { _galleryUnsub(); } catch (_) {} _galleryUnsub = null; }
+                window._gallerySnapshotDead = false;
+                _galleryUnsub = onSnapshot(galleryItemsQuery, { includeMetadataChanges: true }, (snap) => {
+                    _galleryResubDelayMs = 3000;
+                    const isFromCache = !!(snap.metadata && snap.metadata.fromCache);
+                    const cacheStateFlipped = (window._galleryLastSnapshotFromCache !== isFromCache);
+                    window._galleryLastSnapshotFromCache = isFromCache;
+
+                    const changes = _gallerySnapshotInited && typeof snap.docChanges === 'function'
+                        ? snap.docChanges({ includeMetadataChanges: true })
+                        : null;
+                    if (changes && changes.length === 0 && !cacheStateFlipped) return;
+
+                    const currentLocalMap = new Map();
+                    const currentLocalDeleted = new Map();
+                    for (let i = 0; i < galleryItems.length; i++) {
+                        const it = galleryItems[i];
+                        if (!it?.id) continue;
+                        const idStr = String(it.id);
+                        currentLocalMap.set(idStr, it);
+                        if (it.isDeleted) currentLocalDeleted.set(idStr, it);
+                    }
+
+                    const newIncomingItems = [];
+                    let syncStatusFlipped = cacheStateFlipped;
+                    const blobVersionsToEvictAfterMerge = [];
+                    window._notifiedPhotoIds = window._notifiedPhotoIds || new Set();
+
+                    const processRemoteDoc = (d) => {
+                        const it = d.data();
+                        if (!it) return;
+                        const idStr = String(it.id || d.id || '');
+                        if (!idStr) return;
+                        if (!it.id) it.id = idStr;
+                        const hasPendingWrite = !!(d.metadata && d.metadata.hasPendingWrites);
+                        const wasPendingWrite = window._galleryPendingWriteIds.has(idStr);
+                        if (hasPendingWrite) {
+                            window._galleryPendingWriteIds.add(idStr);
+                            if (!wasPendingWrite) syncStatusFlipped = true;
+                        } else {
+                            if (wasPendingWrite) syncStatusFlipped = true;
+                            window._galleryPendingWriteIds.delete(idStr);
+                            if (!isFromCache) window._galleryConfirmedRemoteIds.add(idStr);
+                        }
+
+                        if (it.isDeleted === true) {
+                            it.isDeleted = true;
+                            it.deletedAt = it.deletedAt || currentLocalDeleted.get(idStr)?.deletedAt || it.updatedAt || it.createdAt || Date.now();
+                        } else if (it.isDeleted === false) {
+                            it.isDeleted = false;
+                            delete it.deletedAt;
+                        } else if (currentLocalDeleted.has(idStr)) {
+                            it.isDeleted = true;
+                            it.deletedAt = currentLocalDeleted.get(idStr)?.deletedAt || it.updatedAt || Date.now();
+                        } else {
+                            it.isDeleted = false;
+                        }
+
+                        const existingLocal = currentLocalMap.get(idStr);
+                        if (existingLocal && window.getGalleryImgVer(it) !== window.getGalleryImgVer(existingLocal)) {
+                            blobVersionsToEvictAfterMerge.push({ idStr, oldVer: window.getGalleryImgVer(existingLocal) });
+                        }
+
+                        const ageMs = (window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now()) - (Number(it.createdAt) || 0);
+                        const isBrandNew = ageMs >= -60000 && ageMs < 60000;
+                        const isNotMe = !isFromCache && !hasPendingWrite && (!it.sessionId || it.sessionId !== window.clientSessionId) && (!it.deviceId || it.deviceId !== window.clientDeviceId);
+                        const alreadyExistsLocally = currentLocalMap.has(idStr);
+
+                        if (isBrandNew && isNotMe && !alreadyExistsLocally && !it.isDeleted && !window._notifiedPhotoIds.has(idStr)) {
+                            window._notifiedPhotoIds.add(idStr);
+                            newIncomingItems.push(it);
+                        }
+
+                        _galleryRemoteMap.set(idStr, it);
+                    };
+
+                    if (!_gallerySnapshotInited || !changes || cacheStateFlipped) {
+                        _galleryRemoteMap.clear();
+                        if (!isFromCache) window._galleryConfirmedRemoteIds.clear();
+                        window._galleryPendingWriteIds.clear();
+                        snap.docs.forEach(processRemoteDoc);
+                        _gallerySnapshotInited = true;
+                    } else {
+                        for (let ci = 0; ci < changes.length; ci++) {
+                            const ch = changes[ci];
+                            if (ch.type === 'removed') {
+                                const remId = String(ch.doc.data()?.id || ch.doc.id);
+                                _galleryRemoteMap.delete(remId);
+                                window._galleryConfirmedRemoteIds.delete(remId);
+                                if (window._galleryPendingWriteIds.delete(remId)) syncStatusFlipped = true;
+                            } else {
+                                processRemoteDoc(ch.doc);
+                            }
+                        }
+                    }
+                    const remoteMap = _galleryRemoteMap;
+
+                    const pendingUploadIdSet = new Set();
+                    (window._uploadQueue || []).forEach(q => { if (q) pendingUploadIdSet.add(String(q.tempId || q.id || '')); });
+                    const diskOfflineUploads = getLocal('work_pending_offline_uploads', []);
+                    if (Array.isArray(diskOfflineUploads)) {
+                        diskOfflineUploads.forEach(q => { if (q) pendingUploadIdSet.add(String(q.tempId || q.id || '')); });
+                    }
+
+                    const nowMergeTs = Date.now();
+                    const recentUpMap = window._recentlyUploadedIds instanceof Map ? window._recentlyUploadedIds : null;
+                    if (recentUpMap) {
+                        recentUpMap.forEach((ts, k) => { if (nowMergeTs - ts > 120000) recentUpMap.delete(k); });
+                    }
+
+                    const mergedMap = new Map();
+                    const remoteWonIds = new Set();
+                    galleryItems.forEach(localIt => {
+                        const idStr = String(localIt.id);
+                        if (remoteMap.has(idStr)) {
+                            const remoteIt = remoteMap.get(idStr);
+                            if (localIt.isDeleted === true && localIt.isManualDeleted === false && remoteIt.isDeleted === false && !remoteIt.restored && (localIt.updatedAt || 0) > (remoteIt.updatedAt || 0)) {
+                                mergedMap.set(idStr, localIt);
+                            } else if ((remoteIt.updatedAt || 0) >= (localIt.updatedAt || 0)) {
+                                mergedMap.set(idStr, remoteIt);
+                                remoteWonIds.add(idStr);
+                            } else {
+                                mergedMap.set(idStr, localIt);
+                            }
+                        } else if (pendingUploadIdSet.has(idStr) || (recentUpMap && recentUpMap.has(idStr))) {
+                            mergedMap.set(idStr, localIt);
+                        }
+                    });
+
+                    remoteMap.forEach((remoteIt, idStr) => {
+                        if (!mergedMap.has(idStr)) {
+                            mergedMap.set(idStr, remoteIt);
+                            remoteWonIds.add(idStr);
+                        }
+                    });
+
+                    blobVersionsToEvictAfterMerge.forEach(({ idStr, oldVer }) => {
+                        if (remoteWonIds.has(idStr) && !pendingUploadIdSet.has(idStr)) {
+                            memoryImageCache.delete(`${idStr}_v_${oldVer}`);
+                            thumbImageCache.delete(`thumb_${idStr}_v_${oldVer}`);
+                            idbDel(`${idStr}_v_${oldVer}`).catch(() => {});
+                            idbDel(`thumb_${idStr}_v_${oldVer}`).catch(() => {});
+                        }
+                    });
+
+                    const _makeGallerySig = (arr) => (arr || []).map(x => `${x.id}_${x.title || ''}_${x.time || ''}_${x.category || ''}_${x.updatedAt || 0}_${x.imgVersion || 0}_${x.chunkCount || 0}_${x.thumb ? x.thumb.length : 0}_${!!x.isDeleted}_${!!x.isManualDeleted}_${!!x.restored}_${x.deletedAt || 0}_${!!x.isExported}`).join('|');
+                    const _prevGallerySig = _makeGallerySig(galleryItems);
+                    const _nextGalleryList = Array.from(mergedMap.values()).sort((a, b) => (b.id || '').localeCompare(a.id || ''));
+                    const _galleryChanged = (_makeGallerySig(_nextGalleryList) !== _prevGallerySig);
+
+                    galleryItems = _nextGalleryList;
+                    if (_galleryChanged) {
+                        clearTimeout(_galleryIdbSaveTimer);
+                        _galleryIdbSaveTimer = setTimeout(() => {
+                            _galleryIdbSaveTimer = null;
+                            saveGalleryItemsSafe(galleryItems);
+                        }, 300);
+                    }
+
+                    if (!isFromCache) {
+                        window._galleryCloudLoaded = true;
+                        if (!window._scheduledIdbGc) {
+                            window._scheduledIdbGc = true;
+                            setTimeout(() => window.cleanupOrphanedGalleryIdbCache?.(false), 4500);
+                        }
+                        if ((Number(window.timeOffset) || 0) === 0 && !isFastForwarding) {
+                            window._lastAutoArchiveRunTs = 0;
+                            window.autoCleanupGalleryToTrash();
+                        }
+                    }
+                    if (_galleryChanged || syncStatusFlipped) {
+                        if (!$('galleryPage')?.classList.contains('hidden')) window.renderGallery();
+                        window.updateGalleryUploadStatusBanner?.();
+                        if (_galleryChanged) {
+                            window.autoSyncClosedStallsToPatrol(true);
+                            if ($('galleryTrashModal') && !$('galleryTrashModal').classList.contains('hidden')) {
+                                window.renderTrashList();
+                            }
+                        }
+                    }
+
+                    if (newIncomingItems.length > 0) {
+                        window.playAlertSound();
+                        window.showGalleryTopNotification(newIncomingItems.length, '', newIncomingItems);
+                    }
+                    if (_galleryChanged) {
+                        window.scheduleDashboardUpdate?.();
+                    }
+                }, (err) => {
+                    console.error('圖庫即時監聽中斷，將自動重新訂閱：', err);
+                    window._gallerySnapshotDead = true;
+                    window.reportCloudError?.('圖庫即時監聽中斷', err);
+                    clearTimeout(_galleryResubTimer);
+                    const waitMs = _galleryResubDelayMs;
+                    _galleryResubDelayMs = Math.min(30000, _galleryResubDelayMs * 2);
+                    _galleryResubTimer = setTimeout(() => {
+                        if (currentUser && db && navigator.onLine) subscribeGalleryItems();
+                    }, waitMs);
+                });
+            };
+            window.resubscribeGalleryItems = subscribeGalleryItems;
+            subscribeGalleryItems();
 
             // 操作日誌依權限訂閱（無 menu_logs 權限者不下載日誌，且嚴禁匿名訪客在背景執行雲端日誌刪除）
             window._galleryLogsSubscribed = false;
@@ -8890,7 +9184,8 @@ if (_galleryChanged) {
                     try { lastPruneDay = localStorage.getItem('work_last_cloud_log_prune_day') || ''; } catch (_) {}
                     if (window.isAdminUnlocked?.() && window.isUsingRealClockForPrune?.() && !window._didPruneCloudOldLogs && lastPruneDay !== todayPruneKey) {
                         window._didPruneCloudOldLogs = true;
-                        const expiredLogQuery = query(logColRef, where('timestamp', '<', cutoffTs), limit(400));
+                        const safeExpiredCutoff = (window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now()) - LOG_RETENTION_MS - 120000;
+                        const expiredLogQuery = query(logColRef, where('timestamp', '<', safeExpiredCutoff), limit(400));
                         getDocs(expiredLogQuery).then(expSnap => {
                             try { localStorage.setItem('work_last_cloud_log_prune_day', todayPruneKey); } catch (_) {}
                             if (expSnap.empty) return;
@@ -9104,7 +9399,11 @@ if (_galleryChanged) {
                                 safeSetLocal('work_cache_future_memos', futureMemos);
                                 syncConfig('future_memos', { memos: futureMemos });
                             }
-                            if (Array.isArray(imp.galleryItems)) galleryItems = imp.galleryItems;
+                            if (Array.isArray(imp.galleryItems)) {
+                                galleryItems = imp.galleryItems;
+                                const withSrc = imp.galleryItems.filter(it => it && it.id && it.src);
+                                if (withSrc.length > 0) window.enqueueGalleryUploads?.(withSrc);
+                            }
                             if (imp.tabVisibilityState && typeof imp.tabVisibilityState === 'object' && !Array.isArray(imp.tabVisibilityState)) {
                                 const cleanTabVis = { ...defaultTabVisibility };
                                 Object.keys(defaultTabVisibility).forEach(k => {
@@ -9650,11 +9949,25 @@ window.addEventListener('focus', _onAppResumeSyncTime);
 window.addEventListener('pageshow', _onAppResumeSyncTime);
 
 
+        let _authRetryTimer = null;
+        let _authRetryCount = 0;
         async function initAuth() {
+            if (!auth) return;
+            clearTimeout(_authRetryTimer);
+            _authRetryTimer = null;
             try {
                 if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) await signInWithCustomToken(auth, __initial_auth_token);
                 else await signInAnonymously(auth);
-            } catch(e) { window.showToast("連線驗證失敗", true); }
+                _authRetryCount = 0;
+            } catch (e) {
+                console.error('連線驗證失敗，排程自動重試:', e);
+                window.showToast("連線驗證失敗，將自動重試", true);
+                _authRetryCount = Math.min(8, _authRetryCount + 1);
+                const delayMs = Math.min(30000, 2000 * Math.pow(2, _authRetryCount - 1));
+                _authRetryTimer = setTimeout(() => {
+                    if (!currentUser && navigator.onLine) initAuth();
+                }, delayMs);
+            }
         }
 
         function setupPatrolSync() {
@@ -9688,29 +10001,33 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
             let dbInst = null;
             try {
                 if (typeof initializeFirestore === 'function' && typeof persistentLocalCache === 'function') {
+                    const uaStr = String(navigator.userAgent || '');
+                    const isMobileOrWebView = /MicroMessenger|wxwork|iPhone|iPad|iPod|Mobile/i.test(uaStr);
+                    const cacheCfg = (!isMobileOrWebView && typeof persistentMultipleTabManager === 'function')
+                        ? { cacheSizeBytes: 50 * 1024 * 1024, tabManager: persistentMultipleTabManager() }
+                        : { cacheSizeBytes: 50 * 1024 * 1024 };
                     dbInst = initializeFirestore(app, {
                         experimentalAutoDetectLongPolling: true,
-                        localCache: persistentLocalCache(
-                            typeof persistentMultipleTabManager === 'function'
-                                ? { tabManager: persistentMultipleTabManager() }
-                                : {}
-                        )
+                        localCache: persistentLocalCache(cacheCfg)
                     });
                 }
             } catch (cacheErr) {
                 console.warn('Firestore 持久快取降級為預設模式:', cacheErr);
             }
             db = dbInst || getFirestore(app);
+            window.syncServerClockOnce?.(true);
 
             onAuthStateChanged(auth, (user) => {
                 currentUser = user; const dot = $('connectionDot'), st = $('connectionStatus');
                 if (user) { 
+                    _authRetryCount = 0;
                     if (typeof _resolveAuthReady === 'function') { _resolveAuthReady(user); _resolveAuthReady = null; }
                     window._lastCloudSyncAt = Date.now();
                     if (dot) { dot.classList.remove('bg-red-500', 'bg-amber-500'); dot.classList.add('bg-green-500'); }
                     if (st) st.textContent = '系統已連線並同步'; 
                     window.retryMissingGalleryThumbs?.();
                     setupPureRealtimeSync();
+                    if (window._gallerySnapshotDead) window.resubscribeGalleryItems?.();
                     if (window._deferredSyncFlushed) setupPatrolSync();
                     else window._deferredSyncQueue.push(() => setupPatrolSync());
                     window.flushPendingGalleryLogs?.();
@@ -9720,11 +10037,21 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
                     window._flushSyncQueue?.();
                     const offlinePending = getLocal('work_pending_offline_uploads', []);
                     if (offlinePending.length > 0) {
-                        window.enqueueGalleryUploads(offlinePending);
+                        window.enqueueGalleryUploads?.(offlinePending);
                     }
+                    if (navigator.onLine && (window._uploadQueue || []).some(q => q && !q._uploadFailed)) {
+                        window._uploadRetryCount = 0;
+                        window.resumeBatchUploadQueue?.();
+                    }
+                    window.updateGalleryUploadStatusBanner?.();
                 } else {
+                    window._authReadyPromise = new Promise((res) => { _resolveAuthReady = res; });
                     if (dot) { dot.classList.remove('bg-green-500', 'bg-amber-500'); dot.classList.add('bg-red-500'); }
-                    if (st) st.textContent = '連線中...'; 
+                    if (st) st.textContent = '連線中...';
+                    if (navigator.onLine) {
+                        clearTimeout(_authRetryTimer);
+                        _authRetryTimer = setTimeout(() => { if (!currentUser && navigator.onLine) initAuth(); }, 2500);
+                    }
                 }
             });
 
@@ -9766,7 +10093,7 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
         window._galleryNewCount = 0;
         window._galleryNewItemsQueue = []; // 用來累積存放所有新上傳的圖片資訊
 
-        window.showGalleryTopNotification = async (count, uploaderSessionId = '') => {
+        window.showGalleryTopNotification = async (count, uploaderSessionId = '', explicitItems = null) => {
             if (uploaderSessionId && uploaderSessionId === clientSessionId) {
                 return;
             }
@@ -9775,7 +10102,9 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
 
             window._galleryNewCount = (window._galleryNewCount || 0) + count;
             
-            const rawItems = galleryItems.filter(i => !i.isDeleted).slice(0, Math.max(1, count));
+            const rawItems = (Array.isArray(explicitItems) && explicitItems.length > 0)
+                ? explicitItems.slice(0, Math.max(1, count))
+                : galleryItems.filter(i => !i.isDeleted).slice(0, Math.max(1, count));
 
             const newlyAdded = await Promise.all(rawItems.map(async (it) => {
                 let imgUrl = it.src || '';
@@ -10151,7 +10480,9 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
         };
 
         window.flushAllPendingSyncsNow = async () => {
-            if (!window.isAdminUnlocked?.() && !window.canCurrentUserEditMembers?.()) {
+            const effConn = window.getEffectiveTabVisibilityForCurrentUser ? window.getEffectiveTabVisibilityForCurrentUser() : null;
+            const hasAnyWriteTab = !!(effConn && (effConn.gallery === true || effConn.patrol === true || effConn.hygiene === true || effConn.coldRoom === true || effConn.timeline === true || effConn.memo === true));
+            if (!window.isAdminUnlocked?.() && !window.canCurrentUserEditMembers?.() && !hasAnyWriteTab) {
                 window.showToast('🔒 目前為唯讀檢視模式，系統會自動管理連線狀態', true);
                 return;
             }
@@ -10169,12 +10500,13 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
                 if (!currentUser && auth) {
                     await initAuth();
                 }
+                if (window._gallerySnapshotDead) window.resubscribeGalleryItems?.();
                 const offlinePending = getLocal('work_pending_offline_uploads', []);
                 if (Array.isArray(offlinePending) && offlinePending.length > 0 && typeof window.enqueueGalleryUploads === 'function') {
                     window.enqueueGalleryUploads(offlinePending);
                 }
                 if ((window._uploadQueue || []).length > 0) {
-                    window.resumeBatchUploadQueue?.();
+                    window.retryFailedGalleryUploads?.();
                 }
                 if (typeof window.getPendingPatrolCount === 'function' && window.getPendingPatrolCount() > 0) {
                     window.resumePatrolUploadQueue?.(true);
@@ -10237,8 +10569,10 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
             }
 
             const isAdminConn = !!window.isAdminUnlocked?.();
-            const canForceSyncConn = isAdminConn || !!window.canCurrentUserEditMembers?.();
-            const pendingHtml = !isAdminConn
+            const effConnModal = window.getEffectiveTabVisibilityForCurrentUser ? window.getEffectiveTabVisibilityForCurrentUser() : null;
+            const canUseGalleryConn = !!(effConnModal && (effConnModal.gallery === true || effConnModal.patrol === true));
+            const canForceSyncConn = isAdminConn || !!window.canCurrentUserEditMembers?.() || canUseGalleryConn;
+            const pendingHtml = (!isAdminConn && !canUseGalleryConn)
                 ? `<div class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-600 text-[11px] font-bold">
                         <span class="flex items-center gap-1.5"><i data-lucide="shield-check" class="w-3.5 h-3.5 text-emerald-600"></i>${pending.total === 0 ? '系統同步狀態正常' : '背景同步處理中'}</span>
                    </div>`

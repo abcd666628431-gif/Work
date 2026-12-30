@@ -830,7 +830,7 @@ const sNumMatch = sId.match(/^(?:1-|[RJ]-?)?0*(\d+)/i);
     const affectedStallSlots = [];
     const syncTs = Date.now();
 
-    if (!isHistoricalDate && window._galleryCloudLoaded) {
+    if (!isHistoricalDate && window._galleryCloudLoaded && !window._galleryLastSnapshotFromCache) {
         Object.keys(dayRecords).forEach(stallKey => {
             PATROL_TIME_SLOTS.forEach(slotKey => {
                 const reasonKey = `${slotKey}_reason`;

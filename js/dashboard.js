@@ -150,7 +150,10 @@ window.renderDashboard = () => {
 
                 const todayPhotos = (typeof galleryItems !== 'undefined' && Array.isArray(galleryItems)) ? galleryItems.filter(i => {
                     if (!i || i.isDeleted) return false;
-                    const pDate = window.formatDateStrHK ? window.formatDateStrHK(i.createdAt || Date.now()) : '';
+                    const idMatch = String(i.id || '').match(/img_(\d{13})/);
+                    const rawTs = (typeof i.createdAt === 'number' && i.createdAt > 0) ? i.createdAt : (idMatch ? Number(idMatch[1]) : 0);
+                    if (!rawTs) return false;
+                    const pDate = window.formatDateStrHK ? window.formatDateStrHK(rawTs) : '';
                     return pDate === todayStr;
                 }) : [];
 
@@ -612,7 +615,7 @@ const detailsHtml = group.items.map((log, idx) => {
                                             </div>
                                             ${!businessReady ? `<div class="text-[9.5px] text-[#c4526d] font-bold truncate" title="缺號: ${missingBusinessStalls.join(', ')}">缺: <span class="font-mono">${missingBusinessStalls.join(', ')}</span></div>` : `<div class="text-[9.5px] text-[#2e6b43] font-bold truncate">已全部拍攝齊全！</div>`}
                                         </div>
-                                        <div onclick="window.jumpToGalleryCategory('開工-雞相')" class="doodle-tile ${chickenReady ? 'doodle-tile-mint' : 'doodle-tile-lavender'} p-2 flex flex-col justify-between cursor-pointer" title="點擊前往圖庫「開工-雞相」分類">
+                                        <div onclick="window.jumpToGalleryCategory('營業相', 'J-')" class="doodle-tile ${chickenReady ? 'doodle-tile-mint' : 'doodle-tile-lavender'} p-2 flex flex-col justify-between cursor-pointer" title="點擊前往圖庫檢視雞檔營業相">
                                             <div class="flex items-center justify-between gap-1 mb-1">
                                                 <span class="font-black text-slate-800 text-[10.5px] flex items-center gap-1 truncate">
                                                     ${makeLeafIcon(chickenReady)}

@@ -3697,7 +3697,7 @@ window.saveGridSchedule = async () => {
         window.showToast(`⚠️ 5日${isClean ? '清潔' : '客服'}排班已暫存本機（共 ${totalSavedSlots} 筆），恢復連線後將自動同步`, true);
     }
     window.SchedLearning?.learnAfterSave(isClean ? 'clean' : 'cs', fiveDays.map(d => d.dateStr));
-    window.closeScheduleManager();
+    window.updateMapSimulation?.();
 };
 
        window.closeScheduleManager = () => {
