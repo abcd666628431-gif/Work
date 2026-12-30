@@ -1,0 +1,264 @@
+rules_version = '2';
+
+// ============================================================================
+// Phase A：零中斷即時加固版 Firestore Security Rules
+// ----------------------------------------------------------------------------
+// 適用時機：現在即可直接貼到 Firebase Console -> Firestore -> 規則 -> 發布
+// 相容狀態：100% 相容目前前端的匿名登入（signInAnonymously），不改程式碼也不影響現有操作
+// 核心防護：
+//   1. 預設全面拒絕（Default Deny）未定義路徑，並鎖定 appId == 'default-app-id'
+//   2. 強制白名單管制所有 32 個固定設定文件 + 2 組動態設定文件，禁止任意新建/清空文件
+//   3. 所有 config/* 文件一律禁止刪除（allow delete: if false），防止一鍵清空資料庫
+//   4. admin_auth 僅允許首次初始化與單向從舊 sha256_ 升級至 pbkdf2_100k_，升級後永不可覆寫或刪除
+//   5. user_access_passwords 驗證欄位白名單與數量上限，禁止頂層明文 password 與刪除
+//   6. gallery_items 與 chunks 於資料庫層驗證圖片前綴（O(1) 檢查），實體封鎖 SVG/XSS 注入與刪除未入回收桶照片
+//   7. gallery_logs 防止時間戳偽造、防止篡改已歸戶日誌，且僅允許清理伺服器時間超過 5 日之過期日誌
+//
+// 註：完成 Phase B 後端真帳號驗證（Cloudflare Worker 自訂權杖或 Firebase 帳密）後，
+//     請切換發布正式 RBAC 版本：firestore.rules
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------------
+    // 通用輔助函式
+    // ------------------------------------------------------------------------
+    function isAllowedApp(appId) {
+      // 若日後部署至自訂 __app_id，可在此以 || 加入允許名單
+      return appId == 'default-app-id';
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidAdminHash(h) {
+      return h is string && h.matches('^(pbkdf2_100k_|sha256_)[0-9a-f]{64}$');
+    }
+
+    function isPbkdf2Hash(h) {
+      return h is string && h.matches('^pbkdf2_100k_[0-9a-f]{64}$');
+    }
+
+    // O(1) 圖片 Data URL 前綴驗證：僅檢查前 32 字元，避免大圖觸發正規上限，並實體封鎖 SVG/HTML/JS 注入
+    function isSafeImageDataUrlPrefix(s) {
+      return s is string
+        && s.size() >= 32
+        && s[0:32].matches('^data:image/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    function isValidGalleryThumb(data) {
+      return !('thumb' in data)
+        || data.thumb == null
+        || data.thumb == ''
+        || (data.thumb is string && data.thumb.size() <= 60000 && isSafeImageDataUrlPrefix(data.thumb));
+    }
+
+    function isValidGalleryItemId(itemId) {
+      return itemId.matches('^[A-Za-z0-9_-]{1,80}$');
+    }
+
+    function isValidGalleryChunkId(chunkId) {
+      return chunkId.matches('^part_[0-9]{1,2}$');
+    }
+
+    function isValidGalleryItemFields(data) {
+      return isValidGalleryThumb(data)
+        && (!('id' in data) || (data.id is string && data.id.size() <= 80))
+        && (!('title' in data) || (data.title is string && data.title.size() <= 200))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 60))
+        && (!('markStatus' in data) || (data.markStatus is string && data.markStatus.size() <= 40))
+        && (!('time' in data) || (data.time is string && data.time.size() <= 20))
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20))
+        && (!('isDeleted' in data) || data.isDeleted is bool)
+        && (!('isManualDeleted' in data) || data.isManualDeleted is bool)
+        && (!('isExported' in data) || data.isExported is bool)
+        && (!('restored' in data) || data.restored is bool)
+        && (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() <= 120));
+    }
+
+    function isValidGalleryLogCreate(data) {
+      let nowMs = request.time.toMillis();
+      return data.keys().hasOnly([
+          'timestamp', 'user', 'color', 'deviceId', 'sessionId', 'action', 'targetName', 'detail'
+        ])
+        && data.timestamp is number
+        // 允許本機離線補傳佇列於 5 天保留窗內寫入，且不得超前伺服器時間逾 10 分鐘
+        && data.timestamp >= (nowMs - 432000000)
+        && data.timestamp <= (nowMs + 600000)
+        && data.user is string && data.user.size() >= 1 && data.user.size() <= 40
+        && data.color is string && data.color.matches('^#[0-9a-fA-F]{3,8}$')
+        && data.deviceId is string && data.deviceId.size() <= 120
+        && data.sessionId is string && data.sessionId.size() <= 120
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 60
+        && data.targetName is string && data.targetName.size() <= 120
+        && data.detail is string && data.detail.size() <= 300;
+    }
+
+    function isExpiredGalleryLog(data) {
+      return data.timestamp is number && data.timestamp < (request.time.toMillis() - 432000000);
+    }
+
+    // 除 admin_auth 與 user_access_passwords 外之 30 個固定設定鍵 + 2 組動態設定鍵白名單
+    function isAllowedGeneralConfigDoc(docId) {
+      return docId in [
+        // 系統治理與通知（4）
+        'tab_visibility',
+        'wecom_notify_config',
+        'wecom_handover_sent',
+        'gallery_categories',
+        // 裝置身分（1）
+        'device_identities',
+        // 進階設定選單模組（3）
+        'attendance_records',
+        'cleaner_workflow',
+        'meeting_report_data',
+        // 客服排班與職責模組（4）
+        'team_members',
+        'member_schedules',
+        'cs_weekly_roster',
+        'duty_checks',
+        // 動態地圖、清潔排班與人員檔案（9）
+        'clean_team_members',
+        'clean_member_schedules',
+        'member_profiles',
+        'member_avatars',
+        'member_avatars_meta',
+        'duty_filter',
+        'duty_filter_mode',
+        'loc_priority',
+        'schedule_learning_model',
+        // 各業務分頁資料（9）
+        'coldRoom',
+        'procurement_records',
+        'stall_database',
+        'schedule',
+        'task_states',
+        'subtask_states',
+        'future_memos',
+        'patrol_temp_records',
+        'hygiene_records'
+      ]
+      || docId.matches('^patrol_history_[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+      || docId.matches('^stall_owner_photos_[A-Za-z0-9_-]{1,32}$');
+    }
+
+    // ------------------------------------------------------------------------
+    // 主應用路徑：artifacts/{appId}/public/data/...
+    // ------------------------------------------------------------------------
+    match /artifacts/{appId}/public/data {
+
+      // 1. 管理員密碼雜湊：僅允許首次建立與單向舊演算法升級，禁止覆蓋與刪除
+      match /config/admin_auth {
+        allow read: if isAllowedApp(appId) && isSignedIn();
+        allow create: if isAllowedApp(appId)
+          && isSignedIn()
+          && request.resource.data.keys().hasOnly(['salt', 'hash', 'updatedAt'])
+          && request.resource.data.salt is string
+          && request.resource.data.salt.size() >= 8
+          && request.resource.data.salt.size() <= 128
+          && isValidAdminHash(request.resource.data.hash)
+          && request.resource.data.updatedAt is number;
+        allow update: if isAllowedApp(appId)
+          && isSignedIn()
+          && !isPbkdf2Hash(resource.data.hash)
+          && isPbkdf2Hash(request.resource.data.hash)
+          && request.resource.data.keys().hasOnly(['salt', 'hash', 'updatedAt'])
+          && request.resource.data.salt is string
+          && request.resource.data.salt.size() >= 8
+          && request.resource.data.salt.size() <= 128
+          && request.resource.data.updatedAt is number;
+        allow delete: if false;
+      }
+
+      // 2. 用戶密碼與權限設定（Phase A 保持相容並鎖定結構；Phase B 將完全封鎖前端讀寫）
+      match /config/user_access_passwords {
+        allow read: if isAllowedApp(appId) && isSignedIn();
+        allow create, update: if isAllowedApp(appId)
+          && isSignedIn()
+          && request.resource.data.keys().hasOnly([
+            'gateEnabled', 'users', 'allowedDevices', 'guestTabVisibility', 'updatedAt'
+          ])
+          && !('password' in request.resource.data)
+          && (!('gateEnabled' in request.resource.data) || request.resource.data.gateEnabled is bool)
+          && (!('users' in request.resource.data) || (request.resource.data.users is map && request.resource.data.users.size() <= 200))
+          && (!('allowedDevices' in request.resource.data) || (request.resource.data.allowedDevices is map && request.resource.data.allowedDevices.size() <= 500))
+          && (!('guestTabVisibility' in request.resource.data) || request.resource.data.guestTabVisibility == null || request.resource.data.guestTabVisibility is map)
+          && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is number);
+        allow delete: if false;
+      }
+
+      // 3. 其餘 30 個固定設定鍵 + 2 組動態設定鍵（禁止未列白名單鍵與禁止刪除）
+      match /config/{docId} {
+        allow read, create, update: if isAllowedApp(appId)
+          && isSignedIn()
+          && isAllowedGeneralConfigDoc(docId);
+        allow delete: if false;
+      }
+
+      // 4. 圖庫主文件與分塊子集合
+      match /gallery_items/{itemId} {
+        allow read: if isAllowedApp(appId) && isSignedIn();
+        allow create, update: if isAllowedApp(appId)
+          && isSignedIn()
+          && isValidGalleryItemId(itemId)
+          && isValidGalleryItemFields(request.resource.data);
+        // 禁止直接實體刪除使用中圖片，必須先軟刪除進入回收桶（isDeleted == true）
+        allow delete: if isAllowedApp(appId)
+          && isSignedIn()
+          && resource.data.isDeleted == true;
+
+        match /chunks/{chunkId} {
+          allow read: if isAllowedApp(appId) && isSignedIn();
+          allow create, update: if isAllowedApp(appId)
+            && isSignedIn()
+            && isValidGalleryItemId(itemId)
+            && isValidGalleryChunkId(chunkId)
+            && request.resource.data.keys().hasOnly(['index', 'data'])
+            && request.resource.data.index is int
+            && request.resource.data.index >= 0
+            && request.resource.data.index <= 20
+            && request.resource.data.data is string
+            && request.resource.data.data.size() <= 900000
+            && isSafeImageDataUrlPrefix(request.resource.data.data);
+          allow delete: if isAllowedApp(appId)
+            && isSignedIn()
+            && (
+              !exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/gallery_items/$(itemId))
+              || get(/databases/$(database)/documents/artifacts/$(appId)/public/data/gallery_items/$(itemId)).data.isDeleted == true
+            );
+        }
+      }
+
+      // 5. 操作稽核日誌（防偽造、防竄改、僅允許刪除伺服器時間逾 5 日之過期日誌）
+      match /gallery_logs/{logId} {
+        allow read: if isAllowedApp(appId) && isSignedIn();
+        allow create: if isAllowedApp(appId)
+          && isSignedIn()
+          && isValidGalleryLogCreate(request.resource.data);
+        // 僅允許將未具名工作階段（成員_xxx）補登歸戶為真實姓名與顏色，禁止改寫動作/時間/細節
+        allow update: if isAllowedApp(appId)
+          && isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['user', 'color'])
+          && resource.data.user is string
+          && resource.data.user.matches('^成員_[0-9]{3}$')
+          && request.resource.data.user is string
+          && request.resource.data.user.size() >= 1
+          && request.resource.data.user.size() <= 40
+          && request.resource.data.color is string
+          && request.resource.data.color.matches('^#[0-9a-fA-F]{3,8}$');
+        allow delete: if isAllowedApp(appId)
+          && isSignedIn()
+          && isExpiredGalleryLog(resource.data);
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 預設全面拒絕：任何未明確開放的集合或文件一律拒絕存取
+    // ------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

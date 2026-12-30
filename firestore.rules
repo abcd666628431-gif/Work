@@ -1,0 +1,406 @@
+rules_version = '2';
+
+// ============================================================================
+// Phase B：正式全角色權限隔離版（RBAC）Firestore Security Rules
+// ----------------------------------------------------------------------------
+// 適用時機：完成 Cloudflare Worker 自訂權杖登入（signInWithCustomToken）
+//          或 Firebase Email/Password 帳號驗證後發布此檔。
+//
+// 支援雙軌角色判定（零額外費用優先）：
+//   1. 【推薦・0 額外讀取】Cloudflare Worker 簽發的 Firebase Custom Token Claims：
+//      request.auth.token 包含 { role: 'admin'|'staff', name: '...', csMap: bool, tabs: [...], menus: [...] }
+//   2. 【備選・Firebase 帳密】若改用 Firebase Email/Password 登入，將角色存於：
+//      artifacts/{appId}/private_roles/{uid}（同欄位結構 + disabled: false）
+//
+// 核心安全保證：
+//   - 徹底封鎖匿名登入（sign_in_provider == 'anonymous' 一律拒絕）
+//   - config/admin_auth 與 config/user_access_passwords 對前端完全不可讀寫（僅後端 Worker / Admin SDK 存取）
+//   - 嚴格依每個分頁（tabs）、進階選單（menus）與客服地圖權限（csMap）於資料庫層隔離所有 32+2 個設定文件
+//   - 一般員工無法讀取他人裝置紀錄、無法覆寫他人裝置、無法刪除實體圖片、無法清空巡查歷史、無法刪改或偽造日誌
+//   - 全面維持圖片 O(1) 前綴檢查，杜絕 SVG/XSS 惡意負載寫入雲端
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------------
+    // 身分與角色判定輔助函式
+    // ------------------------------------------------------------------------
+    function isAllowedApp(appId) {
+      return appId == 'default-app-id';
+    }
+
+    // 徹底拒絕未登入與匿名登入（signInAnonymously）
+    function isAuthenticatedNonAnonymous() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function hasClaimRole() {
+      return isAuthenticatedNonAnonymous()
+        && ('role' in request.auth.token)
+        && (request.auth.token.role == 'admin' || request.auth.token.role == 'staff');
+    }
+
+    function roleDocPath(appId) {
+      return /databases/$(database)/documents/artifacts/$(appId)/private_roles/$(request.auth.uid);
+    }
+
+    function hasActivePrivateRole(appId) {
+      return isAuthenticatedNonAnonymous()
+        && exists(roleDocPath(appId))
+        && get(roleDocPath(appId)).data.get('disabled', false) != true
+        && (
+          get(roleDocPath(appId)).data.get('role', '') == 'admin'
+          || get(roleDocPath(appId)).data.get('role', '') == 'staff'
+        );
+    }
+
+    function isVerifiedUser(appId) {
+      return isAllowedApp(appId) && (hasClaimRole() || hasActivePrivateRole(appId));
+    }
+
+    function isAdmin(appId) {
+      return isAllowedApp(appId)
+        && isAuthenticatedNonAnonymous()
+        && (
+          request.auth.token.get('role', '') == 'admin'
+          || (
+            !hasClaimRole()
+            && exists(roleDocPath(appId))
+            && get(roleDocPath(appId)).data.get('disabled', false) != true
+            && get(roleDocPath(appId)).data.get('role', '') == 'admin'
+          )
+        );
+    }
+
+    function currentUserName(appId) {
+      return hasClaimRole()
+        ? request.auth.token.get('name', '')
+        : (
+          exists(roleDocPath(appId))
+            ? get(roleDocPath(appId)).data.get('name', '')
+            : ''
+        );
+    }
+
+    function hasTab(appId, tabKey) {
+      return isAdmin(appId)
+        || (
+          isAllowedApp(appId)
+          && isAuthenticatedNonAnonymous()
+          && (
+            (hasClaimRole() && ('tabs' in request.auth.token) && request.auth.token.tabs is list && (tabKey in request.auth.token.tabs))
+            || (
+              !hasClaimRole()
+              && hasActivePrivateRole(appId)
+              && ('tabs' in get(roleDocPath(appId)).data)
+              && get(roleDocPath(appId)).data.tabs is list
+              && (tabKey in get(roleDocPath(appId)).data.tabs)
+            )
+          )
+        );
+    }
+
+    function hasMenu(appId, menuKey) {
+      return isAdmin(appId)
+        || (
+          isAllowedApp(appId)
+          && isAuthenticatedNonAnonymous()
+          && (
+            (hasClaimRole() && ('menus' in request.auth.token) && request.auth.token.menus is list && (menuKey in request.auth.token.menus))
+            || (
+              !hasClaimRole()
+              && hasActivePrivateRole(appId)
+              && ('menus' in get(roleDocPath(appId)).data)
+              && get(roleDocPath(appId)).data.menus is list
+              && (menuKey in get(roleDocPath(appId)).data.menus)
+            )
+          )
+        );
+    }
+
+    function canViewCsMap(appId) {
+      return isAdmin(appId)
+        || (
+          isAllowedApp(appId)
+          && isAuthenticatedNonAnonymous()
+          && (
+            (hasClaimRole() && request.auth.token.get('csMap', false) == true)
+            || (
+              !hasClaimRole()
+              && hasActivePrivateRole(appId)
+              && get(roleDocPath(appId)).data.get('csMap', false) == true
+            )
+          )
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // 資料安全驗證輔助函式
+    // ------------------------------------------------------------------------
+    function isSafeImageDataUrlPrefix(s) {
+      return s is string
+        && s.size() >= 32
+        && s[0:32].matches('^data:image/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    function isValidGalleryThumb(data) {
+      return !('thumb' in data)
+        || data.thumb == null
+        || data.thumb == ''
+        || (data.thumb is string && data.thumb.size() <= 60000 && isSafeImageDataUrlPrefix(data.thumb));
+    }
+
+    function isValidGalleryItemId(itemId) {
+      return itemId.matches('^[A-Za-z0-9_-]{1,80}$');
+    }
+
+    function isValidGalleryChunkId(chunkId) {
+      return chunkId.matches('^part_[0-9]{1,2}$');
+    }
+
+    function isValidGalleryItemFields(data) {
+      return isValidGalleryThumb(data)
+        && (!('id' in data) || (data.id is string && data.id.size() <= 80))
+        && (!('title' in data) || (data.title is string && data.title.size() <= 200))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 60))
+        && (!('markStatus' in data) || (data.markStatus is string && data.markStatus.size() <= 40))
+        && (!('time' in data) || (data.time is string && data.time.size() <= 20))
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20))
+        && (!('isDeleted' in data) || data.isDeleted is bool)
+        && (!('isManualDeleted' in data) || data.isManualDeleted is bool)
+        && (!('isExported' in data) || data.isExported is bool)
+        && (!('restored' in data) || data.restored is bool)
+        && (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() <= 120));
+    }
+
+    function isSystemArchiveLog(data) {
+      return data.action == '每日歸檔' && data.user == '系統自動' && data.deviceId == 'system';
+    }
+
+    function isValidGalleryLogCreate(appId, data) {
+      let nowMs = request.time.toMillis();
+      return data.keys().hasOnly([
+          'timestamp', 'user', 'color', 'deviceId', 'sessionId', 'action', 'targetName', 'detail'
+        ])
+        && data.timestamp is number
+        && data.timestamp >= (nowMs - 432000000)
+        && data.timestamp <= (nowMs + 600000)
+        && data.user is string && data.user.size() >= 1 && data.user.size() <= 40
+        // 一般員工寫入稽核日誌時，user 欄位必須與其真實驗證身分相符（不可冒充他人）
+        && (isAdmin(appId) || data.user == currentUserName(appId) || isSystemArchiveLog(data))
+        && data.color is string && data.color.matches('^#[0-9a-fA-F]{3,8}$')
+        && data.deviceId is string && data.deviceId.size() <= 120
+        && data.sessionId is string && data.sessionId.size() <= 120
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 60
+        && data.targetName is string && data.targetName.size() <= 120
+        && data.detail is string && data.detail.size() <= 300;
+    }
+
+    function isExpiredGalleryLog(data) {
+      return data.timestamp is number && data.timestamp < (request.time.toMillis() - 432000000);
+    }
+
+    // 一般員工只允許在 device_identities.devices 下更新「自己 UID」那一筆，不可動到其他員工或刪除紀錄
+    function isOwnUidDeviceSelfUpdate(appId) {
+      let uid = request.auth.uid;
+      return isVerifiedUser(appId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['devices'])
+        && ('devices' in resource.data) && resource.data.devices is map
+        && ('devices' in request.resource.data) && request.resource.data.devices is map
+        && request.resource.data.devices.diff(resource.data.devices).affectedKeys().hasOnly([uid])
+        && (uid in request.resource.data.devices)
+        && request.resource.data.devices[uid] is map
+        && request.resource.data.devices[uid].get('uid', '') == uid
+        && request.resource.data.devices[uid].get('name', '') == currentUserName(appId);
+    }
+
+    // ------------------------------------------------------------------------
+    // 私有角色權限集合：artifacts/{appId}/private_roles/{uid}（備選 Firebase 帳密模式用）
+    // ------------------------------------------------------------------------
+    match /artifacts/{appId}/private_roles/{uid} {
+      allow read: if isAllowedApp(appId)
+        && isAuthenticatedNonAnonymous()
+        && (request.auth.uid == uid || isAdmin(appId));
+      allow create, update, delete: if isAdmin(appId);
+    }
+
+    // ------------------------------------------------------------------------
+    // 主應用資料路徑：artifacts/{appId}/public/data/...
+    // ------------------------------------------------------------------------
+    match /artifacts/{appId}/public/data {
+
+      // 1. 最高機密憑證文件：前端永遠禁止讀寫（由後端 Worker / Firebase Admin SDK 驗證）
+      match /config/admin_auth {
+        allow read, write: if false;
+      }
+
+      match /config/user_access_passwords {
+        allow read, write: if false;
+      }
+
+      // 2. 系統治理與通知設定（4 個）
+      match /config/tab_visibility {
+        allow read: if isVerifiedUser(appId);
+        allow create, update: if isAdmin(appId);
+        allow delete: if false;
+      }
+
+      match /config/wecom_notify_config {
+        allow read: if isAdmin(appId) || hasMenu(appId, 'wecomReminder');
+        allow create, update: if isAdmin(appId);
+        allow delete: if false;
+      }
+
+      match /config/wecom_handover_sent {
+        allow read, create, update: if isAdmin(appId) || hasMenu(appId, 'wecomReminder');
+        allow delete: if false;
+      }
+
+      match /config/gallery_categories {
+        allow read: if isAdmin(appId) || hasTab(appId, 'gallery');
+        allow create, update: if isAdmin(appId);
+        allow delete: if false;
+      }
+
+      // 3. 裝置身分紀錄（僅管理員可讀取與管理；員工僅能更新自身 UID 條目）
+      match /config/device_identities {
+        allow read: if isAdmin(appId);
+        allow create: if isAdmin(appId);
+        allow update: if isAdmin(appId) || isOwnUidDeviceSelfUpdate(appId);
+        allow delete: if false;
+      }
+
+      // 4. 進階設定選單模組（3 個）
+      match /config/attendance_records {
+        allow read, create, update: if isAdmin(appId) || hasMenu(appId, 'attendance');
+        allow delete: if false;
+      }
+
+      match /config/cleaner_workflow {
+        allow read, create, update: if isAdmin(appId) || hasMenu(appId, 'cleanerFlow');
+        allow delete: if false;
+      }
+
+      match /config/meeting_report_data {
+        allow read, create, update: if isAdmin(appId) || hasMenu(appId, 'meetingReport');
+        allow delete: if false;
+      }
+
+      // 5. 客服排班與職責模組（4 個：須同時具備 map 分頁與客服檢視權限）
+      match /config/{docId} {
+        allow read, create, update: if (docId in [
+            'team_members',
+            'member_schedules',
+            'cs_weekly_roster',
+            'duty_checks'
+          ])
+          && (isAdmin(appId) || (hasTab(appId, 'map') && canViewCsMap(appId)));
+
+        // 6. 動態地圖、清潔排班與人員檔案（9 個：須具備 map 分頁權限）
+        allow read, create, update: if (docId in [
+            'clean_team_members',
+            'clean_member_schedules',
+            'member_profiles',
+            'member_avatars',
+            'member_avatars_meta',
+            'duty_filter',
+            'duty_filter_mode',
+            'loc_priority',
+            'schedule_learning_model'
+          ])
+          && (isAdmin(appId) || hasTab(appId, 'map'));
+
+        // 7. 冷房紀錄（coldRoom）
+        allow read, create, update: if docId == 'coldRoom'
+          && (isAdmin(appId) || hasTab(appId, 'coldRoom'));
+
+        // 8. 採購紀錄（procurement_records）
+        allow read, create, update: if docId == 'procurement_records'
+          && (isAdmin(appId) || hasTab(appId, 'procurement'));
+
+        // 9. 攤位資料庫與攤主照片（stall_database、stall_owner_photos_*）
+        allow read, create, update: if (
+            docId == 'stall_database'
+            || docId.matches('^stall_owner_photos_[A-Za-z0-9_-]{1,32}$')
+          )
+          && (isAdmin(appId) || hasTab(appId, 'closing') || hasTab(appId, 'patrol'));
+
+        // 10. 時間軸行程與子任務狀態（schedule、task_states、subtask_states）
+        allow read, create, update: if (docId in [
+            'schedule',
+            'task_states',
+            'subtask_states'
+          ])
+          && (isAdmin(appId) || hasTab(appId, 'timeline'));
+
+        // 11. 未來備忘錄（future_memos）
+        allow read, create, update: if docId == 'future_memos'
+          && (isAdmin(appId) || hasTab(appId, 'memo'));
+
+        // 12. 巡查溫度紀錄（patrol_temp_records）
+        allow read, create, update: if docId == 'patrol_temp_records'
+          && (isAdmin(appId) || hasTab(appId, 'patrol'));
+
+        // 13. 巡查每日歷史（patrol_history_YYYY-MM-DD：非管理員禁止寫入清空標記或刪除）
+        allow read: if docId.matches('^patrol_history_[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && (isAdmin(appId) || hasTab(appId, 'patrol'));
+        allow create, update: if docId.matches('^patrol_history_[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && (
+            isAdmin(appId)
+            || (hasTab(appId, 'patrol') && !('_CLEAR_ALL_DAY_' in request.resource.data))
+          );
+        allow delete: if docId.matches('^patrol_history_[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && isAdmin(appId);
+
+        // 14. 衛生檢查紀錄（hygiene_records）
+        allow read, create, update: if docId == 'hygiene_records'
+          && (isAdmin(appId) || hasTab(appId, 'hygiene'));
+      }
+
+      // 15. 圖庫主文件與分塊子集合（實體刪除限定管理員且已軟刪除）
+      match /gallery_items/{itemId} {
+        allow read: if isAdmin(appId) || hasTab(appId, 'gallery');
+        allow create, update: if (isAdmin(appId) || hasTab(appId, 'gallery'))
+          && isValidGalleryItemId(itemId)
+          && isValidGalleryItemFields(request.resource.data);
+        allow delete: if isAdmin(appId) && resource.data.isDeleted == true;
+
+        match /chunks/{chunkId} {
+          allow read: if isAdmin(appId) || hasTab(appId, 'gallery');
+          allow create, update: if (isAdmin(appId) || hasTab(appId, 'gallery'))
+            && isValidGalleryItemId(itemId)
+            && isValidGalleryChunkId(chunkId)
+            && request.resource.data.keys().hasOnly(['index', 'data'])
+            && request.resource.data.index is int
+            && request.resource.data.index >= 0
+            && request.resource.data.index <= 20
+            && request.resource.data.data is string
+            && request.resource.data.data.size() <= 900000
+            && isSafeImageDataUrlPrefix(request.resource.data.data);
+          allow delete: if isAdmin(appId)
+            && (
+              !exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/gallery_items/$(itemId))
+              || get(/databases/$(database)/documents/artifacts/$(appId)/public/data/gallery_items/$(itemId)).data.isDeleted == true
+            );
+        }
+      }
+
+      // 16. 操作稽核日誌（讀取限管理員或 logs 權限；寫入強制綁定真實姓名；刪除限管理員且逾 5 日）
+      match /gallery_logs/{logId} {
+        allow read: if isAdmin(appId) || hasMenu(appId, 'logs');
+        allow create: if isVerifiedUser(appId) && isValidGalleryLogCreate(appId, request.resource.data);
+        allow update: if isAdmin(appId);
+        allow delete: if isAdmin(appId) && isExpiredGalleryLog(resource.data);
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 預設全面拒絕：任何未列明之路徑一律封鎖
+    // ------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

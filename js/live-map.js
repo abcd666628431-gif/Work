@@ -1,4 +1,25 @@
+// Fail-Closed 實時地圖與客服檢視權限守衛
+const _canAccessMapTab = () => {
+    if (window.isAdminUnlocked?.()) return true;
+    const eff = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
+        ? window.getEffectiveTabVisibilityForCurrentUser()
+        : null;
+    return !!(eff && eff.map === true);
+};
+
+const _canViewCsMapLive = () => {
+    if (window.isAdminUnlocked?.()) return true;
+    if (!_canAccessMapTab()) return false;
+    return typeof window.canCurrentUserViewCsMap === 'function'
+        && window.canCurrentUserViewCsMap() === true;
+};
+
 window.renderMap = () => {
+            if (!_canAccessMapTab()) {
+                window.hideMapMemberRoute?.(true);
+                window._liveMapSimSnapshot = null;
+                return;
+            }
             window.applyCsMapAccessPolicy?.();
             window._lastMapSimRenderKey = '';
             window.updateMapSimulation();
@@ -74,6 +95,20 @@ window.buildGenderDefaultAvatarSvg = (isMale) => {
         };
 
 window.updateMapSimulation = () => {
+            if (!_canAccessMapTab()) {
+                window.hideMapMemberRoute?.(true);
+                window._liveMapSimSnapshot = null;
+                return;
+            }
+            if (window.currentMapRole !== 'clean' && !_canViewCsMapLive()) {
+                window.hideMapMemberRoute?.(true);
+                window._liveMapSimSnapshot = null;
+                window.currentMapRole = 'clean';
+                if (typeof window.toggleMapRoleMode === 'function') {
+                    window.toggleMapRoleMode('clean');
+                    return;
+                }
+            }
             if ($('mapPage')?.classList.contains('hidden')) return;
             const container = $('mapPointsContainer'); if (!container) return;
             const now = window.getNow(), curMins = now.getHours() * 60 + now.getMinutes();
@@ -353,6 +388,7 @@ if (actCard) {
             window.dutyCountdownMode = window.dutyCountdownMode || 'shift'; // 'shift' | 'rest'
 
             if (!window.toggleDutyCountdownMode) window.toggleDutyCountdownMode = () => {
+                if (!_canAccessMapTab()) return;
                 window.dutyCountdownMode = window.dutyCountdownMode === 'shift' ? 'rest' : 'shift';
                 
                 const thumb = $('dutySliderThumb');
@@ -387,8 +423,15 @@ if (actCard) {
             };
 
             window._renderMapDutyStaffList = () => {
+                if (!_canAccessMapTab()) return;
                 const snap = window._liveMapSimSnapshot;
                 if (!snap) return;
+                if (!snap.isCleanRole && !_canViewCsMapLive()) {
+                    window._liveMapSimSnapshot = null;
+                    const staffStatusListEl = $('todayDutyStaffList');
+                    if (staffStatusListEl) staffStatusListEl.innerHTML = '';
+                    return;
+                }
                 const { curMins, isCleanRole, mergedSchedules } = snap;
                 const staffStatusListEl = $('todayDutyStaffList');
                 if (!staffStatusListEl) return;
@@ -690,8 +733,10 @@ if (!isCleanRole) {
         };
 
         window.computeMapMemberNextRoute = (name) => {
+            if (!_canAccessMapTab()) return null;
             const snap = window._liveMapSimSnapshot;
             if (!snap || !name) return null;
+            if (!snap.isCleanRole && !_canViewCsMapLive()) return null;
             const { curMins, isCleanRole, mergedSchedules, activeMembers } = snap;
             const myShifts = (mergedSchedules || []).filter(s => s.name === name).sort((a, b) => a.sM - b.sM);
             if (!myShifts.length) return null;
@@ -824,9 +869,11 @@ if (!isCleanRole) {
                 if (card) card.classList.remove('map-route-station-glow', 'map-route-station-rep-glow');
             });
         };
+        window.clearMapRouteOverlay = window.clearMapRouteOverlayDom;
 
         window.renderMapMemberRouteOverlay = (name) => {
             window.clearMapRouteOverlayDom();
+            if (!_canAccessMapTab()) return;
             const info = window.computeMapMemberNextRoute(name);
             const hostWrap = _getMapWorkspaceOverlayHost();
             if (!info || !hostWrap) return;
@@ -1036,7 +1083,8 @@ if (!isCleanRole) {
         };
 
         window.showMapMemberRoute = (name, pinned = false, ev = null) => {
-            if (!name) return;
+            if (!name || !_canAccessMapTab()) return;
+            if (window.currentMapRole !== 'clean' && !_canViewCsMapLive()) return;
             if (!pinned && window._mapRoutePinned && window._mapRouteActivePerson && window._mapRouteActivePerson !== name) {
                 return;
             }
@@ -1053,11 +1101,15 @@ if (!isCleanRole) {
             window._mapRouteActivePerson = '';
             window._mapRoutePinned = false;
             window._mapRouteCursorClient = null;
+            if (force && window._liveMapSimSnapshot && !window._liveMapSimSnapshot.isCleanRole && !_canViewCsMapLive()) {
+                window._liveMapSimSnapshot = null;
+            }
             window.clearMapRouteOverlayDom();
         };
 
         window.toggleMapMemberRoutePin = (name, ev = null) => {
-            if (!name) return;
+            if (!name || !_canAccessMapTab()) return;
+            if (window.currentMapRole !== 'clean' && !_canViewCsMapLive()) return;
             if (window._mapRoutePinned && window._mapRouteActivePerson === name) {
                 window.hideMapMemberRoute(true);
             } else {
@@ -1066,6 +1118,13 @@ if (!isCleanRole) {
         };
 
         window.handleCleanMapMemberTap = (name, locName, ev = null) => {
+            if (!_canAccessMapTab()) return;
+            const isCsOnlyMember = Array.isArray(csMembersStore) && csMembersStore.includes(name)
+                && !(Array.isArray(cleanMembersStore) && cleanMembersStore.includes(name));
+            if (isCsOnlyMember && !_canViewCsMapLive()) {
+                window.showToast?.('🔒 未開放客服人員檔案檢視權限', true);
+                return;
+            }
             const isTouch = window.matchMedia && window.matchMedia('(hover: none)').matches;
             if (isTouch) {
                 if (window._mapRoutePinned && window._mapRouteActivePerson === name) {

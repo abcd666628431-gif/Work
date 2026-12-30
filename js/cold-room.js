@@ -14,12 +14,29 @@
             return t.includes('冰') && !t.includes('魚');
         };
 
+        // Fail-Closed 雪房權限守衛
+        const _canAccessColdRoom = () => {
+            if (window.isAdminUnlocked?.()) return true;
+            const eff = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
+                ? window.getEffectiveTabVisibilityForCurrentUser()
+                : null;
+            return !!(eff && eff.coldRoom === true);
+        };
+
+        const _requireColdRoomAccess = (silent = false) => {
+            if (_canAccessColdRoom()) return true;
+            if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
+            return false;
+        };
+
 window.crSaveData = () => {
+            if (!_canAccessColdRoom()) return false;
             safeSetLocal('coldRoomRecords', crRecords);
             safeSetLocal('coldRoomTypes', crItemTypes);
             safeSetLocal('coldRoomStalls', crStallList);
             syncConfig('coldRoom', { records: crRecords, types: crItemTypes, stalls: crStallList }, true);
             window.scheduleDashboardUpdate?.();
+            return true;
         };
 
         window.crRenderTenantSelect = (selectedVal = '') => {
@@ -34,6 +51,10 @@ window.crSaveData = () => {
         };
 
         window.crAddNewTenant = () => {
+            if (!_requireColdRoomAccess()) return;
+            if (!window.isAdminUnlocked?.() && !window.canCurrentUserEditMembers?.()) {
+                return window.showToast?.('🔒 新增雪房租戶僅限主管或管理員操作', true);
+            }
             const inp = $('crInputNewTenant');
             const raw = (inp?.value || '').trim().toUpperCase();
             if (!raw) return window.showToast('請輸入要新增的檔號（例：R-020）', true);
@@ -98,6 +119,10 @@ window.crSelectType = (t) => {
             }
         };
         window.crAddNewType = () => {
+            if (!_requireColdRoomAccess()) return;
+            if (!window.isAdminUnlocked?.() && !window.canCurrentUserEditMembers?.()) {
+                return window.showToast?.('🔒 新增貨物類型僅限主管或管理員操作', true);
+            }
             const inp = $('crInputNewType'), val = inp.value.trim();
             if (!val || crItemTypes.includes(val)) return window.showToast('類型已存在或為空', true);
             crItemTypes.push(val);
@@ -108,6 +133,10 @@ window.crSelectType = (t) => {
             window.showToast(`✅ 已新增貨物類型「${val}」`);
         };
         window.crDeleteType = (i) => {
+            if (!_requireColdRoomAccess()) return;
+            if (!window.isAdminUnlocked?.() && !window.canCurrentUserEditMembers?.()) {
+                return window.showToast?.('🔒 刪除貨物類型僅限主管或管理員操作', true);
+            }
             const targetType = crItemTypes[i];
             if (!targetType) return;
             window.showConfirm('刪除貨物類型 (1/2)', `確定要刪除「${targetType}」這個貨物類型選項嗎？`, () => {
@@ -191,6 +220,7 @@ window.crOpenAddModal = (presetTenant = 'R-067') => {
         };
 
         window.crSubmitAddRecord = () => {
+            if (!_requireColdRoomAccess()) return;
             const tenant = $('crInputTenant').value.trim();
             const qty = Number($('crInputQuantity').value);
             const staff = ($('crInputStaff')?.value || '').trim();
@@ -210,6 +240,7 @@ window.crOpenAddModal = (presetTenant = 'R-067') => {
         };
 
 window.crOpenEditModal = (id) => {
+            if (!_requireColdRoomAccess()) return;
             const r = crRecords.find(x => x.id === id); if (!r) return;
             const { date, time } = getNowInputStrs(r.depositTime);
             const csList = csMembersStore.length ? csMembersStore : teamMembers;
@@ -356,6 +387,7 @@ const { date, time } = getNowInputStrs();
         };
 
         window.crSubmitWithdraw = () => {
+            if (!_requireColdRoomAccess()) return;
             const id = $('crCurrentActionId').value;
             const qty = Number($('crInputWithdrawQty').value);
             const withdrawStaff = ($('crInputWithdrawStaff')?.value || '').trim();
@@ -413,9 +445,24 @@ const iceBatches = crRecords
 
 window.crDeleteRecord = (id, e, onConfirmed = null) => {
             if (e) e.stopPropagation();
+            if (!_requireColdRoomAccess()) return;
+            if (!window.isAdminUnlocked?.()) {
+                if (typeof window.openAdminAuthModal === 'function') {
+                    window.openAdminAuthModal({
+                        title: '管理員驗證（刪除雪房紀錄）',
+                        forcePrompt: true,
+                        onSuccess: () => window.crDeleteRecord(id, null, onConfirmed)
+                    });
+                } else {
+                    window.showToast?.('🔒 刪除雪房紀錄僅限管理員操作', true);
+                }
+                return;
+            }
+            const targetRec = crRecords.find(r => r.id === id);
             window.showConfirm('刪除紀錄', '確定要刪除這筆雪房紀錄嗎？', () => {
                 crRecords = crRecords.filter(r => r.id !== id);
                 window.crSaveData();
+                window.writeGalleryLog?.('刪除雪房紀錄', targetRec ? `${targetRec.tenant} (${targetRec.type || ''})` : String(id));
                 onConfirmed?.();
                 window.crRenderList();
                 window.showToast('已刪除');
@@ -423,13 +470,22 @@ window.crDeleteRecord = (id, e, onConfirmed = null) => {
         };
 
         window.crSaveEditRecord = (id) => {
+            if (!_requireColdRoomAccess()) return;
             const r = crRecords.find(x => x.id === id); if (!r) return;
             const tenant = $('crEditTenant').value.trim();
             const dStr = $('crEditDate').value, tStr =$('crEditTime').value;
             const staff = $('crEditStaff').value, type =$('crEditType').value;
             const remain = parseInt($('crEditRemain').value, 10);
             if (!tenant || isNaN(remain) || remain < 0) return window.showToast('填寫有誤', true);
-            r.tenant = tenant; if (dStr && tStr) r.depositTime = window.hkDateTimeToMs(dStr, tStr);
+            const prevDepositMs = Number(r.depositTime) || 0;
+            const nextDepositMs = (dStr && tStr) ? window.hkDateTimeToMs(dStr, tStr) : prevDepositMs;
+            if (Math.abs(nextDepositMs - prevDepositMs) >= 60000) {
+                if (!window.isAdminUnlocked?.()) {
+                    return window.showToast?.('🔒 修改入庫時間僅限管理員核准（防規避 24 小時逾時檢查）', true);
+                }
+                window.writeGalleryLog?.('修改雪房入庫時間', r.tenant, `${new Date(prevDepositMs).toLocaleString('zh-TW', { hour12: false })} → ${dStr} ${tStr}`);
+            }
+            r.tenant = tenant; r.depositTime = nextDepositMs;
             r.staff = staff || '未指定'; r.type = type; r.remainingQuantity = remain;
             if (remain > (Number(r.depositQuantity) || 0)) r.depositQuantity = remain;
             r.status = remain === 0 ? 'history' : 'active';
@@ -438,6 +494,7 @@ window.crDeleteRecord = (id, e, onConfirmed = null) => {
         };
 
         window.crExportToCSV = () => {
+            if (!_requireColdRoomAccess()) return;
             if (crRecords.length === 0) return window.showToast('沒有資料', true);
             const rows = [['紀錄ID', '狀態', '檔主', '經手客服', '類型', '初始數量', '剩餘數量', '存入時間'], ...crRecords.map(r => [r.id, r.status === 'active' ? '存放中' : '歷史', r.tenant, r.staff || '未指定', r.type || '未指定', r.depositQuantity, r.remainingQuantity, new Date(r.depositTime).toLocaleString('zh-TW', { hour12: false })])];
             const csvText = "\uFEFF" + rows.map(r => r.map(f => `"${String(f ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
@@ -457,6 +514,10 @@ window.crDeleteRecord = (id, e, onConfirmed = null) => {
         window.crRenderList = () => {
             const container = $('crRecordsContainer'); 
             if (!container) return; 
+            if (!_canAccessColdRoom()) {
+                container.innerHTML = '';
+                return;
+            }
             window.crUpdateNotificationBtn();
 
             const filtered = crRecords.filter(r => (r.status === 'completed' ? 'history' : r.status) === crCurrentTab);

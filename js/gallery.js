@@ -1,4 +1,41 @@
+// Fail-Closed 圖庫權限守衛
+const _canAccessGallery = () => {
+    if (window.isAdminUnlocked?.()) return true;
+    const vis = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
+        ? window.getEffectiveTabVisibilityForCurrentUser()
+        : null;
+    return !!(vis && vis.gallery === true);
+};
+
+const _requireGalleryAccess = (silent = false) => {
+    if (_canAccessGallery()) return true;
+    if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
+    return false;
+};
+
+const _requireGalleryAdmin = (title, onSuccess) => {
+    if (window.isAdminUnlocked?.()) return true;
+    if (typeof window.openAdminAuthModal === 'function' && typeof onSuccess === 'function') {
+        window.openAdminAuthModal({ title, forcePrompt: true, onSuccess });
+    } else {
+        window.showToast?.('🔒 此操作僅限管理員執行', true);
+    }
+    return false;
+};
+
+const _isGalleryItemHistorical = (item) => {
+    if (!item || !item.createdAt) return false;
+    const toHKDate = (ms) => {
+        const hk = new Date(ms + 8 * 3600000);
+        return `${hk.getUTCFullYear()}-${String(hk.getUTCMonth() + 1).padStart(2, '0')}-${String(hk.getUTCDate()).padStart(2, '0')}`;
+    };
+    return toHKDate(Number(item.createdAt)) !== toHKDate(Date.now());
+};
+
+const _GALLERY_LOCKED_SYSTEM_CATS = new Set(['全部', '提早收工', '清潔', '營業相', '測溫相', '返豬相', '未導出']);
+
 window.autoCleanupGalleryToTrash = async () => {
+            if (!window.isAdminUnlocked?.()) return;
             const curOffset = (typeof timeOffset !== 'undefined' ? Number(timeOffset) : 0) || (Number(window.timeOffset) || 0);
             if (curOffset !== 0 || (typeof isFastForwarding !== 'undefined' && isFastForwarding)) return;
 
@@ -672,6 +709,7 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
 
         window.editCurrentFullscreenImg = (e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
             const id = window._currentViewerImageId;
             if (!id) return;
             window.closeFullscreenImg();
@@ -680,9 +718,13 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
 
         window.deleteCurrentFullscreenImg = (e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
             const id = window._currentViewerImageId;
             if (!id) return;
             const item = (galleryItems || []).find(x => String(x.id) === String(id));
+            if (item && _isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員刪除', true);
+            }
             const label = item ? `「${item.title || '無標題'}」（${item.time || '12:00'}）` : '這張相片';
             window.showConfirm('刪除這張相片', `確定要將 ${label} 移至還原清單嗎？`, async () => {
                 window.closeFullscreenImg();
@@ -732,6 +774,10 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
         };
 
         window.handleGalleryUpload = async (input) => {
+            if (!_requireGalleryAccess()) {
+                try { if (input) input.value = ''; } catch (e) {}
+                return;
+            }
             const files = Array.from(input?.files || []);
             if (!files.length) return;
             try {
@@ -743,6 +789,7 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
 
 window._isProcessingFiles = false;
         window.processImageFilesUpload = async (files) => {
+            if (!_requireGalleryAccess()) return;
             if (window._isProcessingFiles) {
                 return window.showToast("⏳ 正在處理上一張相片，請稍候...", true);
             }
@@ -911,6 +958,13 @@ window._isProcessingFiles = false;
 window._isRotatingFullscreen = false;
         window.rotateFullscreenImg = async (angleDeg, e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
+            const targetItem = window._currentViewerImageId
+                ? (galleryItems || []).find(x => String(x.id) === String(window._currentViewerImageId))
+                : null;
+            if (targetItem && _isGalleryItemHistorical(targetItem) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
+            }
             if (window._isRotatingFullscreen) return;
             const imgEl = $('imageViewerImg');
             if (!imgEl || !imgEl.src) return;
@@ -1124,10 +1178,14 @@ window.viewHdImage = async (id, e) => {
 
         window.deleteGalleryItem = async (id, e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
             $('galleryItemEditModal')?.remove();
 
             const item = galleryItems.find(i => i.id === id);
             if (!item) return;
+            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員刪除', true);
+            }
 
             window.removeIdsFromUploadQueue([id]);
             item.isDeleted = true;
@@ -1173,13 +1231,20 @@ window.writeGalleryLog('移至垃圾桶', photoName, `分類: ${item.category ||
             }
             window.renderDashboard?.();
             window.refreshGalleryStackManageModalIfOpen?.();
-            await window.autoSyncClosedStallsToPatrol(true); // 🌟 照片被取消/刪除，立即撤銷剔檔中的 0
+            if (window.isAdminUnlocked?.() || window.getEffectiveTabVisibilityForCurrentUser?.()?.patrol === true) {
+                await window.autoSyncClosedStallsToPatrol(true); // 🌟 照片被取消/刪除，立即撤銷剔檔中的 0
+            }
             window.showToast("🗑️ 圖片已移至垃圾桶");
         };
 
 window.deleteSelectedGalleryItems = () => {
+    if (!_requireGalleryAccess()) return;
     const count = window.selectedGalleryIds.size;
     if (!count) return window.showToast("尚未選取任何圖片", true);
+    const selectedItems = (galleryItems || []).filter(i => window.selectedGalleryIds.has(i.id));
+    if (selectedItems.some(i => _isGalleryItemHistorical(i)) && !window.isAdminUnlocked?.()) {
+        return window.showToast?.('🔒 所選項目包含過往日期已歸檔照片，僅限管理員刪除', true);
+    }
 
     window.showConfirm("移至還原清單", `確定要將已選取的 ${count} 張圖片移入還原清單嗎？`, async () => {
         const now = Date.now();
@@ -1235,7 +1300,9 @@ window.writeGalleryLog('批次移至垃圾桶', displayTarget, `批次刪除`);
         await window.renderGallery();
         window.renderDashboard?.();
 
-        await window.autoSyncClosedStallsToPatrol(true); // 🌟 批次刪除照片，立即撤銷剔檔中的 0
+        if (window.isAdminUnlocked?.() || window.getEffectiveTabVisibilityForCurrentUser?.()?.patrol === true) {
+            await window.autoSyncClosedStallsToPatrol(true); // 🌟 批次刪除照片，立即撤銷剔檔中的 0
+        }
 
 
         if ($('galleryTrashModal') && !$('galleryTrashModal').classList.contains('hidden')) {
@@ -1247,6 +1314,7 @@ window.writeGalleryLog('批次移至垃圾桶', displayTarget, `批次刪除`);
 };
 
         window.restoreGalleryItem = async (id) => {
+            if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(i => String(i.id) === String(id));
             if (!item) return;
 
@@ -1293,6 +1361,7 @@ window._lastRenderFingerprint = '';
         };
 
         window.restoreDateGroupItems = async (dateStr) => {
+            if (!_requireGalleryAccess()) return;
             const trashed = galleryItems.filter(i => {
                 if (!i.isDeleted) return false;
                 return window.formatDateStrHK(i.createdAt || Date.now()) === dateStr;
@@ -1351,6 +1420,7 @@ window._lastRenderFingerprint = '';
         };
 
         window.restoreAllTrashItems = async () => {
+            if (!_requireGalleryAccess()) return;
             const trashed = galleryItems.filter(i => i.isDeleted);
             if (!trashed.length) return;
 
@@ -1405,6 +1475,8 @@ window._lastRenderFingerprint = '';
         };
 
 window.clearTrashPermanently = () => {
+            if (!_requireGalleryAccess()) return;
+            if (!_requireGalleryAdmin('管理員驗證（永久清空回收桶）', () => window.clearTrashPermanently())) return;
             const trashed = galleryItems.filter(i => i.isDeleted);
             if (!trashed.length) return window.showToast("垃圾桶已經是空的", true);
 
@@ -1474,6 +1546,7 @@ window.writeGalleryLog('永久清空', clearedSummary, '永久刪除且無法復
         window.collapsedTrashDates = new Set(getLocal('work_trash_expanded_dates', []));
 
         window.openTrashModal = async () => {
+            if (!_requireGalleryAccess()) return;
             $('galleryTrashModal')?.classList.replace('hidden', 'flex');
             await window.pruneExpiredRestoreItems(true);
             window.renderTrashList();
@@ -1619,8 +1692,12 @@ let cardsHtml = '';
 
         window.openEditGalleryModal = (id, e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(x => x.id === id);
             if (!item) return;
+            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
+            }
 
             const catList = ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相', '返豬相'];
             const rawCat = item.category === '收工' ? '提早收工' : item.category;
@@ -1867,8 +1944,12 @@ window.updateModalEarlyCloseBtnUI = () => {
         };
 
         window.saveGalleryItemEdit = async (id) => {
+            if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(x => x.id === id);
             if (!item) return;
+            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
+            }
 
             let newTitle = $('editModalTitleInput')?.value.trim() || '無標題';
             const newTime = $('editModalTimeInput')?.value || '12:00';
@@ -2287,6 +2368,7 @@ window._cachedExportDirHandle = null;
         getDirHandleFromIDB().then(h => { if (h) window._cachedExportDirHandle = h; }).catch(() => {});
 
         window.exportAllGalleryImages = async () => {
+            if (!_requireGalleryAccess()) return;
             let targetItems = [];
             if (window.isGallerySelectMode && window.selectedGalleryIds.size > 0) {
                 targetItems = galleryItems.filter(i => !i.isDeleted && window.selectedGalleryIds.has(i.id));
@@ -2466,25 +2548,23 @@ window._cachedExportDirHandle = null;
         window._stallAuditWarnings = window._stallAuditWarnings || {};
         window._stallAuditLastResults = window._stallAuditLastResults || [];
 
-        window.getAiAuditApiKey = () => {
-            try {
-                // 清除舊版永久存在本機的明文金鑰，改為僅存於當次工作階段
-                if (localStorage.getItem('work_chatanywhere_api_key')) {
-                    const legacy = (localStorage.getItem('work_chatanywhere_api_key') || '').replace(/\s+/g, '');
-                    if (legacy && !sessionStorage.getItem('work_chatanywhere_api_key')) {
-                        sessionStorage.setItem('work_chatanywhere_api_key', legacy);
-                    }
-                    localStorage.removeItem('work_chatanywhere_api_key');
-                }
-                return (sessionStorage.getItem('work_chatanywhere_api_key') || '').replace(/\s+/g, '');
-            } catch (_) {
-                return '';
-            }
+        // 安全防護：清除任何舊版殘留於瀏覽器儲存體的明文 AI 金鑰，改為僅存模組私有記憶體且限管理員設定
+        let _aiAuditApiKeyMem = '';
+        try {
+            localStorage.removeItem('work_chatanywhere_api_key');
+            sessionStorage.removeItem('work_chatanywhere_api_key');
+        } catch (_) {}
+
+        const _getAiAuditApiKey = () => {
+            if (!window.isAdminUnlocked?.()) return '';
+            return _aiAuditApiKeyMem;
         };
 
         window.promptSetAiApiKey = (onSaved) => {
+            if (!_requireGalleryAccess()) return;
+            if (!_requireGalleryAdmin('管理員驗證（設定 AI 核對金鑰）', () => window.promptSetAiApiKey(onSaved))) return;
             $('aiApiKeyModal')?.remove();
-            const curKey = window.getAiAuditApiKey();
+            const hasKey = !!_aiAuditApiKeyMem;
             const modalHtml = `
             <div id="aiApiKeyModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10060] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
                 <div class="bg-white rounded-2xl p-4 w-full max-w-[330px] shadow-2xl space-y-3 animate-pop-in" onclick="event.stopPropagation()">
@@ -2492,10 +2572,10 @@ window._cachedExportDirHandle = null;
                         <h3 class="font-black text-sm text-slate-800 flex items-center"><i data-lucide="key-round" class="w-4 h-4 mr-1.5 text-indigo-600"></i>設定 AI 核對金鑰</h3>
                         <button type="button" onclick="document.getElementById('aiApiKeyModal')?.remove()" class="text-slate-400 hover:text-slate-600 p-1"><i data-lucide="x" class="w-4 h-4"></i></button>
                     </div>
-                    <p class="text-[11px] text-slate-500 leading-relaxed">金鑰僅暫存於本次分頁工作階段，關閉分頁後自動清除以策安全。</p>
-                    <input type="password" id="chatAnywhereKeyInput" value="${window.escAttr(curKey)}" placeholder="輸入 API Key (sk-...)" autocomplete="off" spellcheck="false" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
+                    <p class="text-[11px] text-slate-500 leading-relaxed">金鑰僅暫存於記憶體（不寫入本機暫存），重新整理或關閉分頁後立即清除。</p>
+                    <input type="password" id="chatAnywhereKeyInput" value="" placeholder="${hasKey ? '已設定（輸入新金鑰即可覆蓋）' : '輸入 API Key (sk-...)'}" autocomplete="off" spellcheck="false" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
                     <div class="flex justify-between items-center gap-2 pt-1">
-                        <button type="button" onclick="try{sessionStorage.removeItem('work_chatanywhere_api_key');localStorage.removeItem('work_chatanywhere_api_key');}catch(_){} document.getElementById('chatAnywhereKeyInput').value=''; window.showToast('已清除暫存金鑰');" class="px-2.5 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">清除</button>
+                        <button type="button" id="clearChatAnywhereKeyBtn" class="px-2.5 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">清除</button>
                         <div class="flex gap-1.5">
                             <button type="button" onclick="document.getElementById('aiApiKeyModal')?.remove()" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">取消</button>
                             <button type="button" id="saveChatAnywhereKeyBtn" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black shadow-xs">儲存並繼續</button>
@@ -2505,20 +2585,33 @@ window._cachedExportDirHandle = null;
             </div>`;
             document.body.insertAdjacentHTML('beforeend', modalHtml);
             if (window.lucide) lucide.createIcons({ root: $('aiApiKeyModal') });
+            $('clearChatAnywhereKeyBtn').onclick = () => {
+                _aiAuditApiKeyMem = '';
+                try {
+                    sessionStorage.removeItem('work_chatanywhere_api_key');
+                    localStorage.removeItem('work_chatanywhere_api_key');
+                } catch (_) {}
+                const inp = $('chatAnywhereKeyInput');
+                if (inp) { inp.value = ''; inp.placeholder = '輸入 API Key (sk-...)'; }
+                window.showToast('已清除暫存金鑰');
+            };
             $('saveChatAnywhereKeyBtn').onclick = () => {
                 const val = ($('chatAnywhereKeyInput')?.value || '').replace(/\s+/g, '');
                 if (!val) return window.showToast('⚠️ 請輸入有效的 API Key', true);
+                _aiAuditApiKeyMem = val;
                 try {
-                    sessionStorage.setItem('work_chatanywhere_api_key', val);
+                    sessionStorage.removeItem('work_chatanywhere_api_key');
                     localStorage.removeItem('work_chatanywhere_api_key');
                 } catch (_) {}
                 $('aiApiKeyModal')?.remove();
-                window.showToast('✅ API Key 已暫存於本次工作階段');
+                window.showToast('✅ API Key 已暫存於記憶體');
                 if (typeof onSaved === 'function') onSaved();
             };
         };
 
 window.confirmCheckGalleryStalls = () => {
+            if (!_requireGalleryAccess()) return;
+            if (!_requireGalleryAdmin('管理員驗證（執行 AI 圖片核對）', () => window.confirmCheckGalleryStalls())) return;
             const targets = (galleryItems || []).filter(item => {
                 if (item.isDeleted) return false;
                 const normCat = item.category === '收工' ? '提早收工' : item.category;
@@ -2680,7 +2773,11 @@ return {
         };
 
         window.executeBatchStallCheck = async (targets) => {
-            const apiKey = window.getAiAuditApiKey();
+            if (!_requireGalleryAccess()) return;
+            if (!window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 AI 圖片核對僅限管理員執行', true);
+            }
+            const apiKey = _getAiAuditApiKey();
             if (!apiKey) return window.promptSetAiApiKey(() => window.executeBatchStallCheck(targets));
 
             const startTimeMs = performance.now();
@@ -2784,6 +2881,7 @@ return {
         };
 
         window.applyAllStallAuditFixes = async () => {
+            if (!_requireGalleryAccess()) return;
             const fixableList = (window._stallAuditLastResults || []).filter(w => w.suggested);
             if (!fixableList.length) return window.showToast('沒有可自動套用的建議檔號', true);
 
@@ -2834,6 +2932,7 @@ return {
         };
 
         window.openStallAuditResultModal = async () => {
+            if (!_requireGalleryAccess()) return;
             $('stallAuditResultModal')?.remove();
             const list = window._stallAuditLastResults || [];
             if (!list.length) return window.showToast('✅ 目前沒有待處理的異常檔號');
@@ -2916,8 +3015,12 @@ return {
         };
 
         window.applyStallAuditFix = async (itemId, newTitle) => {
+            if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(x => x.id === itemId);
             if (!item || !newTitle) return;
+            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
+            }
 
             const oldTitle = item.title || '無標題';
             const editTs = Date.now();
@@ -2949,6 +3052,7 @@ return {
         };
 
         window.dismissStallAuditWarning = (itemId) => {
+            if (!_requireGalleryAccess()) return;
             delete window._stallAuditWarnings[itemId];
             window._stallAuditLastResults = (window._stallAuditLastResults || []).filter(x => x.itemId !== itemId);
             document.getElementById(`audit-row-${itemId}`)?.remove();
@@ -2959,6 +3063,7 @@ return {
         };
 
 window.exportGalleryExcelCSV = async () => {
+            if (!_requireGalleryAccess()) return;
             try { await window.ensureXlsxLoaded(); } catch (e) { console.warn(e); }
 
             const targetItems = galleryItems.filter(i => {
@@ -3205,6 +3310,7 @@ window.exportGalleryExcelCSV = async () => {
         };
 
         window.setGalleryCategory = (cat) => {
+            if (!_requireGalleryAccess()) return;
             currentGalleryCategory = cat;
             window._lastRenderCategory = '';    // 重置分類快取讓按鈕變色
             window._lastRenderFingerprint = ''; // 重置指紋即時過濾照片
@@ -3212,6 +3318,7 @@ window.exportGalleryExcelCSV = async () => {
         };
 
         window.jumpToGalleryCategory = (cat) => {
+            if (!_requireGalleryAccess()) return;
             const mapped = cat === '收工' ? '提早收工'
                 : (cat === '上午測溫' || cat === '下午測溫') ? '測溫相'
                 : (cat === '清潔相') ? '清潔'
@@ -3336,6 +3443,10 @@ window.exportGalleryExcelCSV = async () => {
         window.renderGallery = async () => {
             const sidebar = $('gallerySidebar'), grid = $('galleryGrid');
             if (!sidebar || !grid) return;
+            if (!_canAccessGallery()) {
+                grid.innerHTML = '';
+                return;
+            }
 
             const catListSig = galleryCategories.join('|');
             if (window._lastRenderCategory !== currentGalleryCategory || sidebar.dataset.catListSig !== catListSig) {
@@ -3933,6 +4044,7 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
 
         window._isConfirmingBatchUpload = false;
         window.confirmBatchUpload = async () => {
+            if (!_requireGalleryAccess()) return;
             if (window._isConfirmingBatchUpload) return;
             const items = [...window.pendingUploadImages];
             if (!items.length) return;
@@ -5248,6 +5360,10 @@ window._uploadRetryCount = 0;
 window._uploadRetryTimer = null;
 
 window.resumeBatchUploadQueue = async () => {
+            if (!_canAccessGallery()) {
+                releaseWakeLock();
+                return;
+            }
             if (window.isUploading) return;
             if (!navigator.onLine || !window._uploadQueue || !window._uploadQueue.length) {
                 releaseWakeLock();
@@ -5286,7 +5402,20 @@ window.resumeBatchUploadQueue = async () => {
                 const UPLOAD_CONCURRENCY = 2;
 
                 const uploadOneItem = async (item) => {
-                    const docId = String(item.tempId || item.id);
+                    const docId = String(item.tempId || item.id || '');
+                    if (!/^[a-zA-Z0-9_-]{3,80}$/.test(docId)) {
+                        skippedCount++;
+                        window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
+                        persistSafeUploadQueue();
+                        return;
+                    }
+                    const existingOwnerItem = (galleryItems || []).find(g => String(g?.id) === docId && g.sessionId && window.clientSessionId && g.sessionId !== window.clientSessionId);
+                    if (existingOwnerItem && !window.isAdminUnlocked?.()) {
+                        skippedCount++;
+                        window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
+                        persistSafeUploadQueue();
+                        return;
+                    }
                     const imgVer = window.getGalleryImgVer(item);
                     const verKey = `${docId}_v_${imgVer}`;
                     const thumbVerKey = `thumb_${docId}_v_${imgVer}`;
@@ -5446,6 +5575,8 @@ window.resumeBatchUploadQueue = async () => {
 
 
         window.openCategoryManager = () => {
+            if (!_requireGalleryAccess()) return;
+            if (!_requireGalleryAdmin('管理員驗證（管理圖庫分類）', () => window.openCategoryManager())) return;
             $('categoryManageList').innerHTML = `
                 <div class="flex gap-2 mb-2">
                     <input type="text" id="newCatInput" placeholder="新分類名稱..." class="flex-1 border border-slate-300 rounded-lg p-1 text-xs">
@@ -5453,7 +5584,7 @@ window.resumeBatchUploadQueue = async () => {
                 </div>
                 <div class="space-y-1">${galleryCategories.map((c, idx) => `
                     <div class="flex justify-between items-center p-1.5 bg-white rounded-lg border border-slate-200 text-xs font-bold text-slate-700">
-                        <span>${window.esc(c)}</span>${(c !== '全部' && c !== '未導出') ? `<button onclick="window.removeCategoryAction(${idx})" class="text-slate-400 hover:text-red-500"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span class="text-[9px] text-slate-400">預設</span>'}
+                        <span>${window.esc(c)}</span>${!_GALLERY_LOCKED_SYSTEM_CATS.has(c) ? `<button onclick="window.removeCategoryAction(${idx})" class="text-slate-400 hover:text-red-500"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span class="text-[9px] text-slate-400">系統鎖定</span>'}
                     </div>`).join('')}</div>`;
             $('categoryManageModal')?.classList.replace('hidden', 'flex');
             window.safeCreateIcons({ root: $('categoryManageModal') });
@@ -5461,6 +5592,8 @@ window.resumeBatchUploadQueue = async () => {
 
         window.closeCategoryManager = () => $('categoryManageModal')?.classList.replace('flex', 'hidden');
         window.addCategoryAction = () => {
+            if (!_requireGalleryAccess()) return;
+            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 分類管理僅限管理員操作', true);
             const val = $('newCatInput')?.value.trim();
             if (!val) return window.showToast('請輸入分類名稱', true);
             if (galleryCategories.includes(val)) return window.showToast('分類已存在', true);
@@ -5477,6 +5610,12 @@ window.resumeBatchUploadQueue = async () => {
         };
 
         window.removeCategoryAction = (idx) => {
+            if (!_requireGalleryAccess()) return;
+            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 分類管理僅限管理員操作', true);
+            const target = galleryCategories[idx];
+            if (!target || _GALLERY_LOCKED_SYSTEM_CATS.has(target)) {
+                return window.showToast?.('🔒 系統核心分類禁止刪除', true);
+            }
             const removed = galleryCategories.splice(idx, 1)[0];
             safeSetLocal('work_cache_gallery_categories', galleryCategories);
             syncConfig('gallery_categories', { categories: galleryCategories });

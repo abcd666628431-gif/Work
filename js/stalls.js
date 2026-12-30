@@ -191,7 +191,32 @@
             if (!$('dashboardPage')?.classList.contains('hidden')) window.scheduleDashboardUpdate?.();
         };
 
+        // Fail-Closed 攤位主檔與收市查詢權限守衛
+        const _canAccessClosing = () => {
+            if (window.isAdminUnlocked?.()) return true;
+            const eff = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
+                ? window.getEffectiveTabVisibilityForCurrentUser()
+                : null;
+            return !!(eff && eff.closing === true);
+        };
+
+        const _canMaintainStallDb = () => !!window.isAdminUnlocked?.();
+
+        const _requireStallAdmin = (title, onSuccess) => {
+            if (_canMaintainStallDb()) return true;
+            if (typeof window.openAdminAuthModal === 'function' && typeof onSuccess === 'function') {
+                window.openAdminAuthModal({ title, forcePrompt: true, onSuccess });
+            } else {
+                window.showToast?.('🔒 維護攤位主檔資料庫僅限管理員操作', true);
+            }
+            return false;
+        };
+
         const saveStallDatabase = (syncCloud = true) => {
+            if (syncCloud && !_canMaintainStallDb()) {
+                window.showToast?.('🔒 寫入攤位主檔資料庫僅限管理員操作', true);
+                return false;
+            }
             _invalidateStallCaches();
             window._stallDbUpdatedAt = Date.now();
             safeSetLocal(STALL_STORAGE_KEY, window.stallList);
@@ -200,6 +225,7 @@
                 syncConfig('stall_database', { stalls: window.stallList, updatedAt: window._stallDbUpdatedAt }, true);
             }
             window.refreshAllStallDependentViews();
+            return true;
         };
         window.saveStallDatabase = saveStallDatabase;
 
@@ -261,6 +287,10 @@
         };
 
         window.handleUploadStallOwnerPhoto = async (stallKey, input) => {
+            if (!_canMaintainStallDb()) {
+                if (input) input.value = '';
+                return window.showToast?.('🔒 上傳或更換檔主相片僅限管理員操作', true);
+            }
             const file = input?.files?.[0];
             if (!file) return;
             if (!file.type.startsWith('image/')) {
@@ -288,6 +318,7 @@
                     else window.renderPatrol?.();
                 }
                 window.refreshPatrolOwnerPhotoModal?.(stallKey);
+                window.writeGalleryLog?.('更新檔主相片', stallKey);
                 window.showToast(`✅ 已更新 ${stallKey} 檔主相片！`);
             } catch (err) {
                 console.error('檔主相片上傳失敗:', err);
@@ -298,6 +329,7 @@
         };
 
         window.deleteStallOwnerPhoto = (stallKey) => {
+            if (!_requireStallAdmin('管理員驗證（移除檔主相片）', () => window.deleteStallOwnerPhoto(stallKey))) return;
             window.showConfirm('移除檔主相片', `確定要移除 ${stallKey} 的檔主相片嗎？`, async () => {
                 delete window._stallOwnerPhotosMap[stallKey];
                 await idbDel(`stall_photo_${stallKey}`).catch(() => {});
@@ -318,6 +350,7 @@
                     else window.renderPatrol?.();
                 }
                 window.refreshPatrolOwnerPhotoModal?.(stallKey);
+                window.writeGalleryLog?.('移除檔主相片', stallKey);
                 window.showToast(`🗑️ 已移除 ${stallKey} 檔主相片`);
             });
         };
@@ -379,6 +412,11 @@
         };
 
         window.searchStall = () => {
+            if (!_canAccessClosing()) {
+                const rl = $('stallResultList');
+                if (rl) { rl.innerHTML = ''; rl.classList.add('hidden'); }
+                return;
+            }
             if (!window._stallPhotosHydrated) window.hydrateStallOwnerPhotosFromIDB();
 
             const inputEl = $('stallQueryInput');
@@ -503,10 +541,12 @@
                     ? `<span class="px-1.5 py-0.2 rounded text-[10px] font-black text-white shrink-0 ${gender === '男' ? 'bg-blue-600' : 'bg-rose-500'}">${gender}</span>`
                     : '';
 
+                const canEditPhoto = _canMaintainStallDb();
                 const photoBoxHtml = photoUrl ? `
                     <div class="relative w-14 h-14 shrink-0">
                         <img src="${photoUrl}" onclick="window.openFullscreenImg(window._stallOwnerPhotosMap['${safeKey}'], null)"
                             class="w-14 h-14 rounded-xl object-cover border-2 border-slate-200 shadow-2xs cursor-zoom-in bg-slate-50" title="點擊放大檔主相片">
+                        ${canEditPhoto ? `
                         <button type="button" onclick="event.stopPropagation(); window.deleteStallOwnerPhoto('${safeKey}')"
                             class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 hover:bg-rose-600 text-white border border-white shadow flex items-center justify-center active:scale-90 transition-transform" title="移除相片">
                             <i data-lucide="x" class="w-2.5 h-2.5"></i>
@@ -514,13 +554,16 @@
                         <label class="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white border-2 border-white shadow flex items-center justify-center cursor-pointer active:scale-90 transition-transform" title="更換相片">
                             <i data-lucide="camera" class="w-2.5 h-2.5"></i>
                             <input type="file" accept="image/*" class="hidden" onchange="window.handleUploadStallOwnerPhoto('${safeKey}', this)">
-                        </label>
-                    </div>` : `
+                        </label>` : ''}
+                    </div>` : (canEditPhoto ? `
                     <label class="w-14 h-14 shrink-0 rounded-xl border-2 border-dashed border-slate-300 hover:border-indigo-400 bg-slate-50 hover:bg-indigo-50/40 flex flex-col items-center justify-center gap-0.5 cursor-pointer text-slate-400 hover:text-indigo-600 transition-colors active:scale-95" title="上傳檔主相片">
                         <i data-lucide="camera" class="w-4 h-4"></i>
                         <span class="text-[9px] font-black leading-none">上傳相片</span>
                         <input type="file" accept="image/*" class="hidden" onchange="window.handleUploadStallOwnerPhoto('${safeKey}', this)">
-                    </label>`;
+                    </label>` : `
+                    <div class="w-14 h-14 shrink-0 rounded-xl border border-slate-200 bg-slate-50 flex flex-col items-center justify-center text-slate-300">
+                        <i data-lucide="user" class="w-5 h-5"></i>
+                    </div>`);
 
                 return `
                 <div class="bg-white border border-slate-200 rounded-2xl p-3 shadow-xs space-y-2.5">
@@ -558,6 +601,10 @@
         };
 
         window.toggleDatabaseModal = (show) => {
+            if (show && !_canAccessClosing()) {
+                window.showToast?.('🔒 此功能未開放權限', true);
+                return;
+            }
             const modal = $('dbModal');
             if (!modal) return;
             modal.classList.toggle('hidden', !show);
@@ -567,9 +614,11 @@
         };
 
 window.updateStallOwner = (index, val) => {
+            if (!_canMaintainStallDb()) return window.showToast?.('🔒 修改攤位資料僅限管理員操作', true);
             if (!window.stallList || !window.stallList[index]) return;
             window.stallList[index].owner = String(val || '').trim();
             saveStallDatabase();
+            window.writeGalleryLog?.('修改檔主姓名', `${window.stallList[index].code} → ${window.stallList[index].owner}`);
             window.showToast(`✅ 已更新 ${window.stallList[index].code} 檔主姓名`);
         };
 
@@ -586,6 +635,7 @@ window.updateStallOwner = (index, val) => {
                 return parts.map(p => `<div class="whitespace-nowrap leading-tight">${window.esc(p)}</div>`).join('');
             };
 
+            const canMaintainDb = _canMaintainStallDb();
             tbody.innerHTML = (window.stallList || []).map((item, index) => {
                 const ownerVal = item.owner || window.getStallOwnerName(item.floor, item.code) || '';
                 const g = String(item.gender || '').trim();
@@ -605,10 +655,11 @@ window.updateStallOwner = (index, val) => {
                     <td class="p-1.5 font-bold text-slate-800">${item.name ? window.esc(item.name) : '<span class="text-slate-300">無</span>'}</td>
                     <td class="p-1.5 font-mono text-[10px] text-slate-600">${formatHoursLinesHtml(item.hours)}</td>
                     <td class="p-1.5 text-right whitespace-nowrap">
+                        ${canMaintainDb ? `
                         <div class="inline-flex items-center justify-end gap-1">
                             <button type="button" onclick="window.openEditStallModal(${index})" title="修改攤位" class="text-indigo-500 hover:text-indigo-700 p-0.5 cursor-pointer"><i data-lucide="edit-3" class="w-3.5 h-3.5"></i></button>
                             <button type="button" onclick="window.deleteStall(${index})" title="刪除攤位" class="text-red-400 hover:text-red-600 p-0.5 cursor-pointer"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                        </div>
+                        </div>` : `<span class="text-[10px] text-slate-300">唯讀</span>`}
                     </td>
                 </tr>`;
             }).join('');
@@ -619,6 +670,7 @@ window.updateStallOwner = (index, val) => {
         window.renderDatabaseTable = renderDatabaseTable;
 
         window.addNewStall = () => {
+            if (!_requireStallAdmin('管理員驗證（新增攤位）', () => window.addNewStall())) return;
             const floor = $('newFloor')?.value.trim();
             const code = $('newCode')?.value.trim().replace(/^#/, '');
             const owner = $('newOwner')?.value.trim() || '';
@@ -649,6 +701,7 @@ window.updateStallOwner = (index, val) => {
                 gender: ''
             });
             saveStallDatabase(true);
+            window.writeGalleryLog?.('新增攤位', `${floor} ${normCode}`);
 
             if ($('newCode')) $('newCode').value = '';
             if ($('newOwner')) $('newOwner').value = '';
@@ -658,12 +711,14 @@ window.updateStallOwner = (index, val) => {
         };
 
         window.toggleStallGender = (index) => {
+            if (!_canMaintainStallDb()) return window.showToast?.('🔒 修改攤位資料僅限管理員操作', true);
             const item = (window.stallList || [])[index];
             if (!item) return;
             const cur = String(item.gender || '').trim();
             const next = cur === '男' ? '女' : (cur === '女' ? '' : '男');
             window.stallList[index] = { ...item, gender: next };
             saveStallDatabase(true);
+            window.writeGalleryLog?.('修改檔主性別', `${item.code} → ${next || '未設'}`);
             window.showToast(`✅ ${item.code} 性別已切換為「${next || '未設'}」`);
         };
 
@@ -745,6 +800,7 @@ window.updateStallOwner = (index, val) => {
         };
 
         window.saveEditStallModal = (index) => {
+            if (!_canMaintainStallDb()) return window.showToast?.('🔒 修改攤位資料僅限管理員操作', true);
             const item = (window.stallList || [])[index];
             if (!item) return;
             const floor = $('editStallFloor')?.value.trim();
@@ -780,22 +836,28 @@ window.updateStallOwner = (index, val) => {
                 type: item.type || _defaultStallTypeByFloor(floor)
             };
             saveStallDatabase(true);
+            window.writeGalleryLog?.('修改攤位資料', `${floor} ${normCode}`);
             document.getElementById('editStallModal')?.remove();
             window.showToast(`✅ 已更新攤位 ${normCode}`);
         };
 
         window.deleteStall = (index) => {
+            if (!_requireStallAdmin('管理員驗證（刪除攤位主檔）', () => window.deleteStall(index))) return;
+            const target = (window.stallList || [])[index];
             window.showConfirm('刪除攤位', '確定要刪除此筆攤位資料嗎？', () => {
                 window.stallList.splice(index, 1);
                 saveStallDatabase();
+                window.writeGalleryLog?.('刪除攤位', target ? `${target.floor} ${target.code}` : String(index));
                 window.showToast('已刪除攤位');
             });
         };
 
         window.resetTo108Stalls = () => {
+            if (!_requireStallAdmin('管理員驗證（還原預設 103 筆攤位數據）', () => window.resetTo108Stalls())) return;
             window.showConfirm('還原數據', '確定要還原為初始 103 筆數據嗎？', () => {
                 window.stallList = parseRawData();
                 saveStallDatabase(true);
+                window.writeGalleryLog?.('還原攤位主檔', '重置為初始 103 筆');
                 window.showToast('✅ 已成功還原 103 筆原始數據！');
             });
         };

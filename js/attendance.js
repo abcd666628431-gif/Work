@@ -31,20 +31,25 @@
             }
         };
 
-        // 打卡出勤資料免密碼直接讀取與同步，並於本機保留快取以秒開
-        window.attendanceStore = (() => {
-            try {
-                const cached = typeof getLocal === 'function' ? getLocal(ATT_CACHE_KEY, null) : JSON.parse(localStorage.getItem(ATT_CACHE_KEY) || 'null');
-                if (cached && cached.months && typeof cached.months === 'object') {
-                    return {
-                        months: cached.months,
-                        activeMonth: cached.activeMonth || '',
-                        updatedAt: Number(cached.updatedAt) || 0
-                    };
-                }
-            } catch (_) {}
-            return { months: {}, activeMonth: '', updatedAt: 0 };
-        })();
+        // Fail-Closed 權限守衛：僅管理員或明確開放 attendance 選單權限者可存取
+        const _canUseAttendance = () => {
+            if (window.isAdminUnlocked?.()) return true;
+            return typeof window.canCurrentUserUseSettingsMenu === 'function'
+                && window.canCurrentUserUseSettingsMenu('attendance') === true;
+        };
+
+        const _requireAttendanceAccess = (silent = false) => {
+            if (_canUseAttendance()) return true;
+            if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
+            return false;
+        };
+
+        const _ATT_META_FIELDS = new Set(['name', 'dept', 'empNo']);
+        const _ATT_LATE_FIELDS = new Set(['displayPerson', 'expectedStr', 'reason', 'note']);
+
+        // 打卡出勤資料僅保留於記憶體（不落盤 localStorage，避免共用裝置殘留員工明文個資）
+        try { localStorage.removeItem(ATT_CACHE_KEY); } catch (_) {}
+        window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
 
         const _attBytesToB64 = (bytes) => {
             let bin = '';
@@ -305,6 +310,7 @@
         };
 
         window.saveAttendanceStore = async (silentToast = false) => {
+            if (!_requireAttendanceAccess(silentToast)) return false;
             if (!window.attendanceStore || typeof window.attendanceStore !== 'object') {
                 window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
             }
@@ -317,22 +323,17 @@
                 updatedAt: nowTs
             };
             try {
-                if (typeof safeSetLocal === 'function') {
-                    safeSetLocal(ATT_CACHE_KEY, payload);
-                } else {
-                    localStorage.setItem(ATT_CACHE_KEY, JSON.stringify(payload));
-                }
-            } catch (_) {}
-            try {
                 if (typeof syncConfig === 'function') {
                     await syncConfig('attendance_records', payload);
                 }
                 if (!silentToast && typeof window.showToast === 'function') {
                     window.showToast('✅ 打卡資料已同步至雲端');
                 }
+                return true;
             } catch (err) {
                 console.error('儲存打卡資料失敗：', err);
                 window.showToast?.(`⚠️ 儲存失敗：${err?.message || '請稍後再試'}`, true);
+                return false;
             }
         };
 
@@ -846,6 +847,7 @@
         window._attRedoStack = window._attRedoStack || [];
 
         window.attPushUndoSnapshot = () => {
+            if (!_requireAttendanceAccess(true)) return;
             const mk = _attGetActiveMonthKey();
             const ds = _attGetActiveDataset();
             if (!mk || !ds) return;
@@ -858,6 +860,7 @@
         };
 
         window.attUndo = () => {
+            if (!_requireAttendanceAccess()) return;
             if (!window._attUndoStack.length) return window.showToast?.('沒有可復原的步驟');
             const prev = window._attUndoStack.pop();
             const curDs = window.attendanceStore?.months?.[prev.mk];
@@ -874,6 +877,7 @@
         };
 
         window.attRedo = () => {
+            if (!_requireAttendanceAccess()) return;
             if (!window._attRedoStack.length) return window.showToast?.('沒有可重做的步驟');
             const next = window._attRedoStack.pop();
             const curDs = window.attendanceStore?.months?.[next.mk];
@@ -891,6 +895,7 @@
 
         window.attDeleteEmployee = (eIdx, ev) => {
             if (ev) ev.stopPropagation();
+            if (!_requireAttendanceAccess()) return;
             const ds = _attGetActiveDataset();
             if (!ds || !ds.employees[eIdx]) return;
             const emp = ds.employees[eIdx];
@@ -902,12 +907,15 @@
                     if (k.startsWith(`${emp.id}_`)) delete ds.overrides[k];
                 });
             }
+            window.writeGalleryLog?.('刪除打卡人員', emp.name);
             window.saveAttendanceStore(true);
             window.renderAttendanceModal();
             window.showToast?.(`🗑️ 已刪除「${emp.name}」並同步雲端`);
         };
 
         window.startAttendanceInlineMetaEdit = (tdEl, eIdx, field) => {
+            if (!_requireAttendanceAccess()) return;
+            if (!_ATT_META_FIELDS.has(field)) return;
             if (!tdEl || tdEl.querySelector('input')) return;
             const ds = _attGetActiveDataset();
             if (!ds || !ds.employees[eIdx]) return;
@@ -924,6 +932,8 @@
         };
 
         window.commitAttendanceInlineMetaEdit = (eIdx, field, rawVal) => {
+            if (!_requireAttendanceAccess()) return;
+            if (!_ATT_META_FIELDS.has(field)) return;
             const ds = _attGetActiveDataset();
             if (!ds || !ds.employees[eIdx]) return;
             const nextVal = String(rawVal || '').trim();
@@ -933,6 +943,7 @@
             }
             const prevVal = String(ds.employees[eIdx][field] || '');
             if (nextVal !== prevVal) {
+                window.attPushUndoSnapshot();
                 ds.employees[eIdx][field] = nextVal;
                 window.saveAttendanceStore(true);
             }
@@ -945,6 +956,7 @@
         };
 
         window.openAttendanceAddEmployeeModal = () => {
+            if (!_requireAttendanceAccess()) return;
             const ds = _attGetActiveDataset();
             if (!ds) return window.showToast?.('請先匯入打卡表', true);
             const defaultDept = window._attUI.deptFilter === 'cs'
@@ -1002,12 +1014,14 @@
         };
 
         window.confirmAttendanceAddEmployee = () => {
+            if (!_requireAttendanceAccess()) return;
             const ds = _attGetActiveDataset();
             if (!ds) return;
             const name = String(document.getElementById('attAddEmpName')?.value || '').trim();
             const dept = String(document.getElementById('attAddEmpDept')?.value || '清潔人員').trim();
             const empNo = String(document.getElementById('attAddEmpNo')?.value || '').trim();
             if (!name) return window.showToast?.('請輸入姓名', true);
+            window.attPushUndoSnapshot();
             const newId = `emp_manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
             ds.employees.push({
                 id: newId,
@@ -1024,6 +1038,19 @@
 
         window.attClearSingleDay = (dIdx, ev) => {
             if (ev) ev.stopPropagation();
+            if (!_requireAttendanceAccess()) return;
+            if (!window.isAdminUnlocked?.()) {
+                if (typeof window.openAdminAuthModal === 'function') {
+                    window.openAdminAuthModal({
+                        title: '管理員驗證（清空整日打卡數據）',
+                        forcePrompt: true,
+                        onSuccess: () => window.attClearSingleDay(dIdx)
+                    });
+                } else {
+                    window.showToast?.('🔒 清空整日打卡數據需管理員權限', true);
+                }
+                return;
+            }
             const ds = _attGetActiveDataset();
             if (!ds || !ds.days[dIdx]) return;
             const hdr = _attFormatDayHeader(ds.days[dIdx], dIdx);
@@ -1037,6 +1064,7 @@
                     if (k.endsWith(`_${dIdx}`)) delete ds.overrides[k];
                 });
             }
+            window.writeGalleryLog?.('清空單日打卡數據', hdr.short);
             window.saveAttendanceStore(true);
             window.renderAttendanceModal();
             window.showToast?.(`🧹 已取消 ${hdr.short} 當日打卡數據並同步雲端`);
@@ -1049,6 +1077,7 @@
         };
 
         window.confirmAttendanceImport = (mode) => {
+            if (!_requireAttendanceAccess()) return window.closeAttendanceImportOptions();
             const parsed = window._attPendingImport;
             if (!parsed) return window.closeAttendanceImportOptions();
             const scope = document.getElementById('attImpScopeSel')?.value || 'all';
@@ -1165,6 +1194,7 @@
         };
 
         window.openAttendanceImportOptions = (parsed) => {
+            if (!_requireAttendanceAccess()) return;
             window._attPendingImport = parsed;
             const prevDs = window.attendanceStore.months[parsed.monthKey];
             const firstDay = Number(parsed.days[0]?.dayNum || 1);
@@ -1243,6 +1273,10 @@
         };
 
         window.handleAttendanceImportFile = async (inputEl) => {
+            if (!_requireAttendanceAccess()) {
+                if (inputEl) inputEl.value = '';
+                return;
+            }
             const file = inputEl?.files?.[0];
             if (!file) return;
             try {
@@ -1268,6 +1302,7 @@
 
         // === 導出遲到人員名單 Excel（完全依「紅街市駐場員工上下班異常情況記錄」格式） ===
         window.exportAttendanceLateExcel = async () => {
+            if (!_requireAttendanceAccess()) return;
             const ds = _attGetActiveDataset();
             if (!ds) return window.showToast?.('尚未匯入任何打卡資料', true);
             const analysis = _attAnalyzeDataset(ds);
@@ -1362,6 +1397,7 @@
                 XLSX.utils.book_append_sheet(wb, ws, sheetName);
                 const deptSuffix = deptFilter === 'all' ? '' : `_${ATT_DEPT_META[deptFilter]?.short || deptFilter}`;
                 XLSX.writeFile(wb, `紅街市駐場員工上下班異常情況記錄_${yr}年${moNum}月${deptSuffix}.xlsx`);
+                window.writeGalleryLog?.('導出遲到名單', `${yr}年${moNum}月（${records.length}筆）`);
                 window.showToast?.(`📥 已導出遲到人員名單（共 ${records.length} 筆）`);
             } catch (err) {
                 console.error('導出 Excel 失敗：', err);
@@ -1796,6 +1832,7 @@
 
         // === 導出完整打卡時間表 .xlsm（以原版「打卡时间表_已更新.xlsm」為底板，只更新數據並完整保留格式、巨集、公式與按鈕） ===
         window.exportAttendancePunchSheetExcel = async () => {
+            if (!_requireAttendanceAccess()) return;
             const ds = _attGetActiveDataset();
             if (!ds) return window.showToast?.('尚未匯入任何打卡資料', true);
             const allEmps = Array.isArray(ds.employees) ? ds.employees : [];
@@ -1821,6 +1858,7 @@
                 a.click();
                 a.remove();
                 setTimeout(() => URL.revokeObjectURL(url), 5000);
+                window.writeGalleryLog?.('導出原格式打卡表', `${ym}（${empCount}人）`);
                 window.showToast?.(`📥 已導出原格式打卡表 .xlsm（共 ${empCount} 人，已保留巨集、公式與紅黃標記）`);
             } catch (err) {
                 console.error('導出打卡表失敗：', err);
@@ -1848,6 +1886,7 @@
         // === 手動編輯儲存格（打卡時間 / 應返時間 / 遲到原因 / 備註 / 排除遲到） ===
         // === 行內直接修改打卡時間（不跳彈窗） ===
         window.startAttendanceInlineEdit = (tdEl, eIdx, dIdx) => {
+            if (!_requireAttendanceAccess()) return;
             if (!tdEl || tdEl.querySelector('textarea')) return;
             const ds = _attGetActiveDataset();
             if (!ds || !ds.employees[eIdx]) return;
@@ -1872,6 +1911,7 @@
         };
 
         window.commitAttendanceInlineEdit = (eIdx, dIdx, rawVal) => {
+            if (!_requireAttendanceAccess()) return;
             const ds = _attGetActiveDataset();
             if (!ds || !ds.employees[eIdx]) return;
             const nextVal = String(rawVal || '').replace(/\r\n/g, '\n').trim();
@@ -1888,6 +1928,7 @@
         };
 
         window.openAttendanceCellEditor = (eIdx, dIdx) => {
+            if (!_requireAttendanceAccess()) return;
             const ds = _attGetActiveDataset();
             if (!ds || !ds.employees[eIdx] || !ds.days[dIdx]) return;
             window._attUI.editingCell = { eIdx, dIdx };
@@ -2013,6 +2054,7 @@
         };
 
         window.saveAttendanceCellEditor = () => {
+            if (!_requireAttendanceAccess()) return;
             const edit = window._attUI.editingCell;
             const ds = _attGetActiveDataset();
             if (!edit || !ds || !ds.employees[edit.eIdx]) return;
@@ -2050,8 +2092,11 @@
 
         // 底部遲到預覽表內直接編輯遲到原因／備註／人員名稱
         window.updateAttendanceLateField = (cellKey, field, val) => {
+            if (!_requireAttendanceAccess()) return;
+            if (!_ATT_LATE_FIELDS.has(field)) return;
+            if (!cellKey || cellKey === '__proto__' || cellKey === 'constructor' || cellKey === 'prototype') return;
             const ds = _attGetActiveDataset();
-            if (!ds || !cellKey) return;
+            if (!ds) return;
             ds.overrides = ds.overrides || {};
             ds.overrides[cellKey] = ds.overrides[cellKey] || {};
             ds.overrides[cellKey][field] = String(val || '').trim();
@@ -2062,8 +2107,10 @@
         };
 
         window.toggleAttendanceLateIgnore = (cellKey) => {
+            if (!_requireAttendanceAccess()) return;
+            if (!cellKey || cellKey === '__proto__' || cellKey === 'constructor' || cellKey === 'prototype') return;
             const ds = _attGetActiveDataset();
-            if (!ds || !cellKey) return;
+            if (!ds) return;
             ds.overrides = ds.overrides || {};
             ds.overrides[cellKey] = ds.overrides[cellKey] || {};
             ds.overrides[cellKey].ignoreLate = !ds.overrides[cellKey].ignoreLate;
@@ -2073,14 +2120,27 @@
 
         // === 控制動作 ===
         window.attSelectMonth = (mk) => {
+            if (!_requireAttendanceAccess()) return;
             if (!window.attendanceStore?.months?.[mk]) return;
             window.attendanceStore.activeMonth = mk;
             window._attUI.selectedDayIdx = null;
-            if (typeof safeSetLocal === 'function') safeSetLocal(ATT_CACHE_KEY, window.attendanceStore);
             window.renderAttendanceModal();
         };
 
         window.attDeleteCurrentMonth = () => {
+            if (!_requireAttendanceAccess()) return;
+            if (!window.isAdminUnlocked?.()) {
+                if (typeof window.openAdminAuthModal === 'function') {
+                    window.openAdminAuthModal({
+                        title: '管理員驗證（刪除整月打卡紀錄）',
+                        forcePrompt: true,
+                        onSuccess: () => window.attDeleteCurrentMonth()
+                    });
+                } else {
+                    window.showToast?.('🔒 刪除整月打卡紀錄需管理員權限', true);
+                }
+                return;
+            }
             const mk = _attGetActiveMonthKey();
             if (!mk) return;
             if (!confirm(`確定要刪除 ${mk} 的打卡出勤紀錄嗎？（將同步從雲端移除）`)) return;
@@ -2088,6 +2148,7 @@
             const remain = Object.keys(window.attendanceStore.months).sort().reverse();
             window.attendanceStore.activeMonth = remain[0] || '';
             window._attUI.selectedDayIdx = null;
+            window.writeGalleryLog?.('刪除整月打卡紀錄', mk);
             window.saveAttendanceStore(true);
             window.renderAttendanceModal();
             window.showToast?.(`🗑️ 已刪除 ${mk} 打卡紀錄`);
@@ -2110,7 +2171,8 @@
             window.renderAttendanceModal();
         };
 
-        window._openAttendanceModalUnlocked = async () => {
+        const _openAttendanceModalUnlocked = async () => {
+            if (!_requireAttendanceAccess()) return;
             let modal = document.getElementById('attendanceModal');
             if (!modal) {
                 modal = document.createElement('div');
@@ -2135,40 +2197,19 @@
                 const cloudDoc = typeof window.fetchConfigDoc === 'function'
                     ? await window.fetchConfigDoc('attendance_records')
                     : null;
+                if (!_canUseAttendance()) {
+                    window.closeAttendanceModal();
+                    return;
+                }
                 if (cloudDoc && cloudDoc.months && typeof cloudDoc.months === 'object') {
                     window.attendanceStore = {
                         months: cloudDoc.months,
                         activeMonth: cloudDoc.activeMonth || '',
                         updatedAt: cloudDoc.updatedAt || Date.now()
                     };
-                    if (typeof safeSetLocal === 'function') {
-                        safeSetLocal(ATT_CACHE_KEY, window.attendanceStore);
-                    }
                 } else if (cloudDoc && cloudDoc.encrypted && cloudDoc.cipher) {
-                    // 若雲端仍保留舊版加密資料，僅在第一次提供輸入舊密碼自動解密並轉存回免密碼格式
-                    if (typeof window.openAdminAuthModal === 'function') {
-                        window.openAdminAuthModal({
-                            title: '偵測到舊版加密打卡資料（輸入一次舊密碼即可永久解除）',
-                            forcePrompt: true,
-                            onSuccess: async (oldPwd) => {
-                                try {
-                                    const decrypted = await _attDecryptPayload(cloudDoc, oldPwd);
-                                    window.attendanceStore = {
-                                        months: (decrypted && decrypted.months && typeof decrypted.months === 'object') ? decrypted.months : {},
-                                        activeMonth: decrypted?.activeMonth || '',
-                                        updatedAt: Date.now()
-                                    };
-                                    await window.saveAttendanceStore(true);
-                                    window.showToast?.('✅ 已永久解除加密，之後開啟不再需要密碼');
-                                    window.renderAttendanceModal();
-                                } catch (decErr) {
-                                    console.error('舊版加密資料解密失敗：', decErr);
-                                    window.showToast?.('⚠️ 舊密碼不符，可直接重新匯入打卡表覆蓋', true);
-                                    window.renderAttendanceModal();
-                                }
-                            }
-                        });
-                    }
+                    // 安全防護：禁止自動降級加密雲端資料為明文，請管理員重新匯入或於後端處理
+                    window.showToast?.('🔒 雲端資料為舊版加密格式，已停用自動明文降級；如需更新請重新匯入打卡表', true);
                 }
             } catch (err) {
                 console.error('讀取雲端打卡資料失敗：', err);
@@ -2177,29 +2218,35 @@
         };
 
         window.openAttendanceModal = () => {
-            if (window.canCurrentUserUseSettingsMenu && !window.canCurrentUserUseSettingsMenu('attendance')) {
-                window.showToast?.('🔒 此功能未開放權限', true);
-                return;
-            }
-            window._openAttendanceModalUnlocked();
+            if (!_requireAttendanceAccess()) return;
+            _openAttendanceModalUnlocked();
         };
 
         window.closeAttendanceModal = () => {
+            clearTimeout(window._attInlineSaveTimer);
             const modal = document.getElementById('attendanceModal');
             if (modal) {
                 modal.classList.add('hidden');
                 modal.classList.remove('flex');
                 modal.innerHTML = '';
             }
+            window.attendanceStore = { months: {}, activeMonth: '', updatedAt: 0 };
+            window._attPendingImport = null;
             window._attUndoStack = [];
             window._attRedoStack = [];
             window.closeAttendanceCellEditor();
+            window.closeAttendanceAddEmployeeModal();
+            window.closeAttendanceImportOptions();
         };
 
         // === 單頁主畫面渲染 ===
         window.renderAttendanceModal = () => {
             const modal = document.getElementById('attendanceModal');
             if (!modal || modal.classList.contains('hidden')) return;
+            if (!_canUseAttendance()) {
+                window.closeAttendanceModal();
+                return;
+            }
 
             const ui = window._attUI;
             const monthsMap = window.attendanceStore?.months || {};
