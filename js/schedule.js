@@ -4304,31 +4304,61 @@ window.closeDayCardActionMenu = () => {
                 return canon;
             };
 
-            let hasAny0630 = false;
-            const sectionsText = stationConfigs.map(cfg => {
-                const rawNames = window.getSlotAssignedNamesLive
-                    ? window.getSlotAssignedNamesLive(targetDateStr, cfg.id, '06:30', '07:00')
-                    : [];
-                const canons = Array.from(new Set(
-                    rawNames
-                        .map(n => String(n || '').trim())
-                        .filter(n => n && n !== '休' && !n.includes('...'))
-                ));
-                if (canons.length > 0) hasAny0630 = true;
-                const lines = canons.map(c => `        ${getDispName(c)}`);
-                return `${cfg.title}\n${lines.length ? lines.join('\n') : '        (未排人)'}`;
-            }).join('\n\n');
+            const cleanNames = (arr) => Array.from(new Set(
+                (arr || [])
+                    .map(n => String(n || '').trim())
+                    .filter(n => n && n !== '休' && !n.includes('...'))
+            ));
 
-            if (!hasAny0630) {
-                return { ok: false, emptyMsg: `【${targetDateStr}】尚無 06:30 崗位排班資料！` };
+            const names0600Set = new Set();
+            const sections0600 = [];
+            stationConfigs.forEach(cfg => {
+                const rawNames = window.getSlotAssignedNamesLive
+                    ? window.getSlotAssignedNamesLive(targetDateStr, cfg.id, '06:00', '07:00')
+                    : [];
+                const canons = cleanNames(rawNames);
+                canons.forEach(c => names0600Set.add(c));
+                if (canons.length > 0) {
+                    const lines = canons.map(c => `        ${getDispName(c)}`);
+                    sections0600.push(`${cfg.title}\n${lines.join('\n')}`);
+                }
+            });
+
+            const names0700Set = new Set();
+            const sections0700 = [];
+            stationConfigs.forEach(cfg => {
+                const r1 = window.getSlotAssignedNamesLive
+                    ? window.getSlotAssignedNamesLive(targetDateStr, cfg.id, '07:00', '07:30')
+                    : [];
+                const r2 = window.getSlotAssignedNamesLive
+                    ? window.getSlotAssignedNamesLive(targetDateStr, cfg.id, '07:30', '08:00')
+                    : [];
+                const canons = cleanNames([...r1, ...r2]).filter(c => !names0600Set.has(c));
+                canons.forEach(c => names0700Set.add(c));
+                if (canons.length > 0) {
+                    const lines = canons.map(c => `        ${getDispName(c)}`);
+                    sections0700.push(`${cfg.title}\n${lines.join('\n')}`);
+                }
+            });
+
+            if (names0600Set.size === 0 && names0700Set.size === 0) {
+                return { ok: false, emptyMsg: `【${targetDateStr}】尚無 06:00 及 07:00–08:00 崗位排班資料！` };
+            }
+
+            const blocks = [];
+            if (sections0600.length > 0) {
+                blocks.push(`清潔崗位/時間 06:00（${names0600Set.size}人）\n\n${sections0600.join('\n\n')}`);
+            }
+            if (sections0700.length > 0) {
+                blocks.push(`清潔崗位/時間 07:00–08:00（${names0700Set.size}人）\n\n${sections0700.join('\n\n')}`);
             }
 
             return {
                 ok: true,
-                title: `清潔崗位/時間 06:30 (${targetDateStr})`,
-                text: `${targetDateStr}\n清潔崗位/時間 06:30\n\n${sectionsText}`,
-                filename: `清潔崗位_0630_${targetDateStr}.txt`,
-                toast: '📋 已複製 06:30 清潔崗位公告！'
+                title: `清潔崗位/時間 06:00 + 07:00–08:00 (${targetDateStr})`,
+                text: `${targetDateStr}\n${blocks.join('\n\n────────────\n\n')}`,
+                filename: `清潔崗位_0600_0700_${targetDateStr}.txt`,
+                toast: '📋 已複製 06:00 + 07:00–08:00 清潔崗位公告！'
             };
         };
 
@@ -4389,7 +4419,7 @@ window.closeDayCardActionMenu = () => {
             const tabs = isClean
                 ? [
                     { id: 'station', label: '崗位摘要', icon: 'clipboard-list' },
-                    { id: 'clean0630', label: '6:30 崗位', icon: 'clock' },
+                    { id: 'clean0630', label: '6:00 崗位', icon: 'clock' },
                     { id: 'break', label: '休息時間', icon: 'coffee' }
                 ]
                 : [
