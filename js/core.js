@@ -2855,7 +2855,7 @@ window.safeSetLocal = safeSetLocal;
             window.showToast(typeof cb === 'function' ? '✅ 驗證通過' : '✅ 已解鎖（15 分鐘）');
             window.applyUserTabVisibilityPolicy?.();
             if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs();
-            if (typeof cb === 'function') cb();
+            if (typeof cb === 'function') cb(pwd);
         };
         window.lockAdminMode = () => {
             _adminUnlockedUntil = 0;

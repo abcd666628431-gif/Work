@@ -2233,8 +2233,52 @@
                         updatedAt: cloudDoc.updatedAt || Date.now()
                     };
                 } else if (cloudDoc && cloudDoc.encrypted && cloudDoc.cipher) {
-                    // 安全防護：禁止自動降級加密雲端資料為明文，請管理員重新匯入或於後端處理
-                    window.showToast?.('🔒 雲端資料為舊版加密格式，已停用自動明文降級；如需更新請重新匯入打卡表', true);
+                    window._attLegacyEncryptedDoc = cloudDoc;
+                    window.showToast?.('🔒 偵測到舊版加密資料，請輸入管理員密碼一鍵還原');
+                    if (typeof window.openAdminAuthModal === 'function') {
+                        window.openAdminAuthModal({
+                            title: '輸入管理員密碼還原舊版打卡資料',
+                            forcePrompt: true,
+                            onSuccess: async (pwd) => {
+                                try {
+                                    const b64ToBytes = (b64) => {
+                                        const bin = atob(String(b64 || ''));
+                                        const arr = new Uint8Array(bin.length);
+                                        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+                                        return arr;
+                                    };
+                                    const salt = b64ToBytes(cloudDoc.salt);
+                                    const iv = b64ToBytes(cloudDoc.iv);
+                                    const cipher = b64ToBytes(cloudDoc.cipher);
+                                    const enc = new TextEncoder();
+                                    const keyMat = await window.crypto.subtle.importKey('raw', enc.encode(String(pwd || '')), 'PBKDF2', false, ['deriveKey']);
+                                    const aesKey = await window.crypto.subtle.deriveKey(
+                                        { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+                                        keyMat,
+                                        { name: 'AES-GCM', length: 256 },
+                                        false,
+                                        ['decrypt']
+                                    );
+                                    const plainBuf = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, cipher);
+                                    const decrypted = JSON.parse(new TextDecoder().decode(plainBuf));
+                                    if (decrypted && decrypted.months && typeof decrypted.months === 'object') {
+                                        window.attendanceStore = {
+                                            months: decrypted.months,
+                                            activeMonth: decrypted.activeMonth || '',
+                                            updatedAt: Date.now()
+                                        };
+                                        window._attLegacyEncryptedDoc = null;
+                                        await window.saveAttendanceStore(true);
+                                        window.renderAttendanceModal();
+                                        window.showToast?.('✅ 已成功還原全部舊版打卡資料並同步雲端！');
+                                    }
+                                } catch (decErr) {
+                                    console.error('還原舊版加密打卡資料失敗：', decErr);
+                                    window.showToast?.('⚠️ 解密失敗：請確認輸入的是當初加密時的管理員密碼', true);
+                                }
+                            }
+                        });
+                    }
                 }
             } catch (err) {
                 console.error('讀取雲端打卡資料失敗：', err);
