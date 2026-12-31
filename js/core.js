@@ -3046,6 +3046,9 @@ window.safeSetLocal = safeSetLocal;
 
         window._devicesCloudLoaded = false;
         window.getCurrentVerifiedUser = () => {
+            if (window._pwdVerifiedUser && String(window._pwdVerifiedUser).trim()) {
+                return String(window._pwdVerifiedUser).trim();
+            }
             const devKeys = window.getCurrentDeviceKeys();
             const cloudMap = window._latestCloudDevicesMap || {};
             const cloudCandidates = devKeys.map(k => cloudMap[k]).filter(c => c && typeof c === 'object' && c.name);
@@ -3067,7 +3070,6 @@ window.safeSetLocal = safeSetLocal;
         window._userAccessCloudLoaded = false;
 
         window.canCurrentUserViewCsMap = () => {
-            if (window.isAdminUnlocked?.()) return true;
             const cfg = window.getUserAccessConfig();
             const name = window.getCurrentVerifiedUser();
             if (name) {
@@ -3082,6 +3084,9 @@ window.safeSetLocal = safeSetLocal;
                     }
                     if (userEntry.canViewCsMap) return true;
                 }
+            }
+            if (window.isAdminUnlocked?.()) return true;
+            if (name) {
                 return !!(cfg.guestTabVisibility && cfg.guestTabVisibility.map === true && cfg.guestTabVisibility._csMap);
             }
             if (cfg.guestTabVisibility && typeof cfg.guestTabVisibility === 'object') {
@@ -3135,25 +3140,18 @@ window.safeSetLocal = safeSetLocal;
             allKeys.forEach(k => { closedAll[k] = false; });
             SETTINGS_MENU_PERM_ITEMS.forEach(m => { closedAll[`menu_${m.key}`] = (m.key === 'clickSound'); });
 
-            // 已解鎖管理員一律擁有全分頁與管理選單權限（防止誤設造成管理員自鎖）
-            if (window.isAdminUnlocked?.()) {
-                const fullAdmin = {};
-                allKeys.forEach(k => { fullAdmin[k] = true; });
-                SETTINGS_MENU_PERM_ITEMS.forEach(m => { fullAdmin[`menu_${m.key}`] = true; });
-                return fullAdmin;
-            }
-
             const base = (typeof defaultTabVisibility === 'object' && defaultTabVisibility) ? { ...defaultTabVisibility } : {};
             const globalVis = (typeof tabVisibilityState === 'object' && tabVisibilityState) ? tabVisibilityState : {};
             const rawSaved = getLocal('work_cache_user_access_passwords', null);
             const cfg = window.getUserAccessConfig ? window.getUserAccessConfig() : {};
+            const curName = window.getCurrentVerifiedUser ? window.getCurrentVerifiedUser() : '';
+            const isAdmin = !!window.isAdminUnlocked?.();
 
-            // 預設拒絕（Fail-Closed）：權限尚未從雲端載入且無有效快取時（包含離線），鎖定全部敏感分頁與管理選單
-            if (!rawSaved && !window._userAccessCloudLoaded) {
+            // 預設拒絕（Fail-Closed）：權限尚未從雲端載入且無有效快取時（包含離線），鎖定全部敏感分頁與管理選單（已解鎖管理員除外）
+            if (!isAdmin && !rawSaved && !window._userAccessCloudLoaded) {
                 return { ...closedAll };
             }
 
-            const curName = window.getCurrentVerifiedUser ? window.getCurrentVerifiedUser() : '';
             const buildFromPolicy = (policyObj) => {
                 const out = { ...closedAll };
                 allKeys.forEach(k => { out[k] = policyObj[k] === true; });
@@ -3162,11 +3160,19 @@ window.safeSetLocal = safeSetLocal;
                     out[mk] = _SENSITIVE_SETTINGS_MENUS.has(m.key) ? (policyObj[mk] === true) : (policyObj[mk] !== false);
                 });
                 if (Object.prototype.hasOwnProperty.call(policyObj, '_csMap')) out._csMap = !!policyObj._csMap;
+                // 管理員解鎖時保留「用戶管理」入口避免自鎖，但主分頁仍嚴格照個人設定顯示
+                if (isAdmin) out.menu_userManage = true;
                 return out;
             };
 
             if (curName && cfg.users?.[curName]?.tabVisibility && typeof cfg.users[curName].tabVisibility === 'object') {
                 return buildFromPolicy(cfg.users[curName].tabVisibility);
+            }
+            if (isAdmin) {
+                const fullAdmin = {};
+                allKeys.forEach(k => { fullAdmin[k] = true; });
+                SETTINGS_MENU_PERM_ITEMS.forEach(m => { fullAdmin[`menu_${m.key}`] = true; });
+                return fullAdmin;
             }
             if (cfg.guestTabVisibility && typeof cfg.guestTabVisibility === 'object') {
                 return buildFromPolicy(cfg.guestTabVisibility);
@@ -3274,7 +3280,11 @@ window.safeSetLocal = safeSetLocal;
             const color = (typeof sysUserColor !== 'undefined' && /^#[0-9a-fA-F]{3,8}$/.test(String(sysUserColor))) ? sysUserColor : '#38bdf8';
             nameEl.textContent = displayName;
             if (dotEl) dotEl.style.backgroundColor = color;
-            if (badgeEl) badgeEl.title = `目前使用者：${displayName}`;
+            if (badgeEl) {
+                badgeEl.title = `目前使用者：${displayName}（點擊輸入專屬密碼識別）`;
+                badgeEl.classList.add('cursor-pointer');
+                badgeEl.onclick = () => window.openUserPwdIdentifyModal?.();
+            }
         };
 
         window.applyCsMapAccessPolicy = () => {
@@ -3325,6 +3335,91 @@ window.safeSetLocal = safeSetLocal;
                 }
             }
             return null;
+        };
+
+        // 點擊左上角使用者膠囊：輸入專屬密碼識別用戶身分並即時套用權限
+        window.openUserPwdIdentifyModal = () => {
+            document.getElementById('userPwdIdentifyModal')?.remove();
+            const curName = window.getCurrentVerifiedUser ? window.getCurrentVerifiedUser() : '';
+            const modalHtml = `
+            <div id="userPwdIdentifyModal" class="fixed inset-0 bg-slate-900/55 backdrop-blur-xs z-[10550] flex items-center justify-center p-4" onclick="if(event.target === this) this.remove()">
+                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[340px] shadow-2xl border-2 border-slate-200 overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
+                    <header class="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                                <i data-lucide="user-check" class="w-4 h-4"></i>
+                            </div>
+                            <h3 class="font-black text-sm text-slate-800">輸入專屬密碼識別用戶</h3>
+                        </div>
+                        <button type="button" onclick="document.getElementById('userPwdIdentifyModal')?.remove()" class="w-7 h-7 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400">
+                            <i data-lucide="x" class="w-4 h-4"></i>
+                        </button>
+                    </header>
+                    <div class="p-4 space-y-3">
+                        <div class="text-[11px] font-bold text-slate-600 bg-slate-100/80 border border-slate-200/80 rounded-xl px-3 py-2 flex items-center justify-between">
+                            <span>目前識別身分：</span>
+                            <span class="font-black text-indigo-700">${window.esc(curName || '訪客（未識別）')}</span>
+                        </div>
+                        <div class="space-y-1">
+                            <label class="block text-[11px] font-black text-slate-700">個人專屬密碼</label>
+                            <input id="userPwdIdentifyInput" type="password" autocomplete="off" placeholder="請輸入您的專屬密碼..."
+                                onkeydown="if(event.key==='Enter'){event.preventDefault();window.submitUserPwdIdentify();}"
+                                class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-800 focus:outline-none focus:border-indigo-500">
+                        </div>
+                        <div class="flex items-center justify-between gap-2 pt-1">
+                            ${curName ? `<button type="button" onclick="window.logoutUserPwdIdentify()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 text-xs font-bold transition-colors">清除識別</button>` : '<div></div>'}
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="document.getElementById('userPwdIdentifyModal')?.remove()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold">取消</button>
+                                <button type="button" onclick="window.submitUserPwdIdentify()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-xs active:scale-95">確認識別</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
+            window.safeCreateIcons?.({ root: document.getElementById('userPwdIdentifyModal') });
+            setTimeout(() => document.getElementById('userPwdIdentifyInput')?.focus(), 40);
+        };
+
+        window.submitUserPwdIdentify = async () => {
+            const inp = document.getElementById('userPwdIdentifyInput');
+            const pwd = String(inp?.value || '').trim();
+            if (!pwd) return window.showToast?.('請輸入專屬密碼', true);
+            const matched = await window.matchUserByAccessPassword(pwd);
+            if (!matched) {
+                if (inp) { inp.value = ''; inp.focus(); }
+                return window.showToast?.('⚠️ 密碼不正確，查無對應人員', true);
+            }
+            window._pwdVerifiedUser = matched;
+            if (typeof sysUserName !== 'undefined') sysUserName = matched;
+            try { localStorage.setItem('work_sys_user_name', matched); } catch (_) {}
+            // 同步更新本機裝置綁定至雲端，重新整理後也能維持識別
+            try {
+                const devKeys = window.getCurrentDeviceKeys?.() || [];
+                const patch = {};
+                const nowTs = Date.now();
+                devKeys.forEach(k => {
+                    patch[k] = { name: matched, color: (typeof sysUserColor !== 'undefined' ? sysUserColor : '#38bdf8'), updatedAt: nowTs };
+                });
+                if (Object.keys(patch).length && typeof syncConfig === 'function') {
+                    window._latestCloudDevicesMap = Object.assign({}, window._latestCloudDevicesMap || {}, patch);
+                    syncConfig('device_identities', { devices: patch }, true);
+                }
+            } catch (_) {}
+            document.getElementById('userPwdIdentifyModal')?.remove();
+            window.updateHeaderUserNameUI?.();
+            window.applyCsMapAccessPolicy?.();
+            window.renderTabBar?.();
+            window.showToast?.(`✅ 已識別為「${matched}」並套用專屬權限`);
+        };
+
+        window.logoutUserPwdIdentify = () => {
+            window._pwdVerifiedUser = '';
+            document.getElementById('userPwdIdentifyModal')?.remove();
+            window.updateHeaderUserNameUI?.();
+            window.applyCsMapAccessPolicy?.();
+            window.renderTabBar?.();
+            window.showToast?.('已清除本次密碼識別');
         };
 
         window._userManageState = {
@@ -3546,10 +3641,11 @@ window.safeSetLocal = safeSetLocal;
                 });
             };
 
-            // 優先顯示已辨識出裝置身分的人名，接著顯示其餘客服名單與已設定紀錄
+            // 優先顯示已辨識出裝置身分的人名，接著顯示其餘客服名單、已設定紀錄與本次新增用戶
             Array.from(deviceNamesSet).forEach(pushOne);
             (Array.isArray(csList) ? csList : []).forEach(pushOne);
             Object.keys(cfg.users || {}).forEach(pushOne);
+            Object.keys(window._userManageState?.drafts || {}).forEach(pushOne);
             return result;
         };
 
@@ -4067,11 +4163,61 @@ window.safeSetLocal = safeSetLocal;
             if (!payload) return;
             const totalSet = Object.keys(payload.users).filter(k => payload.users[k]?.pwdHash).length;
             const totalCsMap = Object.keys(payload.users).filter(k => payload.users[k]?.canViewCsMap).length;
-            document.getElementById('userManageModal')?.remove();
             window.applyCsMapAccessPolicy?.();
+            window._refreshUserManageStatusUI?.();
             window.showToast(synced
                 ? `✅ 已儲存並同步雲端（密碼 ${totalSet} 位 · 客服地圖權限 ${totalCsMap} 位）`
                 : `⚠️ 雲端同步失敗，設定未生效，請檢查連線後重試`, !synced);
+        };
+
+        window.addCustomUserToManage = () => {
+            const st = window._userManageState;
+            if (!st) return;
+            const rawName = prompt('請輸入新用戶名稱（例如：主管-手機、巡查員A）：');
+            const name = String(rawName || '').trim();
+            if (!name) return;
+            if (name === '系統自動' || /^成員_\d{3}$/.test(name)) {
+                return window.showToast?.('⚠️ 此名稱為系統保留名稱，請換一個名稱', true);
+            }
+            const existing = window.getUserManageMemberList().some(m => m.name === name);
+            if (existing) {
+                return window.showToast?.(`「${name}」已在用戶名單中`, true);
+            }
+            st.drafts[name] = '';
+            st.csMapPerms = st.csMapPerms || {};
+            st.csMapPerms[name] = false;
+            st.tabPerms = st.tabPerms || {};
+            st.tabPerms[name] = null;
+            st.searchQuery = '';
+            const searchInp = document.getElementById('userManageSearchInput');
+            if (searchInp) searchInp.value = '';
+            window.renderUserManageRows?.();
+            window._refreshUserManageStatusUI?.();
+            const listEl = document.getElementById('userManageList');
+            if (listEl) listEl.scrollTop = listEl.scrollHeight;
+            window.showToast?.(`✅ 已新增用戶「${name}」，請設定專屬密碼與權限後按「儲存並同步雲端」`);
+        };
+
+        window.resetUserManageDrafts = () => {
+            const st = window._userManageState;
+            if (!st) return;
+            const cfg = window.getUserAccessConfig();
+            const drafts = {};
+            const csMapPerms = {};
+            const tabPerms = {};
+            const members = window.getUserManageMemberList();
+            members.forEach(({ name }) => {
+                drafts[name] = cfg.users?.[name]?.password || '';
+                csMapPerms[name] = !!cfg.users?.[name]?.canViewCsMap;
+                tabPerms[name] = cfg.users?.[name]?.tabVisibility ? { ...cfg.users[name].tabVisibility } : null;
+            });
+            st.drafts = drafts;
+            st.csMapPerms = csMapPerms;
+            st.tabPerms = tabPerms;
+            st.guestTabVis = cfg.guestTabVisibility ? { ...cfg.guestTabVisibility } : null;
+            if (typeof window.renderUserManageList === 'function') window.renderUserManageList();
+            if (typeof window._refreshUserManageStatusUI === 'function') window._refreshUserManageStatusUI();
+            window.showToast?.('↩️ 已取消本次未儲存的改動');
         };
 
         window.openUserManageModal = () => {
@@ -4112,7 +4258,7 @@ window.safeSetLocal = safeSetLocal;
             };
 
             const modalHtml = `
-            <div id="userManageModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10450] flex items-center justify-center p-2 sm:p-4" onclick="if(event.target === this) this.remove()">
+            <div id="userManageModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10450] flex items-center justify-center p-2 sm:p-4">
                 <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[96vw] sm:max-w-[1100px] max-h-[92dvh] sm:max-h-[88dvh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
                     <header class="px-3.5 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
                         <div class="flex items-center gap-2 min-w-0">
@@ -4145,6 +4291,9 @@ window.safeSetLocal = safeSetLocal;
                             <input type="text" id="userManageSearchInput" oninput="window.setUserManageSearch(this.value)" placeholder="搜尋客服人員姓名或編號..."
                                 class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-8 pr-3 py-1.5 text-xs font-bold text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none">
                         </div>
+                        <button type="button" onclick="window.addCustomUserToManage()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-1 shadow-2xs active:scale-95 transition-all shrink-0">
+                            <i data-lucide="user-plus" class="w-3.5 h-3.5"></i><span>新增用戶</span>
+                        </button>
                     </div>
 
                     <div id="userManageDupWarn" class="hidden px-3.5 py-1.5 bg-rose-50 border-b border-rose-200 text-[11px] font-black text-rose-700 shrink-0"></div>
@@ -4152,9 +4301,12 @@ window.safeSetLocal = safeSetLocal;
                     <div id="userManageList" class="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 scrollbar-hide"></div>
 
                     <footer class="px-3.5 py-2.5 bg-white border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
-                        <button type="button" onclick="document.getElementById('userManageModal')?.remove()" class="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold active:scale-95">取消</button>
+                        <button type="button" onclick="window.resetUserManageDrafts()" class="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold active:scale-95">取消改動</button>
                         <button type="button" onclick="window.saveUserManageFromModal()" class="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-xs active:scale-95 flex items-center gap-1">
                             <i data-lucide="check" class="w-3.5 h-3.5"></i><span>儲存並同步雲端</span>
+                        </button>
+                        <button type="button" onclick="document.getElementById('userManageModal')?.remove()" title="關閉視窗" class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-600 flex items-center justify-center transition-colors active:scale-95 shrink-0">
+                            <i data-lucide="x" class="w-4 h-4"></i>
                         </button>
                     </footer>
                 </div>
