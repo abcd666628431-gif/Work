@@ -3049,6 +3049,13 @@ window.safeSetLocal = safeSetLocal;
             if (window._pwdVerifiedUser && String(window._pwdVerifiedUser).trim()) {
                 return String(window._pwdVerifiedUser).trim();
             }
+            try {
+                const savedPwdUser = String(localStorage.getItem('work_pwd_verified_user') || '').trim();
+                if (savedPwdUser) {
+                    window._pwdVerifiedUser = savedPwdUser;
+                    return savedPwdUser;
+                }
+            } catch (_) {}
             const devKeys = window.getCurrentDeviceKeys();
             const cloudMap = window._latestCloudDevicesMap || {};
             const cloudCandidates = devKeys.map(k => cloudMap[k]).filter(c => c && typeof c === 'object' && c.name);
@@ -3392,7 +3399,10 @@ window.safeSetLocal = safeSetLocal;
             }
             window._pwdVerifiedUser = matched;
             if (typeof sysUserName !== 'undefined') sysUserName = matched;
-            try { localStorage.setItem('work_sys_user_name', matched); } catch (_) {}
+            try {
+                localStorage.setItem('work_pwd_verified_user', matched);
+                localStorage.setItem('work_sys_user_name', matched);
+            } catch (_) {}
             // 同步更新本機裝置綁定至雲端，重新整理後也能維持識別
             try {
                 const devKeys = window.getCurrentDeviceKeys?.() || [];
@@ -3410,12 +3420,32 @@ window.safeSetLocal = safeSetLocal;
             window.updateHeaderUserNameUI?.();
             window.applyCsMapAccessPolicy?.();
             window.renderTabBar?.();
+            // 若新識別的用戶有客服地圖權限，立即從雲端補回客服班表並重繪地圖（避免先前訪客狀態清掉快取導致無數據）
+            if (window.canCurrentUserViewCsMap?.()) {
+                try {
+                    const hasCsData = typeof csMultiDaySchedules === 'object' && csMultiDaySchedules && Object.keys(csMultiDaySchedules).length > 0;
+                    if (!hasCsData && typeof window.fetchConfigDoc === 'function') {
+                        const csDoc = await window.fetchConfigDoc('member_schedules');
+                        if (csDoc && csDoc.multiDay && typeof csDoc.multiDay === 'object') {
+                            csMultiDaySchedules = csDoc.multiDay;
+                            if (typeof safeSetLocal === 'function') safeSetLocal('work_cache_cs_multiday', csMultiDaySchedules);
+                        }
+                    }
+                    if (window.currentMapRole === 'cs') {
+                        document.getElementById('mapCsLayer')?.classList.remove('hidden');
+                        document.getElementById('mapCleanLayer')?.classList.add('hidden');
+                        document.getElementById('mapMyDutyBtn')?.classList.remove('hidden');
+                    }
+                    window.updateMapSimulation?.();
+                } catch (_) {}
+            }
             window.showToast?.(`✅ 已識別為「${matched}」並套用專屬權限`);
         };
 
         window.logoutUserPwdIdentify = () => {
             window._pwdVerifiedUser = '';
             try {
+                localStorage.removeItem('work_pwd_verified_user');
                 localStorage.removeItem('work_sys_user_name');
                 localStorage.removeItem('sysUserName');
             } catch (_) {}
