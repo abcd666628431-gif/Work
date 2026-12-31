@@ -6355,8 +6355,13 @@ ${(isClean && canEditRoster) ? `
         })();
 
         window.getCleanScheduleSlots = () => {
-            const slots = [];
-            let curMins = 6 * 60 + 30; // 06:30
+            const slots = [{
+                start: '06:00',
+                end: '07:00',
+                label: '06:00~07:00',
+                isHalf: false
+            }];
+            let curMins = 7 * 60;      // 07:00
             const endMins = 20 * 60;   // 20:00
             
             while (curMins < endMins) {

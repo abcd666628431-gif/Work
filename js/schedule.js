@@ -57,7 +57,7 @@
 
         window.getCsExcelExportColumns = () => {
             const cols = [];
-            for (let h = 7; h < 19; h++) {
+            for (let h = 6; h < 19; h++) {
                 cols.push({ label: `${h}:00-${h + 1}:00`, startM: h * 60, endM: (h + 1) * 60 });
             }
             cols.push({ label: '19:00-19:30', startM: 19 * 60, endM: 19 * 60 + 30 });
@@ -94,7 +94,7 @@
 
             const hasTempForDate = window._tempGridValues && Object.keys(window._tempGridValues).some(k => k.startsWith(`${dateStr}_`));
             if (hasTempForDate) {
-                for (let h = 7; h < 22; h++) {
+                for (let h = 6; h < 22; h++) {
                     const hStr = pad(h), nextHStr = pad(h + 1);
                     locIds.forEach(locId => {
                         const isSp = !!splitHoursState[`cs_${dateStr}_${locId}_${hStr}:00`];
@@ -119,7 +119,7 @@
                     const sM = toMins(sc.start);
                     let eM = toMins(sc.end);
                     if (eM <= sM) eM += 1440;
-                    for (let t = 7 * 60; t < 22 * 60; t += 30) {
+                    for (let t = 6 * 60; t < 22 * 60; t += 30) {
                         if (t >= sM && (t + 30) <= eM) addAssign(t, sc.name, sc.locationId);
                     }
                 });
@@ -146,7 +146,7 @@
 
             sortNames(allNamesOrder).forEach(name => {
                 const restSlots = [];
-                for (let t = 7 * 60; t < 22 * 60; t += 30) {
+                for (let t = 6 * 60; t < 22 * 60; t += 30) {
                     if (slotPersonLocs[t]?.get(name)?.has('pt_7')) restSlots.push(t);
                 }
                 if (!restSlots.length) return;
@@ -3236,8 +3236,8 @@ if (window.syncLocTrackRows) {
             window.captureAll5DayDomValues();
             const slots = isClean
                 ? (window.getCleanScheduleSlots ? window.getCleanScheduleSlots() : [])
-                : Array.from({ length: 30 }, (_, i) => {
-                    const totalM = 7 * 60 + i * 30;
+                : Array.from({ length: 32 }, (_, i) => {
+                    const totalM = 6 * 60 + i * 30;
                     const nextM = totalM + 30;
                     return {
                         start: `${pad(Math.floor(totalM / 60))}:${pad(totalM % 60)}`,
@@ -4703,7 +4703,7 @@ window.syncDualTableScroll = (sourceEl, targetId) => {
                 return { isOff: false, label: '06:30-20:00', intervals: [[390, 1200, '06:30-20:00']] };
             }
 
-            const defLabel = isCleanRole ? '06:30-22:00' : '07:00-22:00';
+            const defLabel = '06:00-22:00';
             const defStart = isCleanRole ? 390 : 420;
             return { isOff: false, label: defLabel, intervals: [[defStart, 1320, defLabel]] };
         };
@@ -4983,7 +4983,7 @@ window.splitLeftPaneMode = (() => {
             const daySchedules = multiStore[dStr] || [];
             const slots = isCleanRole
                 ? (window.getCleanScheduleSlots ? window.getCleanScheduleSlots() : [])
-                : Array.from({ length: 15 }, (_, i) => ({ start: `${pad(i + 7)}:00`, end: `${pad(i + 8)}:00` }));
+                : Array.from({ length: 16 }, (_, i) => ({ start: `${pad(i + 6)}:00`, end: `${pad(i + 7)}:00` }));
 
             Object.keys(mapData.points || {}).forEach(locId => {
                 slots.forEach(slot => {
@@ -5033,7 +5033,7 @@ window.splitLeftPaneMode = (() => {
 
             const slots = isCleanRole
                 ? (window.getCleanScheduleSlots ? window.getCleanScheduleSlots() : [])
-                : Array.from({ length: 15 }, (_, i) => ({ start: `${pad(i + 7)}:00`, end: `${pad(i + 8)}:00` }));
+                : Array.from({ length: 16 }, (_, i) => ({ start: `${pad(i + 6)}:00`, end: `${pad(i + 7)}:00` }));
 
             const stationConfigs = isCleanRole
                 ? [
@@ -5346,7 +5346,7 @@ if (cell) {
         window.getCleanRequiredHeadcount = (startStr) => {
             const [h, m] = String(startStr || '0:0').split(':').map(Number);
             const sTot = (h || 0) * 60 + (m || 0);
-            if (sTot >= 390 && sTot < 480) return 8;    // 06:30 - 08:00
+            if (sTot >= 360 && sTot < 480) return 8;    // 06:00 - 08:00
             if (sTot >= 1140 && sTot < 1200) return 8;  // 19:00 - 20:00
             if (sTot >= 1200 && sTot < 1320) return 6;  // 20:00 - 22:00
             return 10;                                  // 08:00 - 19:00
@@ -5571,7 +5571,7 @@ const existingScrollArea = document.getElementById('scheduleGridScrollArea');
             const curTotalMins = window.getNow().getHours() * 60 + window.getNow().getMinutes();
 
             const cleanSlots = window.getCleanScheduleSlots ? window.getCleanScheduleSlots() : [];
-            const csTimeSlots = Array.from({length: 15}, (_, i) => `${pad(i + 7)}:00-${pad(i + 8)}:00`);
+            const csTimeSlots = Array.from({length: 16}, (_, i) => `${pad(i + 6)}:00-${pad(i + 7)}:00`);
             const validCountSlots = ['13:00-14:00', '14:00-15:00', '19:00-20:00', '20:00-21:00', '21:00-22:00'];
 
             if (!mapData || !mapData.points || Object.keys(mapData.points).length === 0) {
