@@ -2621,7 +2621,8 @@ window.safeSetLocal = safeSetLocal;
                 options.onSuccess();
                 return;
             }
-            const titleText = options?.title ? String(options.title) : '管理員驗證';
+            const titleText = options?.title ? String(options.title) : '管理員 / 專屬密碼登入';
+            window._adminAuthModalForceAdminOnly = forcePrompt;
             _pendingAdminAuthCallback = typeof options?.onSuccess === 'function' ? options.onSuccess : null;
 
             const body = (!forcePrompt && window.isAdminUnlocked())
@@ -2629,9 +2630,9 @@ window.safeSetLocal = safeSetLocal;
                    <button type="button" onclick="window.lockAdminMode()" class="w-full py-2 bg-slate-800 text-white rounded-xl text-xs font-black">立即鎖定</button>`
                 : !canShowInitialSetup
                 ? `<div class="space-y-2.5">
-                     ${forcePrompt ? '<p class="text-[11px] font-bold text-slate-500 text-center">請輸入管理員密碼以繼續</p>' : ''}
-                     <input type="password" id="adminPwdInput" autocomplete="current-password" placeholder="請輸入管理員密碼" onkeydown="if(event.key==='Enter'){event.preventDefault();window._adminLogin();}" class="w-full border border-slate-300 rounded-lg p-2 text-sm text-center focus:border-indigo-500 focus:outline-none">
-                     <button type="button" onclick="window._adminLogin()" class="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black active:scale-95 transition-all">${forcePrompt ? '驗證並進入' : '解鎖'}</button>
+                     <p class="text-[11px] font-bold text-slate-500 text-center">${forcePrompt ? '請輸入管理員密碼以繼續' : '輸入管理員密碼或個人專屬密碼'}</p>
+                     <input type="password" id="adminPwdInput" autocomplete="current-password" placeholder="${forcePrompt ? '請輸入管理員密碼' : '管理員密碼 / 個人專屬密碼'}" onkeydown="if(event.key==='Enter'){event.preventDefault();window._adminLogin();}" class="w-full border border-slate-300 rounded-lg p-2 text-sm text-center focus:border-indigo-500 focus:outline-none">
+                     <button type="button" onclick="window._adminLogin()" class="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black active:scale-95 transition-all">${forcePrompt ? '驗證並進入' : '驗證登入'}</button>
                    </div>`
                 : `<div class="space-y-2">
                      <p class="text-[11px] text-slate-500 text-center">第一次使用：設定管理員密碼（至少 8 位）</p>
@@ -2742,9 +2743,84 @@ window.safeSetLocal = safeSetLocal;
             }
             if (!cfg) cfg = _adminAuthLocal();
             const pwd = document.getElementById('adminPwdInput')?.value || '';
+            if (!pwd.trim()) return window.showToast('請輸入密碼', true);
             if (!cfg || !cfg.hash || !cfg.salt) return window.showToast('⚠️ 無法取得管理員設定，請連線後重試', true);
             const matched = await _verifyPwd(pwd, cfg.salt, cfg.hash);
             if (!matched) {
+                // 若非強制管理員驗證，比對「用戶管理」中的個人專屬密碼：命中後直接登入該員工並綁定此裝置
+                if (!window._adminAuthModalForceAdminOnly) {
+                    let accessCfg = window.getUserAccessConfig ? window.getUserAccessConfig() : null;
+                    if (navigator.onLine && currentUser && db && typeof getDoc === 'function') {
+                        try {
+                            const accSnap = await getDoc(cfgDoc('user_access_passwords'));
+                            if (accSnap.exists() && accSnap.data()?.users) {
+                                accessCfg = {
+                                    gateEnabled: !!accSnap.data().gateEnabled,
+                                    users: accSnap.data().users || {},
+                                    allowedDevices: accSnap.data().allowedDevices || {},
+                                    guestTabVisibility: accSnap.data().guestTabVisibility || null,
+                                    updatedAt: Number(accSnap.data().updatedAt) || 0
+                                };
+                                safeSetLocal('work_cache_user_access_passwords', accessCfg);
+                            }
+                        } catch (accErr) {
+                            console.warn('讀取雲端專屬密碼設定失敗，改用本機快取:', accErr);
+                        }
+                    }
+                    const usersObj = (accessCfg && accessCfg.users && typeof accessCfg.users === 'object') ? accessCfg.users : {};
+                    let matchedStaffName = '';
+                    for (const [staffName, uInfo] of Object.entries(usersObj)) {
+                        if (!staffName || !uInfo || typeof uInfo !== 'object') continue;
+                        if (uInfo.salt && uInfo.pwdHash) {
+                            const okStaff = await _verifyPwd(pwd, uInfo.salt, uInfo.pwdHash);
+                            if (okStaff) { matchedStaffName = staffName; break; }
+                        } else if (uInfo.password && String(uInfo.password).trim() === pwd.trim()) {
+                            matchedStaffName = staffName;
+                            break;
+                        }
+                    }
+                    if (matchedStaffName) {
+                        _saveAdminLockState(0, 0, 0);
+                        _adminUnlockedUntil = 0;
+                        const palette = ['#2563eb', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#4f46e5'];
+                        const prevCloudMap = window._latestCloudDevicesMap || {};
+                        const existingEntry = prevCloudMap[window.deviceHwKey] || prevCloudMap[window.clientDeviceId] || null;
+                        const boundColor = (existingEntry && existingEntry.color && /^#[0-9a-fA-F]{3,8}$/.test(existingEntry.color))
+                            ? existingEntry.color
+                            : palette[Math.abs(matchedStaffName.split('').reduce((a, c) => a + c.charCodeAt(0), 0)) % palette.length];
+                        const nowBindTs = Date.now();
+                        const bindPayload = {
+                            name: matchedStaffName,
+                            color: boundColor,
+                            hwKey: window.deviceHwKey || window.clientDeviceId || '',
+                            deviceId: window.clientDeviceId || '',
+                            uid: currentUser?.uid || '',
+                            updatedAt: nowBindTs,
+                            lastSeenAt: nowBindTs,
+                            boundByPwdAt: nowBindTs
+                        };
+                        const devPatch = {};
+                        if (window.deviceHwKey) devPatch[window.deviceHwKey] = bindPayload;
+                        if (window.clientDeviceId) devPatch[window.clientDeviceId] = bindPayload;
+                        if (currentUser?.uid) devPatch[currentUser.uid] = bindPayload;
+
+                        window._latestCloudDevicesMap = { ...prevCloudMap, ...devPatch };
+                        window._devicesCloudLoaded = true;
+                        _applyIdentityInternal(matchedStaffName, boundColor, null, { _fromCloudClaim: true });
+                        if (db && currentUser && Object.keys(devPatch).length > 0) {
+                            setDoc(cfgDoc('device_identities'), { devices: devPatch }, { merge: true }).catch(err => {
+                                console.warn('寫入裝置身分綁定失敗:', err);
+                            });
+                        }
+                        document.getElementById('adminAuthModal')?.remove();
+                        _pendingAdminAuthCallback = null;
+                        window.applyCsMapAccessPolicy?.();
+                        window.applyUserTabVisibilityPolicy?.();
+                        window.updateHeaderUserNameUI?.();
+                        window.writeGalleryLog?.('專屬密碼登入', matchedStaffName, '已綁定目前裝置');
+                        return window.showToast(`✅ 已登入「${matchedStaffName}」並綁定此裝置，下次開啟將自動載入權限`);
+                    }
+                }
                 const nextFails = lockSt.fails + 1;
                 if (nextFails >= 5) {
                     const nextStrikes = Math.min(3, (lockSt.strikes || 0) + 1);
@@ -3131,24 +3207,25 @@ window.safeSetLocal = safeSetLocal;
                     btn.classList.toggle('flex', allow);
                     btn.style.display = allow ? '' : 'none';
                 });
-                // 提供公開透明的「管理員驗證／鎖定」按鈕取代舊版三連點隱藏後門
+        // 恢復連點 3 下設定齒輪鍵叫出管理員／專屬密碼登入視窗；未解鎖時不於選單顯示「管理員登入」按鈕
                 let adminEntryBtn = document.getElementById('settingsAdminAuthEntryBtn');
-                if (!adminEntryBtn) {
-                    adminEntryBtn = document.createElement('button');
-                    adminEntryBtn.id = 'settingsAdminAuthEntryBtn';
-                    adminEntryBtn.type = 'button';
-                    adminEntryBtn.className = 'w-full px-3 py-2 text-left text-xs font-black flex items-center gap-2 rounded-xl transition-colors border-t border-slate-100 mt-1 pt-2';
-                    adminEntryBtn.onclick = () => {
-                        $('settingsDropdown')?.classList.add('hidden');
-                        window.openAdminAuthModal?.({ title: window.isAdminUnlocked?.() ? '管理員狀態' : '管理員登入解鎖' });
-                    };
-                    dropdown.appendChild(adminEntryBtn);
+                if (isAdmin) {
+                    if (!adminEntryBtn) {
+                        adminEntryBtn = document.createElement('button');
+                        adminEntryBtn.id = 'settingsAdminAuthEntryBtn';
+                        adminEntryBtn.type = 'button';
+                        adminEntryBtn.onclick = () => {
+                            $('settingsDropdown')?.classList.add('hidden');
+                            window.openAdminAuthModal?.({ title: '管理員狀態' });
+                        };
+                        dropdown.appendChild(adminEntryBtn);
+                    }
+                    adminEntryBtn.className = 'w-full px-3 py-2 text-left text-xs font-black flex items-center gap-2 rounded-xl transition-colors border-t border-slate-100 mt-1 pt-2 text-emerald-700 hover:bg-emerald-50';
+                    adminEntryBtn.innerHTML = '<i data-lucide="shield-check" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i><span>管理員已解鎖（點擊鎖定）</span>';
+                    if (window.lucide) lucide.createIcons({ root: adminEntryBtn });
+                } else if (adminEntryBtn) {
+                    adminEntryBtn.remove();
                 }
-                adminEntryBtn.className = `w-full px-3 py-2 text-left text-xs font-black flex items-center gap-2 rounded-xl transition-colors border-t border-slate-100 mt-1 pt-2 ${isAdmin ? 'text-emerald-700 hover:bg-emerald-50' : 'text-slate-600 hover:bg-slate-100'}`;
-                adminEntryBtn.innerHTML = isAdmin
-                    ? '<i data-lucide="shield-check" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i><span>管理員已解鎖（點擊鎖定）</span>'
-                    : '<i data-lucide="key-round" class="w-3.5 h-3.5 text-slate-500 shrink-0"></i><span>管理員登入</span>';
-                if (window.lucide) lucide.createIcons({ root: adminEntryBtn });
 
                 // 自動隱藏多餘分隔線（上方或下方無可見按鈕時隱藏）
                 const children = Array.from(dropdown.children).filter(el => el.id !== 'settingsIdentityStatus' && el.id !== 'settingsAdminAuthEntryBtn' && el.tagName !== 'INPUT');
@@ -7536,8 +7613,22 @@ window.checkMemoAlerts = () => {
             if (newDueMemos.length > 0) { window.playAlertSound(); window.showOverdueAlertBanner(newDueMemos.map(x => x.title).join('、'), "📌 備忘任務到期提醒！"); }
         };
 
+let _settingsGearClickCount = 0;
+let _settingsGearClickTimer = null;
 window.toggleSettingsMenu = (e) => {
     if (e) e.stopPropagation();
+    // 連點 3 下設定齒輪鍵直接叫出「管理員 / 專屬密碼」登入視窗
+    if (e && e.currentTarget && e.currentTarget.id === 'settingsMenuBtn') {
+        _settingsGearClickCount++;
+        clearTimeout(_settingsGearClickTimer);
+        if (_settingsGearClickCount >= 3) {
+            _settingsGearClickCount = 0;
+            $('settingsDropdown')?.classList.add('hidden');
+            window.openAdminAuthModal?.({ title: window.isAdminUnlocked?.() ? '管理員狀態' : '管理員 / 專屬密碼登入' });
+            return;
+        }
+        _settingsGearClickTimer = setTimeout(() => { _settingsGearClickCount = 0; }, 700);
+    }
     window.applyUserTabVisibilityPolicy?.();
     $('settingsDropdown')?.classList.toggle('hidden');
 };
