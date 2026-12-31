@@ -1,4 +1,60 @@
+// Fail-Closed 圖庫權限守衛
+const _canAccessGallery = () => {
+    if (window.isAdminUnlocked?.()) return true;
+    const vis = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
+        ? window.getEffectiveTabVisibilityForCurrentUser()
+        : null;
+    return !!(vis && vis.gallery === true);
+};
+
+const _requireGalleryAccess = (silent = false) => {
+    if (_canAccessGallery()) return true;
+    if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
+    return false;
+};
+
+const _requireGalleryAdmin = (title, onSuccess) => {
+    if (window.isAdminUnlocked?.()) return true;
+    if (typeof window.openAdminAuthModal === 'function' && typeof onSuccess === 'function') {
+        window.openAdminAuthModal({ title, forcePrompt: true, onSuccess });
+    } else {
+        window.showToast?.('🔒 此操作僅限管理員執行', true);
+    }
+    return false;
+};
+
+const _isGalleryItemHistorical = (item) => {
+    if (!item || !item.createdAt) return false;
+    const toHKDate = (ms) => {
+        const hk = new Date(ms + 8 * 3600000);
+        return `${hk.getUTCFullYear()}-${String(hk.getUTCMonth() + 1).padStart(2, '0')}-${String(hk.getUTCDate()).padStart(2, '0')}`;
+    };
+    return toHKDate(Number(item.createdAt)) !== toHKDate(Date.now());
+};
+
+const _GALLERY_LOCKED_SYSTEM_CATS = new Set(['全部', '提早收工', '清潔', '營業相', '測溫相', '返豬相', '未導出']);
+
+const _isSafeImageDataUrl = (s) => typeof s === 'string' && s.length >= 32 && /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s.slice(0, 32));
+const _utf8Slice = (str, maxBytes) => {
+    const s = String(str ?? '');
+    if (typeof TextEncoder === 'undefined') return s.slice(0, Math.floor(maxBytes / 3));
+    const enc = new TextEncoder();
+    if (enc.encode(s).length <= maxBytes) return s;
+    let lo = 0, hi = s.length;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (enc.encode(s.slice(0, mid)).length <= maxBytes) lo = mid;
+        else hi = mid - 1;
+    }
+    return s.slice(0, lo);
+};
+const _isItemInUploadQueue = (id) => {
+    const idStr = String(id || '');
+    return !!idStr && (window._uploadQueue || []).some(q => q && String(q.tempId || q.id || '') === idStr);
+};
+
 window.autoCleanupGalleryToTrash = async () => {
+            if (!window.isAdminUnlocked?.()) return;
             const curOffset = (typeof timeOffset !== 'undefined' ? Number(timeOffset) : 0) || (Number(window.timeOffset) || 0);
             if (curOffset !== 0 || (typeof isFastForwarding !== 'undefined' && isFastForwarding)) return;
 
@@ -7,7 +63,7 @@ window.autoCleanupGalleryToTrash = async () => {
                 return;
             }
 
-            const realNowMs = Date.now();
+            const realNowMs = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
             if (window._lastAutoArchiveRunTs && (realNowMs - window._lastAutoArchiveRunTs) < 3000) {
                 return;
             }
@@ -36,9 +92,10 @@ window.autoCleanupGalleryToTrash = async () => {
                     const expiredIds = new Set(expiredItems.map(x => String(x.id)));
                     if (currentUser && db && navigator.onLine) {
                         try {
-                            for (let i = 0; i < expiredItems.length; i += 80) {
+                            // 每次最多刪除 5 張（<=10 次規則 parent 查詢），避免觸及 Firestore 單批 20 次規則查詢上限
+                            for (let i = 0; i < expiredItems.length; i += 5) {
                                 const batch = writeBatch(db);
-                                expiredItems.slice(i, i + 80).forEach(it => {
+                                expiredItems.slice(i, i + 5).forEach(it => {
                                     const idStr = String(it.id);
                                     batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr));
                                     for (let p = 0; p < Math.max(4, Number(it.chunkCount) || 4); p++) {
@@ -86,7 +143,7 @@ window.autoCleanupGalleryToTrash = async () => {
                     return toPaddedHKDate(cMs) < todayStr;
                 });
 
-                const localOnlyArchived = galleryItems.filter(i => i && i.isDeleted === true && i.isManualDeleted === false && i._pendingCloudArchive);
+                const localOnlyArchived = galleryItems.filter(i => i && i.isDeleted === true && i.isManualDeleted === false && !i.restored && i._pendingCloudArchive);
 
                 if (!yesterdayItems.length && !localOnlyArchived.length) {
                     return;
@@ -157,14 +214,18 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
                 let imageSource = null;
                 if (typeof createImageBitmap === 'function') {
                     try {
-                        bitmap = await createImageBitmap(file);
+                        bitmap = await window._withTimeout(
+                            createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file)),
+                            20000,
+                            '圖片解碼逾時'
+                        );
                         imageSource = bitmap;
                     } catch (bmErr) {
                         bitmap = null;
                     }
                 }
                 if (!imageSource) {
-                    imageSource = await new Promise((resolve, reject) => {
+                    imageSource = await window._withTimeout(new Promise((resolve, reject) => {
                         try { blobUrl = URL.createObjectURL(file); } catch (e) { blobUrl = null; }
                         const img = new Image();
                         img.onload = async () => {
@@ -190,11 +251,14 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
                             reader.onerror = () => reject(new Error("檔案讀取失敗"));
                             reader.readAsDataURL(file);
                         }
-                    });
+                    }), 20000, '圖片讀取逾時（請重拍或改由相簿選取）');
                 }
 
-                let w = imageSource.naturalWidth || imageSource.width || 800;
-                let h = imageSource.naturalHeight || imageSource.height || 600;
+                let w = Number(imageSource.naturalWidth || imageSource.width || 0);
+                let h = Number(imageSource.naturalHeight || imageSource.height || 0);
+                if (w <= 0 || h <= 0) {
+                    throw new Error("圖片尺寸無效（0×0），請重新拍攝或選取");
+                }
 
                 if (w > maxDim || h > maxDim) {
                     const scale = maxDim / Math.max(w, h);
@@ -211,13 +275,16 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
                 ctx.fillRect(0, 0, w, h);
                 ctx.drawImage(imageSource, 0, 0, w, h);
 
-                const singleUrl = canvas.toDataURL('image/jpeg', quality);
-                let chunks = [];
-                let previewUrl = singleUrl;
-
-                if (singleUrl && singleUrl.length <= 680000) {
-                    chunks = [singleUrl];
-                } else {
+                const MAX_CHUNK_BYTES = 850000;
+                const encodeChunksWithCap = (qVal) => {
+                    const sUrl = canvas.toDataURL('image/jpeg', qVal);
+                    if (!_isSafeImageDataUrl(sUrl)) {
+                        throw new Error("畫布編碼異常（手機記憶體不足）");
+                    }
+                    if (sUrl.length <= 680000) {
+                        return { chunks: [sUrl], previewUrl: sUrl };
+                    }
+                    const outChunks = [];
                     const chunkHeight = Math.max(1, Math.floor(h / 4));
                     for (let i = 0; i < 4; i++) {
                         const sub = document.createElement('canvas');
@@ -229,12 +296,28 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
                         subCtx.fillStyle = '#ffffff';
                         subCtx.fillRect(0, 0, w, curH);
                         subCtx.drawImage(canvas, 0, i * chunkHeight, w, curH, 0, 0, w, curH);
-                        chunks.push(sub.toDataURL('image/jpeg', quality));
+                        const partUrl = sub.toDataURL('image/jpeg', qVal);
                         sub.width = 0;
                         sub.height = 0;
+                        if (!_isSafeImageDataUrl(partUrl)) {
+                            throw new Error("圖片切片編碼失敗（手機記憶體不足）");
+                        }
+                        outChunks.push(partUrl);
                     }
-                    previewUrl = canvas.toDataURL('image/jpeg', 0.85);
+                    return { chunks: outChunks, previewUrl: sUrl };
+                };
+
+                let encoded = null;
+                for (const qTry of [quality, 0.5, 0.4, 0.32]) {
+                    const qUse = Math.min(quality, qTry);
+                    encoded = encodeChunksWithCap(qUse);
+                    if (encoded.chunks.every(c => c.length <= MAX_CHUNK_BYTES)) break;
                 }
+                if (!encoded || !encoded.chunks.length || encoded.chunks.some(c => !_isSafeImageDataUrl(c) || c.length > MAX_CHUNK_BYTES)) {
+                    throw new Error("相片壓縮後仍超過雲端單塊上限，請降低解析度後重試");
+                }
+                const chunks = encoded.chunks;
+                const previewUrl = encoded.previewUrl;
 
                 let thumbSrc = '';
                 try {
@@ -250,7 +333,13 @@ const splitImageTo4ChunksAsync = async (file, maxDim = CONFIG.maxDim, quality = 
                         tCtx.imageSmoothingEnabled = true;
                         tCtx.imageSmoothingQuality = 'high';
                         tCtx.drawImage(canvas, 0, 0, tCvs.width, tCvs.height);
-                        thumbSrc = tCvs.toDataURL('image/jpeg', 0.68);
+                        for (const tq of [0.68, 0.5, 0.35]) {
+                            const cand = tCvs.toDataURL('image/jpeg', tq);
+                            if (_isSafeImageDataUrl(cand) && cand.length < 54000) {
+                                thumbSrc = cand;
+                                break;
+                            }
+                        }
                     }
                     tCvs.width = 0;
                     tCvs.height = 0;
@@ -492,20 +581,26 @@ const getFullImageUrlAsync = async (item, onProgress = null) => {
                                 )
                             );
 
-                            let chunkList = chunkResults.filter(Boolean);
-                            if (!chunkList.length) {
+                            let chunkList = chunkResults.filter(c => c && _isSafeImageDataUrl(c.data));
+                            if (chunkList.length < totalChunks) {
                                 const snap = await window._withTimeout(
                                     getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(id), 'chunks')),
                                     10000,
                                     'chunks-col-timeout'
                                 );
-                                snap.forEach(d => chunkList.push(d.data()));
+                                const colChunks = [];
+                                snap.forEach(d => {
+                                    const cd = d.data();
+                                    if (cd && _isSafeImageDataUrl(cd.data) && Number(cd.index) < totalChunks) colChunks.push(cd);
+                                });
+                                if (colChunks.length > chunkList.length) chunkList = colChunks;
                                 onProgress?.(84);
                             }
                             chunkList.sort((a, b) => a.index - b.index);
 
-                            if (chunkList.length) {
-                                const mergedUrl = await merge4ChunksAsync(chunkList.map(c => c.data));
+                            // 嚴格確認已收齊全部預期切片才合併與快取，避免拼出半截圖永久寫死在 IDB
+                            if (chunkList.length >= totalChunks) {
+                                const mergedUrl = await merge4ChunksAsync(chunkList.slice(0, totalChunks).map(c => c.data));
                                 if (mergedUrl) {
                                     onProgress?.(94);
                                     memoryImageCache.set(verKey, mergedUrl);
@@ -528,10 +623,13 @@ const getFullImageUrlAsync = async (item, onProgress = null) => {
                     }
                 }
 
-                const fallbackIdb = memoryImageCache.get(String(id)) || await window._safeIdbGet(String(id));
-                if (fallbackIdb) {
-                    onProgress?.(94);
-                    return fallbackIdb;
+                // 若相片已有旋轉/新版 imgVersion，不退回舊版無版本號快取，避免毒害新版縮圖
+                if (!item.imgVersion) {
+                    const fallbackIdb = memoryImageCache.get(String(id)) || await window._safeIdbGet(String(id));
+                    if (fallbackIdb) {
+                        onProgress?.(94);
+                        return fallbackIdb;
+                    }
                 }
                 return item.src || '';
             })().finally(() => {
@@ -545,7 +643,7 @@ const getFullImageUrlAsync = async (item, onProgress = null) => {
         let thumbImageCache = new Map();
         const _origThumbSet = thumbImageCache.set.bind(thumbImageCache);
         thumbImageCache.set = (key, val) => {
-            if (thumbImageCache.size >= 120 && !thumbImageCache.has(key)) {
+            if (thumbImageCache.size >= 160 && !thumbImageCache.has(key)) {
                 thumbImageCache.delete(thumbImageCache.keys().next().value);
             }
             return _origThumbSet(key, val);
@@ -553,7 +651,7 @@ const getFullImageUrlAsync = async (item, onProgress = null) => {
 
         const _origCacheSet = memoryImageCache.set.bind(memoryImageCache);
         memoryImageCache.set = (key, val) => {
-            if (memoryImageCache.size >= 40 && !memoryImageCache.has(key)) {
+            if (memoryImageCache.size >= 80 && !memoryImageCache.has(key)) {
                 const oldestKey = memoryImageCache.keys().next().value;
                 memoryImageCache.delete(oldestKey);
             }
@@ -672,6 +770,7 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
 
         window.editCurrentFullscreenImg = (e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
             const id = window._currentViewerImageId;
             if (!id) return;
             window.closeFullscreenImg();
@@ -680,9 +779,13 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
 
         window.deleteCurrentFullscreenImg = (e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
             const id = window._currentViewerImageId;
             if (!id) return;
             const item = (galleryItems || []).find(x => String(x.id) === String(id));
+            if (item && _isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員刪除', true);
+            }
             const label = item ? `「${item.title || '無標題'}」（${item.time || '12:00'}）` : '這張相片';
             window.showConfirm('刪除這張相片', `確定要將 ${label} 移至還原清單嗎？`, async () => {
                 window.closeFullscreenImg();
@@ -732,6 +835,10 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
         };
 
         window.handleGalleryUpload = async (input) => {
+            if (!_requireGalleryAccess()) {
+                try { if (input) input.value = ''; } catch (e) {}
+                return;
+            }
             const files = Array.from(input?.files || []);
             if (!files.length) return;
             try {
@@ -743,6 +850,7 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
 
 window._isProcessingFiles = false;
         window.processImageFilesUpload = async (files) => {
+            if (!_requireGalleryAccess()) return;
             if (window._isProcessingFiles) {
                 return window.showToast("⏳ 正在處理上一張相片，請稍候...", true);
             }
@@ -768,7 +876,7 @@ window._isProcessingFiles = false;
                 let doneCount = 0;
                 const failReasons = [];
                 const processedSlots = new Array(validFiles.length);
-                const baseNow = Date.now();
+                const baseNow = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
                 let nextIdx = 0;
                 const PREP_CONCURRENCY = Math.min(2, validFiles.length);
 
@@ -777,7 +885,8 @@ window._isProcessingFiles = false;
                         const i = nextIdx++;
                         try {
                             const { chunks, previewSrc, thumbSrc } = await splitImageTo4ChunksAsync(validFiles[i]);
-                            const tempId = `img_${baseNow + i}_${initialCount + i}_${Math.random().toString(36).substr(2, 4)}`;
+                            const randSuffix = (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)).slice(0, 8);
+                            const tempId = `img_${baseNow + i}_${initialCount + i}_${randSuffix}`;
                             processedSlots[i] = {
                                 tempId, chunks, src: previewSrc, thumb: thumbSrc || '',
                                 prefix: "", code: "", markStatus: "", title: "", time, category: defaultCat,
@@ -911,6 +1020,13 @@ window._isProcessingFiles = false;
 window._isRotatingFullscreen = false;
         window.rotateFullscreenImg = async (angleDeg, e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
+            const targetItem = window._currentViewerImageId
+                ? (galleryItems || []).find(x => String(x.id) === String(window._currentViewerImageId))
+                : null;
+            if (targetItem && _isGalleryItemHistorical(targetItem) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
+            }
             if (window._isRotatingFullscreen) return;
             const imgEl = $('imageViewerImg');
             if (!imgEl || !imgEl.src) return;
@@ -925,6 +1041,9 @@ window._isRotatingFullscreen = false;
                         if (hdUrl) {
                             sourceToRotate = hdUrl;
                             window._viewerLoadingHdForId = null;
+                        } else {
+                            window.showToast('⚠️ 高清原圖尚未載入完成，請稍候再旋轉以免覆蓋畫質', true);
+                            return;
                         }
                     }
                 }
@@ -991,11 +1110,14 @@ const newTimestamp = Date.now();
                     window.renderGallery();
                 }
 
-                if (navigator.onLine && currentUser && db) {
+                if (navigator.onLine && currentUser && db && !_isItemInUploadQueue(itemId)) {
                     try {
+                        const prevChunkCount = Math.max(1, Number(targetItem?.chunkCount) || 1);
                         const blob = dataURLToBlob(rotatedDataUrl);
                         const { chunks, thumbSrc } = await splitImageTo4ChunksAsync(blob);
-                        const finalThumb = (thumbSrc && thumbSrc.length < 55000) ? thumbSrc : ((newThumb && newThumb.length < 55000) ? newThumb : '');
+                        const finalThumb = (_isSafeImageDataUrl(thumbSrc) && thumbSrc.length < 55000)
+                            ? thumbSrc
+                            : ((_isSafeImageDataUrl(newThumb) && newThumb.length < 55000) ? newThumb : '');
                         if (targetItem && finalThumb) targetItem.thumb = finalThumb;
                         const batch = writeBatch(db);
 
@@ -1003,35 +1125,64 @@ const newTimestamp = Date.now();
                             const chunkRef = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(itemId), 'chunks', `part_${idx}`);
                             batch.set(chunkRef, { index: idx, data: chunkStr });
                         });
+                        // 若切塊從 4 塊縮小為 1 塊，一併清除孤兒 part_1..part_N 避免拼接異常
+                        for (let p = chunks.length; p < prevChunkCount; p++) {
+                            batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(itemId), 'chunks', `part_${p}`));
+                        }
 
                         const mainRef = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(itemId));
-                        const mainPatch = { imgVersion: newTimestamp, updatedAt: newTimestamp, chunkCount: chunks.length };
+                        const mainPatch = { id: String(itemId), imgVersion: newTimestamp, updatedAt: newTimestamp, chunkCount: chunks.length };
                         if (finalThumb) mainPatch.thumb = finalThumb;
                         if (targetItem) targetItem.chunkCount = chunks.length;
                         batch.set(mainRef, mainPatch, { merge: true });
 
-                        await Promise.race([
-                            batch.commit(),
-                            new Promise((_, rej) => setTimeout(() => rej(new Error('rotate-timeout-15s')), 15000))
-                        ]);
+                        let rotTimer;
+                        try {
+                            await Promise.race([
+                                batch.commit(),
+                                new Promise((_, rej) => { rotTimer = setTimeout(() => rej(new Error('rotate-timeout-15s')), 15000); })
+                            ]);
+                        } finally {
+                            clearTimeout(rotTimer);
+                        }
 
                         const photoName = targetItem?.title ? `[${targetItem.title}]` : `[未命名照片_${itemId}]`;
                         window.writeGalleryLog('旋轉圖片', photoName, `旋轉 ${angleDeg > 0 ? '+90°' : '-90°'}`);
                         window.showToast("✅ 圖片旋轉已成功保存並同步至所有設備！");
                     } catch (cloudErr) {
                         console.error("雲端切片旋轉同步失敗，排入圖庫離線佇列:", cloudErr);
-                        await idbSet(String(itemId), rotatedDataUrl);
+                        await idbSet(`${itemId}_v_${newTimestamp}`, rotatedDataUrl);
                         if (targetItem) {
-                            window.enqueueGalleryUploads([{ ...targetItem, tempId: itemId, imgVersion: newTimestamp, updatedAt: newTimestamp }]);
+                            window.enqueueGalleryUploads([{
+                                ...targetItem,
+                                tempId: itemId,
+                                src: rotatedDataUrl,
+                                chunks: null,
+                                thumb: (_isSafeImageDataUrl(newThumb) && newThumb.length < 55000) ? newThumb : '',
+                                imgVersion: newTimestamp,
+                                updatedAt: newTimestamp,
+                                _isRotationUpdate: true
+                            }]);
+                            window.resumeBatchUploadQueue();
                         }
-                        window.showToast("⚠️ 本機已旋轉，連網時將自動同步切片", true);
+                        window.showToast("⚠️ 本機已旋轉，正在背景自動同步至雲端...", true);
                     }
                 } else {
-                    await idbSet(String(itemId), rotatedDataUrl);
+                    await idbSet(`${itemId}_v_${newTimestamp}`, rotatedDataUrl);
                     if (targetItem) {
-                        window.enqueueGalleryUploads([{ ...targetItem, tempId: itemId, imgVersion: newTimestamp, updatedAt: newTimestamp }]);
+                        window.enqueueGalleryUploads([{
+                            ...targetItem,
+                            tempId: itemId,
+                            src: rotatedDataUrl,
+                            chunks: null,
+                            thumb: (_isSafeImageDataUrl(newThumb) && newThumb.length < 55000) ? newThumb : '',
+                            imgVersion: newTimestamp,
+                            updatedAt: newTimestamp,
+                            _isRotationUpdate: true
+                        }]);
+                        if (navigator.onLine && currentUser && db) window.resumeBatchUploadQueue();
                     }
-                    window.showToast("✅ 圖片已在本機旋轉儲存（離線待同步）！");
+                    window.showToast(navigator.onLine ? "⏳ 圖片已旋轉，正隨佇列同步至雲端..." : "✅ 圖片已在本機旋轉儲存（離線待同步）！");
                 }
 
 } catch (err) {
@@ -1101,20 +1252,46 @@ window.viewHdImage = async (id, e) => {
             if (!navigator.onLine || !currentUser || !db || window._flushingGalleryPatches) return;
             window._flushingGalleryPatches = true;
             try {
-                const queue = getLocal('work_pending_gallery_patches', {});
-                for (const [id, queuedPatch] of Object.entries(queue)) {
+                const snapshotIds = Object.keys(getLocal('work_pending_gallery_patches', {}) || {});
+                for (const id of snapshotIds) {
+                    if (!navigator.onLine) break;
+                    // 若該張相片尚未完成首次上傳，等上傳佇列送完後再刷補丁，避免造出無 id／無分塊的幽靈殼文件
+                    if (_isItemInUploadQueue(id)) continue;
+                    const liveQueue = getLocal('work_pending_gallery_patches', {}) || {};
+                    const queuedPatch = liveQueue[id];
+                    if (!queuedPatch) continue;
+                    // 若遠端已有更新版本的狀態（例如同事已還原），不再用過期離線補丁倒蓋回去
+                    const remoteMeta = window._galleryRemoteMetaMap?.get(String(id));
+                    if (remoteMeta && (Number(remoteMeta.updatedAt) || 0) > (Number(queuedPatch.updatedAt) || 0)) {
+                        const latestQ = getLocal('work_pending_gallery_patches', {}) || {};
+                        delete latestQ[id];
+                        safeSetLocal('work_pending_gallery_patches', latestQ);
+                        continue;
+                    }
                     try {
-                        const payload = { ...queuedPatch };
+                        const payload = { ...queuedPatch, id: String(id) };
                         delete payload.queuedAt;
+                        if (payload.title !== undefined) payload.title = _utf8Slice(payload.title, 200);
+                        if (payload.category !== undefined) payload.category = _utf8Slice(payload.category, 60);
+                        if (payload.time !== undefined) payload.time = _utf8Slice(payload.time, 20);
                         const deleteFields = Array.isArray(payload.__deleteFields) ? payload.__deleteFields : [];
                         delete payload.__deleteFields;
                         deleteFields.forEach(key => { payload[key] = deleteField(); });
                         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', id), payload, { merge: true });
-                        delete queue[id];
-                        safeSetLocal('work_pending_gallery_patches', queue);
+                        const latestQ = getLocal('work_pending_gallery_patches', {}) || {};
+                        if (latestQ[id] && latestQ[id].queuedAt === queuedPatch.queuedAt) {
+                            delete latestQ[id];
+                            safeSetLocal('work_pending_gallery_patches', latestQ);
+                        }
                     } catch (e) {
                         console.error('圖庫 metadata 補傳失敗（略過此筆繼續補傳其餘項目）：', id, e);
-                        if (e?.code === 'resource-exhausted' || e?.code === 'unauthenticated') break;
+                        if (e?.code === 'permission-denied' || e?.code === 'invalid-argument') {
+                            const latestQ = getLocal('work_pending_gallery_patches', {}) || {};
+                            delete latestQ[id];
+                            safeSetLocal('work_pending_gallery_patches', latestQ);
+                        } else if (e?.code === 'resource-exhausted' || e?.code === 'unauthenticated') {
+                            break;
+                        }
                     }
                 }
             } finally {
@@ -1124,17 +1301,23 @@ window.viewHdImage = async (id, e) => {
 
         window.deleteGalleryItem = async (id, e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
             $('galleryItemEditModal')?.remove();
 
             const item = galleryItems.find(i => i.id === id);
             if (!item) return;
+            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員刪除', true);
+            }
 
+            const wasNeverUploaded = _isItemInUploadQueue(id) && !window._galleryConfirmedRemoteIds?.has(String(id));
             window.removeIdsFromUploadQueue([id]);
             item.isDeleted = true;
             item.isManualDeleted = true;
-            item.deletedAt = Date.now();
+            item.deletedAt = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
             item.updatedAt = item.deletedAt;
             const deletePatch = {
+                id: String(id),
                 isDeleted: true,
                 isManualDeleted: true,
                 deletedAt: item.deletedAt,
@@ -1142,17 +1325,21 @@ window.viewHdImage = async (id, e) => {
             };
             await saveGalleryItemsSafe(galleryItems);
 
-if (navigator.onLine && currentUser && db) {
+            // 若相片從未傳上雲端，直接取消佇列即可，切勿在雲端建立無分塊的幽靈殼文件
+            if (!wasNeverUploaded && navigator.onLine && currentUser && db) {
+                let delTimer;
                 try {
                     await Promise.race([
                         setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', id), deletePatch, { merge: true }),
-                        new Promise((_, rej) => setTimeout(() => rej(new Error('delete-timeout-8s')), 8000))
+                        new Promise((_, rej) => { delTimer = setTimeout(() => rej(new Error('delete-timeout-8s')), 8000); })
                     ]);
                 } catch (err) {
                     window.queueGalleryMetadataPatch(id, deletePatch);
                     window.reportCloudError('垃圾桶雲端同步失敗，已排隊補傳', err);
+                } finally {
+                    clearTimeout(delTimer);
                 }
-            } else {
+            } else if (!wasNeverUploaded) {
                 window.queueGalleryMetadataPatch(id, deletePatch);
             }
 
@@ -1161,7 +1348,9 @@ window.writeGalleryLog('移至垃圾桶', photoName, `分類: ${item.category ||
 
             const gridEl = $('galleryGrid');
             const safeIdSel = (window.CSS && CSS.escape) ? CSS.escape(String(id)) : String(id).replace(/"/g, '\\"');
-            const standaloneCard = gridEl?.querySelector(`.gallery-item-card:not(.gallery-stack-card)[data-ids="${safeIdSel}"]`);
+            const standaloneCard = (currentGalleryCategory !== '清潔')
+                ? gridEl?.querySelector(`.gallery-item-card:not(.gallery-stack-card)[data-ids="${safeIdSel}"]`)
+                : null;
             if (standaloneCard) {
                 standaloneCard.remove();
                 window.selectedGalleryIds.delete(id);
@@ -1173,17 +1362,25 @@ window.writeGalleryLog('移至垃圾桶', photoName, `分類: ${item.category ||
             }
             window.renderDashboard?.();
             window.refreshGalleryStackManageModalIfOpen?.();
-            await window.autoSyncClosedStallsToPatrol(true); // 🌟 照片被取消/刪除，立即撤銷剔檔中的 0
+            if (window.isAdminUnlocked?.() || window.getEffectiveTabVisibilityForCurrentUser?.()?.patrol === true) {
+                await window.autoSyncClosedStallsToPatrol(true); // 🌟 照片被取消/刪除，立即撤銷剔檔中的 0
+            }
             window.showToast("🗑️ 圖片已移至垃圾桶");
         };
 
 window.deleteSelectedGalleryItems = () => {
+    if (!_requireGalleryAccess()) return;
     const count = window.selectedGalleryIds.size;
     if (!count) return window.showToast("尚未選取任何圖片", true);
+    const selectedItems = (galleryItems || []).filter(i => window.selectedGalleryIds.has(i.id));
+    if (selectedItems.some(i => _isGalleryItemHistorical(i)) && !window.isAdminUnlocked?.()) {
+        return window.showToast?.('🔒 所選項目包含過往日期已歸檔照片，僅限管理員刪除', true);
+    }
 
     window.showConfirm("移至還原清單", `確定要將已選取的 ${count} 張圖片移入還原清單嗎？`, async () => {
-        const now = Date.now();
+        const now = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
         const idsToDelete = Array.from(window.selectedGalleryIds).map(String);
+        const cloudIdsToDelete = idsToDelete.filter(id => !(_isItemInUploadQueue(id) && !window._galleryConfirmedRemoteIds?.has(id)));
 
         window.removeIdsFromUploadQueue(idsToDelete);
         galleryItems.forEach(i => {
@@ -1202,23 +1399,23 @@ const batchDeletePatch = {
             deletedAt: now,
             updatedAt: now
         };
-        if (navigator.onLine && currentUser && db) {
+        if (cloudIdsToDelete.length > 0 && navigator.onLine && currentUser && db) {
             try {
-                for (let i = 0; i < idsToDelete.length; i += 400) {
-                    const chunk = idsToDelete.slice(i, i + 400);
+                for (let i = 0; i < cloudIdsToDelete.length; i += 400) {
+                    const chunk = cloudIdsToDelete.slice(i, i + 400);
                     const batch = writeBatch(db);
                     chunk.forEach(id => {
                         const ref = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', id);
-                        batch.set(ref, batchDeletePatch, { merge: true });
+                        batch.set(ref, { id, ...batchDeletePatch }, { merge: true });
                     });
-                    await batch.commit();
+                    await window._withTimeout(batch.commit(), 12000, 'batch-delete-timeout');
                 }
             } catch (err) {
-                idsToDelete.forEach(id => window.queueGalleryMetadataPatch(id, batchDeletePatch));
+                cloudIdsToDelete.forEach(id => window.queueGalleryMetadataPatch(id, { id, ...batchDeletePatch }));
                 window.reportCloudError('批次刪除同步失敗，未確認項目已排隊補傳', err);
             }
-        } else {
-            idsToDelete.forEach(id => window.queueGalleryMetadataPatch(id, batchDeletePatch));
+        } else if (cloudIdsToDelete.length > 0) {
+            cloudIdsToDelete.forEach(id => window.queueGalleryMetadataPatch(id, { id, ...batchDeletePatch }));
         }
 
 const removedNames = galleryItems
@@ -1235,7 +1432,9 @@ window.writeGalleryLog('批次移至垃圾桶', displayTarget, `批次刪除`);
         await window.renderGallery();
         window.renderDashboard?.();
 
-        await window.autoSyncClosedStallsToPatrol(true); // 🌟 批次刪除照片，立即撤銷剔檔中的 0
+        if (window.isAdminUnlocked?.() || window.getEffectiveTabVisibilityForCurrentUser?.()?.patrol === true) {
+            await window.autoSyncClosedStallsToPatrol(true); // 🌟 批次刪除照片，立即撤銷剔檔中的 0
+        }
 
 
         if ($('galleryTrashModal') && !$('galleryTrashModal').classList.contains('hidden')) {
@@ -1247,6 +1446,7 @@ window.writeGalleryLog('批次移至垃圾桶', displayTarget, `批次刪除`);
 };
 
         window.restoreGalleryItem = async (id) => {
+            if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(i => String(i.id) === String(id));
             if (!item) return;
 
@@ -1293,6 +1493,7 @@ window._lastRenderFingerprint = '';
         };
 
         window.restoreDateGroupItems = async (dateStr) => {
+            if (!_requireGalleryAccess()) return;
             const trashed = galleryItems.filter(i => {
                 if (!i.isDeleted) return false;
                 return window.formatDateStrHK(i.createdAt || Date.now()) === dateStr;
@@ -1351,6 +1552,7 @@ window._lastRenderFingerprint = '';
         };
 
         window.restoreAllTrashItems = async () => {
+            if (!_requireGalleryAccess()) return;
             const trashed = galleryItems.filter(i => i.isDeleted);
             if (!trashed.length) return;
 
@@ -1405,25 +1607,56 @@ window._lastRenderFingerprint = '';
         };
 
 window.clearTrashPermanently = () => {
+            if (!_requireGalleryAccess()) return;
+            if (!_requireGalleryAdmin('管理員驗證（永久清空回收桶）', () => window.clearTrashPermanently())) return;
             const trashed = galleryItems.filter(i => i.isDeleted);
             if (!trashed.length) return window.showToast("垃圾桶已經是空的", true);
 
             window.showConfirm("永久清空", `確定要徹底清空垃圾桶內的 ${trashed.length} 張圖片嗎？（此動作無法復原）`, async () => {
+                if (!navigator.onLine && currentUser && db) {
+                    return window.showToast('📡 請先連上網路再執行永久清空，以免重連後雲端相片重新出現', true);
+                }
                 window.closeTrashModal();
-                const trashedIdSet = new Set(trashed.map(i => String(i.id)));
+                const succeededIds = new Set();
+                let failedCloudCount = 0;
 
-                window._uploadQueue = (window._uploadQueue || []).filter(q => !trashedIdSet.has(String(q.tempId || q.id)));
+                if (currentUser && db && navigator.onLine) {
+                    // 每次最多刪除 5 張（<=10 次規則 parent 查詢），且單批失敗不阻斷其餘批次
+                    for (let i = 0; i < trashed.length; i += 5) {
+                        const slice = trashed.slice(i, i + 5);
+                        try {
+                            const batch = writeBatch(db);
+                            slice.forEach(item => {
+                                const idStr = String(item.id);
+                                batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr));
+                                const maxChunks = Math.max(4, Number(item.chunkCount) || 4);
+                                for (let p = 0; p < maxChunks; p++) {
+                                    batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr, 'chunks', `part_${p}`));
+                                }
+                            });
+                            await window._withTimeout(batch.commit(), 15000, 'clear-trash-timeout');
+                            slice.forEach(item => succeededIds.add(String(item.id)));
+                        } catch (err) {
+                            failedCloudCount += slice.length;
+                            console.error('永久清空單批失敗：', err);
+                        }
+                    }
+                    if (failedCloudCount > 0) {
+                        window.showToast(`⚠️ 有 ${failedCloudCount} 張雲端清空失敗（已保留在垃圾桶供稍後重試）`, true);
+                    }
+                } else {
+                    trashed.forEach(i => succeededIds.add(String(i.id)));
+                }
 
-                const currentPendingOffline = getLocal('work_pending_offline_uploads', []);
-                const filteredPendingOffline = currentPendingOffline.filter(q => !trashedIdSet.has(String(q.tempId || q.id)));
-                safeSetLocal('work_pending_offline_uploads', filteredPendingOffline);
+                if (!succeededIds.size) return;
 
-                galleryItems = galleryItems.filter(i => !trashedIdSet.has(String(i.id)));
+                window.removeIdsFromUploadQueue(Array.from(succeededIds));
+                galleryItems = galleryItems.filter(i => !succeededIds.has(String(i.id)));
                 await saveGalleryItemsSafe(galleryItems);
                 window._lastRenderFingerprint = '';
                 await window.renderGallery();
 
-                trashed.forEach((item) => {
+                trashed.filter(it => succeededIds.has(String(it.id))).forEach((item) => {
                     const idStr = String(item.id);
                     const imgVer = window.getGalleryImgVer ? window.getGalleryImgVer(item) : (item.imgVersion || item.createdAt || 0);
                     memoryImageCache.delete(idStr);
@@ -1444,25 +1677,6 @@ window.clearTrashPermanently = () => {
                     ]).catch(() => {});
                 });
 
-                if (currentUser && db) {
-                    try {
-                        for (let i = 0; i < trashed.length; i += 80) {
-                            const batch = writeBatch(db);
-                            trashed.slice(i, i + 80).forEach(item => {
-                                const idStr = String(item.id);
-                                batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr));
-                                const maxChunks = Math.max(4, Number(item.chunkCount) || 4);
-                                for (let p = 0; p < maxChunks; p++) {
-                                    batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', idStr, 'chunks', `part_${p}`));
-                                }
-                            });
-                            await batch.commit();
-                        }
-                    } catch (err) {
-                        window.reportCloudError("永久清空雲端同步失敗", err);
-                    }
-                }
-
 const clearedNames = trashed.map(i => i.title || '未命名').slice(0, 6).join('、');
 const clearedSummary = `共 ${trashed.length} 張: [${clearedNames}${trashed.length > 6 ? '...等' : ''}]`;
 window.writeGalleryLog('永久清空', clearedSummary, '永久刪除且無法復原');
@@ -1474,6 +1688,7 @@ window.writeGalleryLog('永久清空', clearedSummary, '永久刪除且無法復
         window.collapsedTrashDates = new Set(getLocal('work_trash_expanded_dates', []));
 
         window.openTrashModal = async () => {
+            if (!_requireGalleryAccess()) return;
             $('galleryTrashModal')?.classList.replace('hidden', 'flex');
             await window.pruneExpiredRestoreItems(true);
             window.renderTrashList();
@@ -1619,11 +1834,16 @@ let cardsHtml = '';
 
         window.openEditGalleryModal = (id, e) => {
             if (e) e.stopPropagation();
+            if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(x => x.id === id);
             if (!item) return;
+            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
+            }
 
             const catList = ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相', '返豬相'];
             const rawCat = item.category === '收工' ? '提早收工' : item.category;
+            window._editModalManualUnlockCat = false;
             const curTime = item.time || '12:00';
             const curCat = window.isPorkReturnTimeWindow(curTime)
                 ? '返豬相'
@@ -1694,8 +1914,9 @@ let cardsHtml = '';
 window.updateModalEarlyCloseBtnUI = () => {
             const titleVal = $('editModalTitleInput')?.value.trim() || '';
             const timeVal = $('editModalTimeInput')?.value || '12:00';
-            const isPorkTime = window.isPorkReturnTimeWindow(timeVal);
-            const allowed = window.canSelectEarlyCloseForStall(titleVal);
+            const manualUnlocked = !!window._editModalManualUnlockCat;
+            const isPorkTime = !manualUnlocked && window.isPorkReturnTimeWindow(timeVal);
+            const allowed = manualUnlocked || window.canSelectEarlyCloseForStall(titleVal);
             const input = $('editModalCatInput');
 
             if (isPorkTime) {
@@ -1707,9 +1928,9 @@ window.updateModalEarlyCloseBtnUI = () => {
                         btn.textContent = '返豬相';
                         btn.title = '';
                     } else {
-                        btn.className = 'modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                        btn.className = 'modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-pointer opacity-75 hover:bg-slate-200/70';
                         btn.textContent = `🔒${cat}`;
-                        btn.title = '06:00–07:50 拍攝自動鎖定為「返豬相」';
+                        btn.title = '06:00–07:50 預設鎖定為「返豬相」（點擊可手動解除鎖定）';
                     }
                 });
                 return;
@@ -1722,9 +1943,9 @@ window.updateModalEarlyCloseBtnUI = () => {
             document.querySelectorAll('#editModalCatGroup .modal-cat-btn').forEach(btn => {
                 const cat = btn.dataset.cat;
                 if (cat === '提早收工' && !allowed) {
-                    btn.className = 'modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                    btn.className = 'modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-pointer opacity-75 hover:bg-slate-200/70';
                     btn.textContent = '🔒提早收工';
-                    btn.title = '一樓只有 1-002、1-020、1-023 可以選擇「提早收工」';
+                    btn.title = '一樓預設僅限 1-002、1-020、1-023（點擊可手動解除鎖定）';
                 } else {
                     const isActive = input?.value === cat;
                     btn.className = `modal-cat-btn flex-1 min-w-[30%] py-1.5 rounded-lg text-xs font-bold border transition-all ${isActive ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
@@ -1738,7 +1959,7 @@ window.updateModalEarlyCloseBtnUI = () => {
             window.updateModalEarlyCloseBtnUI?.();
             const timeVal = $('editModalTimeInput')?.value || '12:00';
             const hintBox = $('editModalAutoHint');
-            if (window.isPorkReturnTimeWindow(timeVal)) {
+            if (!window._editModalManualUnlockCat && window.isPorkReturnTimeWindow(timeVal)) {
                 if (hintBox) {
                     hintBox.className = 'mb-2.5 p-2 rounded-xl text-[11px] font-bold border border-rose-200 bg-rose-50 text-rose-700 flex items-center gap-1';
                     hintBox.innerHTML = '🔒 06:00–07:50 拍攝自動鎖定為「返豬相」';
@@ -1831,16 +2052,25 @@ window.updateModalEarlyCloseBtnUI = () => {
         window.setModalEditCat = (cat, isUserClick = false) => {
             const titleVal = $('editModalTitleInput')?.value.trim() || '';
             const timeVal = $('editModalTimeInput')?.value || '12:00';
-            if (window.isPorkReturnTimeWindow(timeVal) && cat !== '返豬相') {
+            const manualUnlocked = !!window._editModalManualUnlockCat;
+            if (!manualUnlocked && window.isPorkReturnTimeWindow(timeVal) && cat !== '返豬相') {
                 if (isUserClick) {
-                    window.showToast('🔒 06:00–07:50 拍攝僅能選擇「返豬相」', true);
+                    window.showConfirm('解除分類鎖定', `06:00–07:50 預設鎖定為「返豬相」，確定要手動解除鎖定並改選「${cat}」嗎？`, () => {
+                        window._editModalManualUnlockCat = true;
+                        window.setModalEditCat(cat, true);
+                        window.showToast(`🔓 已手動解除鎖定並選取「${cat}」`);
+                    });
                 }
                 window.updateModalEarlyCloseBtnUI?.();
                 return;
             }
-            if ((cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(titleVal)) {
+            if (!manualUnlocked && (cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(titleVal)) {
                 if (isUserClick) {
-                    window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                    window.showConfirm('解除提早收工鎖定', '一樓預設僅限 1-002、1-020、1-023 選擇「提早收工」，確定要手動解除鎖定嗎？', () => {
+                        window._editModalManualUnlockCat = true;
+                        window.setModalEditCat(cat, true);
+                        window.showToast('🔓 已手動解除鎖定並選取「提早收工」');
+                    });
                 }
                 window.updateModalEarlyCloseBtnUI?.();
                 return;
@@ -1867,15 +2097,20 @@ window.updateModalEarlyCloseBtnUI = () => {
         };
 
         window.saveGalleryItemEdit = async (id) => {
+            if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(x => x.id === id);
             if (!item) return;
+            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
+            }
 
             let newTitle = $('editModalTitleInput')?.value.trim() || '無標題';
             const newTime = $('editModalTimeInput')?.value || '12:00';
-            const newCat = window.isPorkReturnTimeWindow(newTime) ? '返豬相' : ($('editModalCatInput')?.value || '提早收工');
+            const manualUnlocked = !!window._editModalManualUnlockCat;
+            const newCat = (!manualUnlocked && window.isPorkReturnTimeWindow(newTime)) ? '返豬相' : ($('editModalCatInput')?.value || '提早收工');
 
-            if ((newCat === '提早收工' || newCat === '收工') && !window.canSelectEarlyCloseForStall(newTitle)) {
-                return window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+            if (!manualUnlocked && (newCat === '提早收工' || newCat === '收工') && !window.canSelectEarlyCloseForStall(newTitle)) {
+                return window.showToast('🔒 一樓預設僅限 1-002、1-020、1-023 選擇「提早收工」（點擊鎖定按鈕可手動解除）', true);
             }
 
             if (newCat === '測溫相') {
@@ -1892,24 +2127,35 @@ window.updateModalEarlyCloseBtnUI = () => {
             
 item.title = newTitle;
             item.category = newCat;
-            item.time = newTime;
+            newTitle = _utf8Slice(newTitle, 200);
+            const safeCat = _utf8Slice(newCat, 60);
+            const safeTime = _utf8Slice(newTime, 20);
+            item.title = newTitle;
+            item.category = safeCat;
+            item.time = safeTime;
             item.updatedAt = editTs;
-            const editPatch = { title: newTitle, category: newCat, time: newTime, updatedAt: editTs };
+            const editPatch = { id: String(id), title: newTitle, category: safeCat, time: safeTime, updatedAt: editTs };
             window.patchItemInUploadQueue(id, editPatch);
 
       await saveGalleryItemsSafe(galleryItems);
-if (navigator.onLine && currentUser && db) {
-          try {
-              await Promise.race([
-                  setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', id), editPatch, { merge: true }),
-                  new Promise((_, rej) => setTimeout(() => rej(new Error('edit-timeout-8s')), 8000))
-              ]);
-          } catch (err) {
+      // 若該相片仍在待上傳佇列中，修改已同步至佇列物件，不搶先直接 setDoc 避免在雲端造出無圖塊空殼
+      if (!_isItemInUploadQueue(id)) {
+          if (navigator.onLine && currentUser && db) {
+              let editTimer;
+              try {
+                  await Promise.race([
+                      setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', id), editPatch, { merge: true }),
+                      new Promise((_, rej) => { editTimer = setTimeout(() => rej(new Error('edit-timeout-8s')), 8000); })
+                  ]);
+              } catch (err) {
+                  window.queueGalleryMetadataPatch(id, editPatch);
+                  window.reportCloudError('圖片修改同步失敗，已排隊補傳', err);
+              } finally {
+                  clearTimeout(editTimer);
+              }
+          } else {
               window.queueGalleryMetadataPatch(id, editPatch);
-              window.reportCloudError('圖片修改同步失敗，已排隊補傳', err);
           }
-      } else {
-          window.queueGalleryMetadataPatch(id, editPatch);
       }
 
       const logTarget = isRenamed ? `[${oldTitle}] → [${newTitle}]` : `[${newTitle}]`;
@@ -2250,11 +2496,12 @@ window.resetGalleryFanTimer = (stackId) => {
                     const t = (item.title || '').toLowerCase();
                     const tm = (item.time || '').toLowerCase();
                     const cat = (normCat || '').toLowerCase();
+                    const dispCat = (window._getGalleryDisplayCat ? window._getGalleryDisplayCat(item) : '').toLowerCase();
                     const cleanQ = query.replace(/^(?:1-|[rj]-?)/i, '').replace(/^0+/, '');
                     const cleanT = t.replace(/^(?:1-|[rj]-?)/i, '').replace(/^0+/, '');
                     const matchTitle = t.includes(query) || (cleanQ && cleanT.includes(cleanQ));
                     const matchTime = tm.includes(query);
-                    const matchCat = cat.includes(query);
+                    const matchCat = cat.includes(query) || dispCat.includes(query);
                     if (!matchTitle && !matchTime && !matchCat) return false;
                 }
                 return true;
@@ -2287,6 +2534,7 @@ window._cachedExportDirHandle = null;
         getDirHandleFromIDB().then(h => { if (h) window._cachedExportDirHandle = h; }).catch(() => {});
 
         window.exportAllGalleryImages = async () => {
+            if (!_requireGalleryAccess()) return;
             let targetItems = [];
             if (window.isGallerySelectMode && window.selectedGalleryIds.size > 0) {
                 targetItems = galleryItems.filter(i => !i.isDeleted && window.selectedGalleryIds.has(i.id));
@@ -2466,25 +2714,23 @@ window._cachedExportDirHandle = null;
         window._stallAuditWarnings = window._stallAuditWarnings || {};
         window._stallAuditLastResults = window._stallAuditLastResults || [];
 
-        window.getAiAuditApiKey = () => {
-            try {
-                // 清除舊版永久存在本機的明文金鑰，改為僅存於當次工作階段
-                if (localStorage.getItem('work_chatanywhere_api_key')) {
-                    const legacy = (localStorage.getItem('work_chatanywhere_api_key') || '').replace(/\s+/g, '');
-                    if (legacy && !sessionStorage.getItem('work_chatanywhere_api_key')) {
-                        sessionStorage.setItem('work_chatanywhere_api_key', legacy);
-                    }
-                    localStorage.removeItem('work_chatanywhere_api_key');
-                }
-                return (sessionStorage.getItem('work_chatanywhere_api_key') || '').replace(/\s+/g, '');
-            } catch (_) {
-                return '';
-            }
+        // 安全防護：清除任何舊版殘留於瀏覽器儲存體的明文 AI 金鑰，改為僅存模組私有記憶體且限管理員設定
+        let _aiAuditApiKeyMem = '';
+        try {
+            localStorage.removeItem('work_chatanywhere_api_key');
+            sessionStorage.removeItem('work_chatanywhere_api_key');
+        } catch (_) {}
+
+        const _getAiAuditApiKey = () => {
+            if (!window.isAdminUnlocked?.()) return '';
+            return _aiAuditApiKeyMem;
         };
 
         window.promptSetAiApiKey = (onSaved) => {
+            if (!_requireGalleryAccess()) return;
+            if (!_requireGalleryAdmin('管理員驗證（設定 AI 核對金鑰）', () => window.promptSetAiApiKey(onSaved))) return;
             $('aiApiKeyModal')?.remove();
-            const curKey = window.getAiAuditApiKey();
+            const hasKey = !!_aiAuditApiKeyMem;
             const modalHtml = `
             <div id="aiApiKeyModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10060] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
                 <div class="bg-white rounded-2xl p-4 w-full max-w-[330px] shadow-2xl space-y-3 animate-pop-in" onclick="event.stopPropagation()">
@@ -2492,10 +2738,10 @@ window._cachedExportDirHandle = null;
                         <h3 class="font-black text-sm text-slate-800 flex items-center"><i data-lucide="key-round" class="w-4 h-4 mr-1.5 text-indigo-600"></i>設定 AI 核對金鑰</h3>
                         <button type="button" onclick="document.getElementById('aiApiKeyModal')?.remove()" class="text-slate-400 hover:text-slate-600 p-1"><i data-lucide="x" class="w-4 h-4"></i></button>
                     </div>
-                    <p class="text-[11px] text-slate-500 leading-relaxed">金鑰僅暫存於本次分頁工作階段，關閉分頁後自動清除以策安全。</p>
-                    <input type="password" id="chatAnywhereKeyInput" value="${window.escAttr(curKey)}" placeholder="輸入 API Key (sk-...)" autocomplete="off" spellcheck="false" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
+                    <p class="text-[11px] text-slate-500 leading-relaxed">金鑰僅暫存於記憶體（不寫入本機暫存），重新整理或關閉分頁後立即清除。</p>
+                    <input type="password" id="chatAnywhereKeyInput" value="" placeholder="${hasKey ? '已設定（輸入新金鑰即可覆蓋）' : '輸入 API Key (sk-...)'}" autocomplete="off" spellcheck="false" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:border-indigo-500 focus:outline-none">
                     <div class="flex justify-between items-center gap-2 pt-1">
-                        <button type="button" onclick="try{sessionStorage.removeItem('work_chatanywhere_api_key');localStorage.removeItem('work_chatanywhere_api_key');}catch(_){} document.getElementById('chatAnywhereKeyInput').value=''; window.showToast('已清除暫存金鑰');" class="px-2.5 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">清除</button>
+                        <button type="button" id="clearChatAnywhereKeyBtn" class="px-2.5 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">清除</button>
                         <div class="flex gap-1.5">
                             <button type="button" onclick="document.getElementById('aiApiKeyModal')?.remove()" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">取消</button>
                             <button type="button" id="saveChatAnywhereKeyBtn" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black shadow-xs">儲存並繼續</button>
@@ -2505,20 +2751,33 @@ window._cachedExportDirHandle = null;
             </div>`;
             document.body.insertAdjacentHTML('beforeend', modalHtml);
             if (window.lucide) lucide.createIcons({ root: $('aiApiKeyModal') });
+            $('clearChatAnywhereKeyBtn').onclick = () => {
+                _aiAuditApiKeyMem = '';
+                try {
+                    sessionStorage.removeItem('work_chatanywhere_api_key');
+                    localStorage.removeItem('work_chatanywhere_api_key');
+                } catch (_) {}
+                const inp = $('chatAnywhereKeyInput');
+                if (inp) { inp.value = ''; inp.placeholder = '輸入 API Key (sk-...)'; }
+                window.showToast('已清除暫存金鑰');
+            };
             $('saveChatAnywhereKeyBtn').onclick = () => {
                 const val = ($('chatAnywhereKeyInput')?.value || '').replace(/\s+/g, '');
                 if (!val) return window.showToast('⚠️ 請輸入有效的 API Key', true);
+                _aiAuditApiKeyMem = val;
                 try {
-                    sessionStorage.setItem('work_chatanywhere_api_key', val);
+                    sessionStorage.removeItem('work_chatanywhere_api_key');
                     localStorage.removeItem('work_chatanywhere_api_key');
                 } catch (_) {}
                 $('aiApiKeyModal')?.remove();
-                window.showToast('✅ API Key 已暫存於本次工作階段');
+                window.showToast('✅ API Key 已暫存於記憶體');
                 if (typeof onSaved === 'function') onSaved();
             };
         };
 
 window.confirmCheckGalleryStalls = () => {
+            if (!_requireGalleryAccess()) return;
+            if (!_requireGalleryAdmin('管理員驗證（執行 AI 圖片核對）', () => window.confirmCheckGalleryStalls())) return;
             const targets = (galleryItems || []).filter(item => {
                 if (item.isDeleted) return false;
                 const normCat = item.category === '收工' ? '提早收工' : item.category;
@@ -2680,7 +2939,11 @@ return {
         };
 
         window.executeBatchStallCheck = async (targets) => {
-            const apiKey = window.getAiAuditApiKey();
+            if (!_requireGalleryAccess()) return;
+            if (!window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 AI 圖片核對僅限管理員執行', true);
+            }
+            const apiKey = _getAiAuditApiKey();
             if (!apiKey) return window.promptSetAiApiKey(() => window.executeBatchStallCheck(targets));
 
             const startTimeMs = performance.now();
@@ -2784,27 +3047,32 @@ return {
         };
 
         window.applyAllStallAuditFixes = async () => {
+            if (!_requireGalleryAccess()) return;
             const fixableList = (window._stallAuditLastResults || []).filter(w => w.suggested);
             if (!fixableList.length) return window.showToast('沒有可自動套用的建議檔號', true);
 
-            const batch = (currentUser && db) ? writeBatch(db) : null;
+            const batchList = [];
             const changedLogs = [];
+            const canSyncCloud = !!(navigator.onLine && currentUser && db);
 
             fixableList.forEach(warn => {
                 const item = galleryItems.find(x => x.id === warn.itemId);
                 if (!item) return;
+                const safeTitle = _utf8Slice(warn.suggested, 200);
                 const oldTitle = item.title || '無標題';
-                const editTs = Date.now();
-                item.title = warn.suggested;
+                const editTs = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
+                item.title = safeTitle;
                 item.updatedAt = editTs;
-                window.patchItemInUploadQueue(warn.itemId, { title: warn.suggested, updatedAt: editTs });
-                changedLogs.push(`[${oldTitle}]→[${warn.suggested}]`);
+                window.patchItemInUploadQueue(warn.itemId, { title: safeTitle, updatedAt: editTs });
+                changedLogs.push(`[${oldTitle}]→[${safeTitle}]`);
 
                 delete window._stallAuditWarnings[warn.itemId];
-                if (batch) {
-                    batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', String(warn.itemId)), { title: warn.suggested, updatedAt: editTs }, { merge: true });
-                } else {
-                    window.queueGalleryMetadataPatch(warn.itemId, { title: warn.suggested, updatedAt: editTs });
+                if (!_isItemInUploadQueue(warn.itemId)) {
+                    if (canSyncCloud) {
+                        batchList.push({ itemId: String(warn.itemId), title: safeTitle, updatedAt: editTs });
+                    } else {
+                        window.queueGalleryMetadataPatch(warn.itemId, { id: String(warn.itemId), title: safeTitle, updatedAt: editTs });
+                    }
                 }
             });
 
@@ -2817,11 +3085,17 @@ return {
             }
 
             await saveGalleryItemsSafe(galleryItems);
-            if (batch) {
-                const batchFailTs = Date.now();
-                batch.commit().catch(() => {
-                    fixableList.forEach(w => window.queueGalleryMetadataPatch(w.itemId, { title: w.suggested, updatedAt: batchFailTs }));
-                });
+            if (batchList.length > 0) {
+                for (let b = 0; b < batchList.length; b += 400) {
+                    const slice = batchList.slice(b, b + 400);
+                    const batch = writeBatch(db);
+                    slice.forEach(entry => {
+                        batch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', entry.itemId), { id: entry.itemId, title: entry.title, updatedAt: entry.updatedAt }, { merge: true });
+                    });
+                    window._withTimeout(batch.commit(), 10000, 'audit-fix-timeout').catch(() => {
+                        slice.forEach(entry => window.queueGalleryMetadataPatch(entry.itemId, { id: entry.itemId, title: entry.title, updatedAt: entry.updatedAt }));
+                    });
+                }
             }
 
             window._lastRenderFingerprint = '';
@@ -2834,6 +3108,7 @@ return {
         };
 
         window.openStallAuditResultModal = async () => {
+            if (!_requireGalleryAccess()) return;
             $('stallAuditResultModal')?.remove();
             const list = window._stallAuditLastResults || [];
             if (!list.length) return window.showToast('✅ 目前沒有待處理的異常檔號');
@@ -2916,25 +3191,36 @@ return {
         };
 
         window.applyStallAuditFix = async (itemId, newTitle) => {
+            if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(x => x.id === itemId);
             if (!item || !newTitle) return;
+            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
+            }
 
+            const safeTitle = _utf8Slice(newTitle, 200);
             const oldTitle = item.title || '無標題';
-            const editTs = Date.now();
-            item.title = newTitle;
+            const editTs = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
+            item.title = safeTitle;
             item.updatedAt = editTs;
-            window.patchItemInUploadQueue(itemId, { title: newTitle, updatedAt: editTs });
+            window.patchItemInUploadQueue(itemId, { title: safeTitle, updatedAt: editTs });
 
             delete window._stallAuditWarnings[itemId];
             window._stallAuditLastResults = (window._stallAuditLastResults || []).filter(x => x.itemId !== itemId);
 
             await saveGalleryItemsSafe(galleryItems);
-            if (currentUser && db) {
-                setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', itemId), { title: newTitle, updatedAt: editTs }, { merge: true }).catch(() => {
-                    window.queueGalleryMetadataPatch(itemId, { title: newTitle, updatedAt: editTs });
-                });
-            } else {
-                window.queueGalleryMetadataPatch(itemId, { title: newTitle, updatedAt: editTs });
+            if (!_isItemInUploadQueue(itemId)) {
+                if (navigator.onLine && currentUser && db) {
+                    window._withTimeout(
+                        setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', itemId), { id: String(itemId), title: safeTitle, updatedAt: editTs }, { merge: true }),
+                        8000,
+                        'audit-single-timeout'
+                    ).catch(() => {
+                        window.queueGalleryMetadataPatch(itemId, { id: String(itemId), title: safeTitle, updatedAt: editTs });
+                    });
+                } else {
+                    window.queueGalleryMetadataPatch(itemId, { id: String(itemId), title: safeTitle, updatedAt: editTs });
+                }
             }
 
             window.writeGalleryLog('修改圖片', `[${oldTitle}] → [${newTitle}]`, 'AI 核對一鍵修正檔號');
@@ -2949,6 +3235,7 @@ return {
         };
 
         window.dismissStallAuditWarning = (itemId) => {
+            if (!_requireGalleryAccess()) return;
             delete window._stallAuditWarnings[itemId];
             window._stallAuditLastResults = (window._stallAuditLastResults || []).filter(x => x.itemId !== itemId);
             document.getElementById(`audit-row-${itemId}`)?.remove();
@@ -2959,6 +3246,7 @@ return {
         };
 
 window.exportGalleryExcelCSV = async () => {
+            if (!_requireGalleryAccess()) return;
             try { await window.ensureXlsxLoaded(); } catch (e) { console.warn(e); }
 
             const targetItems = galleryItems.filter(i => {
@@ -3190,30 +3478,30 @@ window.exportGalleryExcelCSV = async () => {
             const collapseBtn = $('gallerySidebarCollapseBtn');
             if (!wrapper) return;
 
-            const isClosed = wrapper.classList.contains('w-0');
+            const isClosed = wrapper.classList.contains('hidden');
             const shouldOpen = forceState !== undefined ? forceState : isClosed;
 
             if (shouldOpen) {
                 if (strip) strip.classList.add('hidden');
-                wrapper.classList.remove('w-0');
-                wrapper.classList.add('w-[75px]');
+                wrapper.classList.remove('hidden');
                 if (collapseBtn) collapseBtn.classList.replace('hidden', 'flex');
             } else {
                 if (collapseBtn) collapseBtn.classList.replace('flex', 'hidden');
-                wrapper.classList.remove('w-[75px]');
-                wrapper.classList.add('w-0');
+                wrapper.classList.add('hidden');
                 if (strip) strip.classList.remove('hidden');
             }
         };
 
         window.setGalleryCategory = (cat) => {
+            if (!_requireGalleryAccess()) return;
             currentGalleryCategory = cat;
             window._lastRenderCategory = '';    // 重置分類快取讓按鈕變色
             window._lastRenderFingerprint = ''; // 重置指紋即時過濾照片
             window.renderGallery();
         };
 
-        window.jumpToGalleryCategory = (cat) => {
+        window.jumpToGalleryCategory = (cat, presetSearch = '') => {
+            if (!_requireGalleryAccess()) return;
             const mapped = cat === '收工' ? '提早收工'
                 : (cat === '上午測溫' || cat === '下午測溫') ? '測溫相'
                 : (cat === '清潔相') ? '清潔'
@@ -3221,8 +3509,8 @@ window.exportGalleryExcelCSV = async () => {
                 : cat;
             const targetCat = (mapped && galleryCategories.includes(mapped)) ? mapped : '全部';
             const searchInp = $('gallerySearchInput');
-            if (searchInp && searchInp.value) searchInp.value = '';
-            $('gallerySearchClearBtn')?.classList.add('hidden');
+            if (searchInp) searchInp.value = presetSearch || '';
+            $('gallerySearchClearBtn')?.classList.toggle('hidden', !presetSearch);
             currentGalleryCategory = targetCat;
             window._lastRenderCategory = '';
             window._lastRenderFingerprint = '';
@@ -3261,11 +3549,12 @@ window.exportGalleryExcelCSV = async () => {
                     const t = (item.title || '').toLowerCase();
                     const tm = (item.time || '').toLowerCase();
                     const cat = (normCat || '').toLowerCase();
+                    const dispCat = (window._getGalleryDisplayCat ? window._getGalleryDisplayCat(item) : '').toLowerCase();
                     const cleanQ = query.replace(/^(?:1-|[rj]-?)/i, '').replace(/^0+/, '');
                     const cleanT = t.replace(/^(?:1-|[rj]-?)/i, '').replace(/^0+/, '');
                     const matchTitle = t.includes(query) || (cleanQ && cleanT.includes(cleanQ));
                     const matchTime = tm.includes(query);
-                    const matchCat = cat.includes(query);
+                    const matchCat = cat.includes(query) || dispCat.includes(query);
                     if (!matchTitle && !matchTime && !matchCat) return false;
                 }
                 return true;
@@ -3276,6 +3565,53 @@ window.exportGalleryExcelCSV = async () => {
                 return (b.createdAt || 0) - (a.createdAt || 0) || (b.id || '').localeCompare(a.id || '');
             });
             return { filtered, query };
+        };
+
+        window._getGalleryItemUploadState = (itemId) => {
+            const idStr = String(itemId || '');
+            if (!idStr) return '';
+            const qItem = (window._uploadQueue || []).find(q => q && String(q.tempId || q.id || '') === idStr);
+            if (qItem) return qItem._uploadFailed ? 'failed' : 'pending';
+            if (window._galleryPendingWriteIds && window._galleryPendingWriteIds.has(idStr)) return 'pending';
+            return '';
+        };
+
+        window.updateGalleryUploadStatusBanner = () => {
+            const banner = $('galleryUploadStatusBanner');
+            if (!banner) return;
+            const q = Array.isArray(window._uploadQueue) ? window._uploadQueue.filter(Boolean) : [];
+            const failedItems = q.filter(x => x._uploadFailed);
+            const queuedPending = q.filter(x => !x._uploadFailed);
+            const queuedIdSet = new Set(q.map(x => String(x.tempId || x.id || '')));
+            let firestorePendingCount = 0;
+            if (window._galleryPendingWriteIds instanceof Set) {
+                window._galleryPendingWriteIds.forEach(id => {
+                    if (!queuedIdSet.has(String(id))) firestorePendingCount++;
+                });
+            }
+            const totalPending = queuedPending.length + firestorePendingCount;
+            if (failedItems.length === 0 && totalPending === 0) {
+                banner.classList.add('hidden');
+                banner.innerHTML = '';
+                return;
+            }
+            banner.classList.remove('hidden');
+            if (failedItems.length > 0) {
+                banner.className = 'px-2.5 py-1.5 border-b border-rose-200 bg-rose-50 text-rose-800 flex items-center justify-between gap-2 text-[11px] font-black shrink-0 z-20';
+                banner.innerHTML = `
+                    <span class="truncate">⚠️ 有 ${failedItems.length} 張相片未上傳至雲端（目前僅自己可見）${totalPending > 0 ? ` · 另有 ${totalPending} 張同步中` : ''}</span>
+                    <button type="button" onclick="window.retryFailedGalleryUploads()" class="shrink-0 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black active:scale-95 shadow-2xs">重新上傳</button>`;
+            } else {
+                banner.className = 'px-2.5 py-1.5 border-b border-amber-200 bg-amber-50 text-amber-800 flex items-center justify-between gap-2 text-[11px] font-black shrink-0 z-20';
+                const statusLabel = !navigator.onLine
+                    ? `📡 離線中：尚有 ${totalPending} 張相片待同步（其他人暫時看不到）`
+                    : (window.isUploading
+                        ? `⏳ 正在同步 ${totalPending} 張相片至雲端（完成前請勿立即關閉）...`
+                        : `⏳ 尚有 ${totalPending} 張相片等待同步至雲端（其他人暫時看不到）`);
+                banner.innerHTML = `
+                    <span class="truncate">${statusLabel}</span>
+                    ${!window.isUploading ? `<button type="button" onclick="window.retryFailedGalleryUploads()" class="shrink-0 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black active:scale-95 shadow-2xs">立即同步</button>` : ''}`;
+            }
         };
 
         window._computeGalleryFingerprint = (filteredOverride = null, queryOverride = null) => {
@@ -3289,13 +3625,13 @@ window.exportGalleryExcelCSV = async () => {
             return JSON.stringify({
                 cat: currentGalleryCategory,
                 query: query || '',
-                items: filtered.map(i => `${i.id}_${i.title}_${i.time}_${i.category}_${i.updatedAt || 0}_${i.isExported || false}`)
+                items: filtered.map(i => `${i.id}_${i.title}_${i.time}_${i.category}_${i.updatedAt || 0}_${i.isExported || false}_${window._getGalleryItemUploadState(i.id)}`)
             });
         };
 
         window._tryPatchStandaloneGalleryCard = (item, oldTime) => {
             const grid = $('galleryGrid');
-            if (!grid || !item) return false;
+            if (!grid || !item || currentGalleryCategory === '清潔') return false;
             if ((oldTime || '12:00') !== (item.time || '12:00')) return false;
             const safeIdSel = (window.CSS && CSS.escape) ? CSS.escape(String(item.id)) : String(item.id).replace(/"/g, '\\"');
             const card = grid.querySelector(`.gallery-item-card:not(.gallery-stack-card)[data-ids="${safeIdSel}"]`);
@@ -3338,6 +3674,10 @@ window.exportGalleryExcelCSV = async () => {
         window.renderGallery = async () => {
             const sidebar = $('gallerySidebar'), grid = $('galleryGrid');
             if (!sidebar || !grid) return;
+            if (!_canAccessGallery()) {
+                grid.innerHTML = '';
+                return;
+            }
 
             const catListSig = galleryCategories.join('|');
             if (window._lastRenderCategory !== currentGalleryCategory || sidebar.dataset.catListSig !== catListSig) {
@@ -3364,6 +3704,7 @@ window.exportGalleryExcelCSV = async () => {
             }
 
             const { filtered, query } = window._getGalleryFilteredItems();
+            window.updateGalleryUploadStatusBanner?.();
             const currentFingerprint = window._computeGalleryFingerprint(filtered, query);
 
             if (window._lastRenderFingerprint === currentFingerprint && grid.children.length > 0) {
@@ -3425,10 +3766,11 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
             });
             const groupedList = Array.from(groupMap.values()).map(groupItems => {
                 if (groupItems.length <= 1) return groupItems;
+                // 改為最新相片排在最上層，避免同事剛傳的新圖（如返豬相／測溫相／同檔號）被壓在最底層看不到
                 return [...groupItems].sort((a, b) => {
-                    const timeCompare = (a.time || '00:00').localeCompare(b.time || '00:00');
+                    const timeCompare = (b.time || '00:00').localeCompare(a.time || '00:00');
                     if (timeCompare !== 0) return timeCompare;
-                    return (a.createdAt || 0) - (b.createdAt || 0) || (a.id || '').localeCompare(b.id || '');
+                    return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0) || (b.id || '').localeCompare(a.id || '');
                 });
             });
 
@@ -3447,12 +3789,22 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                         ? `<span class="ml-1 inline-flex items-center text-emerald-600 font-black text-[12px] leading-none shrink-0 select-none" title="已成功導出">✔</span>` 
                         : '';
                     const auditWarn = window._stallAuditWarnings?.[i.id];
+                    const uploadState = window._getGalleryItemUploadState(i.id);
                     const cardBorderCls = auditWarn
                         ? 'border-2 border-rose-500 ring-2 ring-rose-300/80 shadow-md'
-                        : `border border-slate-200 ${isSelected ? 'ring-2 ring-blue-500' : ''}`;
+                        : (uploadState === 'failed'
+                            ? 'border-2 border-rose-400 ring-1 ring-rose-200'
+                            : (uploadState === 'pending'
+                                ? 'border-2 border-amber-400'
+                                : `border border-slate-200 ${isSelected ? 'ring-2 ring-blue-500' : ''}`));
                     const warnBadgeHtml = auditWarn
                         ? `<div onclick="event.stopPropagation(); window.openStallAuditResultModal()" class="absolute top-1 left-1 right-1 z-20 bg-rose-600/95 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-md truncate text-center cursor-pointer animate-pulse" title="點擊查看異常詳情">⚠️ 疑誤: ${window.esc(auditWarn.suggested || '未辨識')}</div>`
                         : '';
+                    const uploadBadgeHtml = uploadState === 'failed'
+                        ? `<button type="button" onclick="event.stopPropagation(); window.retryFailedGalleryUploads('${window.jsAttr(i.id)}')" class="absolute top-1 right-1 z-20 bg-rose-600/95 hover:bg-rose-700 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-md cursor-pointer active:scale-95" title="此相片僅存於本機，點擊重新上傳">⚠️ 未上傳・重試</button>`
+                        : (uploadState === 'pending'
+                            ? `<span class="absolute top-1 right-1 z-20 bg-amber-500/95 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-md pointer-events-none animate-pulse" title="正在同步到雲端，完成後其他人即可看見">⏳ 同步中</span>`
+                            : '');
 
                     return `
                         <div data-id="${i.id}" data-ids="${i.id}" ${auditWarn ? 'data-has-audit-warn="1"' : ''}
@@ -3476,10 +3828,11 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                                      decoding="async" 
                                      draggable="${!window.isGallerySelectMode}" 
                                      ondragstart="window.handleImageDragStart(event, '${safeTitleEscaped}')"
-                                     onerror="if(this.dataset.retried||(window._galleryQuotaBlockedUntil&&Date.now()<window._galleryQuotaBlockedUntil))return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${i.id}', createdAt: ${i.createdAt || 0}, updatedAt: ${i.updatedAt || 0}, imgVersion: ${i.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
+                                     onerror="if(this.dataset.retried||(window._galleryQuotaBlockedUntil&&Date.now()<window._galleryQuotaBlockedUntil))return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${window.jsAttr(i.id)}', chunkCount: ${Number(i.chunkCount) || 4}, createdAt: ${Number(i.createdAt) || 0}, updatedAt: ${Number(i.updatedAt) || 0}, imgVersion: ${Number(i.imgVersion) || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
                                      class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                      alt="${window.esc(i.title || '圖片')}">
                                 ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(i.id)}
+                                ${uploadBadgeHtml}
                                 <span data-gallery-time-text class="absolute bottom-1 left-1 z-10 text-[11px] font-mono font-black text-slate-700 bg-white/95 border border-slate-200/80 px-1 py-0.5 rounded shadow-xs tracking-tighter leading-none pointer-events-none">${window.esc(i.time || '12:00')}</span>
                             </div>
                             <div class="px-1.5 h-[24px] flex items-center justify-center bg-white border-t border-slate-100 hover:bg-slate-50 transition-colors cursor-pointer" onclick="if(!window.isGallerySelectMode){window.openEditGalleryModal('${i.id}', event);}" title="點擊修改內容">
@@ -3496,12 +3849,25 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                     : (exportedCount > 0 ? `<span class="ml-1 inline-flex items-center text-emerald-600 font-black text-[10px] leading-none shrink-0 select-none" title="部分已導出">${exportedCount}/${groupItems.length}✔</span>` : '');
 
                 const groupAuditWarn = groupItems.map(it => window._stallAuditWarnings?.[it.id]).find(Boolean);
+                const groupUploadStates = groupItems.map(it => window._getGalleryItemUploadState(it.id));
+                const groupHasFailed = groupUploadStates.includes('failed');
+                const groupHasPending = groupUploadStates.includes('pending');
                 const cardBorderCls = groupAuditWarn
                     ? 'border-2 border-rose-500 ring-2 ring-rose-300/80 shadow-md'
-                    : `border border-slate-200 ${isAllSelected ? 'ring-2 ring-blue-500' : ''}`;
-                const warnBadgeHtml = groupAuditWarn
+                    : (groupHasFailed
+                        ? 'border-2 border-rose-400 ring-1 ring-rose-200'
+                        : (groupHasPending
+                            ? 'border-2 border-amber-400'
+                            : `border border-slate-200 ${isAllSelected ? 'ring-2 ring-blue-500' : ''}`));
+                const auditBadgePart = groupAuditWarn
                     ? `<div onclick="event.stopPropagation(); window.openStallAuditResultModal()" class="stack-count-badge absolute top-1 left-1 right-1 z-50 bg-rose-600/95 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-md truncate text-center cursor-pointer animate-pulse transition-opacity duration-200" title="點擊查看異常詳情">⚠️ 疑誤: ${window.esc(groupAuditWarn.suggested || '未辨識')}</div>`
                     : '';
+                const syncBadgePart = groupHasFailed
+                    ? `<button type="button" onclick="event.stopPropagation(); window.retryFailedGalleryUploads()" class="stack-count-badge absolute ${groupAuditWarn ? 'top-6' : 'top-1'} left-1 z-50 bg-rose-600/95 hover:bg-rose-700 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-md cursor-pointer active:scale-95" title="疊加中有相片未上傳雲端，點擊重試">⚠️ 未上傳・重試</button>`
+                    : (groupHasPending
+                        ? `<span class="stack-count-badge absolute ${groupAuditWarn ? 'top-6' : 'top-1'} left-1 z-50 bg-amber-500/95 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-md pointer-events-none animate-pulse">⏳ 同步中</span>`
+                        : '');
+                const warnBadgeHtml = `${auditBadgePart}${syncBadgePart}`;
 
                 const stackId = `stack_${groupIdx}`;
                 const colPos = (1 + groupIdx) % 3;
@@ -3533,7 +3899,7 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                                  decoding="async"
                                  draggable="${!window.isGallerySelectMode}"
                                  ondragstart="window.handleImageDragStart(event, '${safeTitleEscaped}')"
-                                 onerror="if(this.dataset.retried||(window._galleryQuotaBlockedUntil&&Date.now()<window._galleryQuotaBlockedUntil))return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${item.id}', createdAt: ${item.createdAt || 0}, updatedAt: ${item.updatedAt || 0}, imgVersion: ${item.imgVersion || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
+                                 onerror="if(this.dataset.retried||(window._galleryQuotaBlockedUntil&&Date.now()<window._galleryQuotaBlockedUntil))return; this.dataset.retried='1'; setTimeout(async () => { const retrySrc = await window.getLowResThumbUrlAsync({ id: '${window.jsAttr(item.id)}', chunkCount: ${Number(item.chunkCount) || 4}, createdAt: ${Number(item.createdAt) || 0}, updatedAt: ${Number(item.updatedAt) || 0}, imgVersion: ${Number(item.imgVersion) || 0} }); if (retrySrc && retrySrc !== this.src) this.src = retrySrc; }, 1200);"
                                  class="w-full h-full object-cover pointer-events-none"
                                  alt="${window.esc(item.title || '圖片')}">
                             ${thumbSrc ? '' : window.buildGalleryProgressRingHtml(item.id)}
@@ -3639,13 +4005,16 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                 const MAX_LAZY_WORKERS = 4;
 
                 const pumpLazyQueue = () => {
+                    if (myRenderSeq !== window._galleryRenderSeq) { lazyQueue.length = 0; return; }
                     while (activeWorkers < MAX_LAZY_WORKERS && lazyQueue.length > 0) {
+                        if (myRenderSeq !== window._galleryRenderSeq) { lazyQueue.length = 0; break; }
                         const target = lazyQueue.shift();
                         if (!target) continue;
                         activeWorkers++;
                         (async () => {
                             try {
                                 const src = await getLowResThumbUrlAsync(target);
+                                if (myRenderSeq !== window._galleryRenderSeq) return;
                                 if (!src) {
                                     window.markGalleryThumbFailed(target.id);
                                     return;
@@ -3657,7 +4026,7 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                                 }
                                 window.updateGalleryThumbProgress(target.id, 100);
                             } catch (err) {
-                                window.markGalleryThumbFailed(target.id);
+                                if (myRenderSeq === window._galleryRenderSeq) window.markGalleryThumbFailed(target.id);
                                 console.error('縮圖載入失敗：', target.id, err);
                             } finally {
                                 activeWorkers--;
@@ -3713,7 +4082,7 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                     try {
                         const src = await getLowResThumbUrlAsync(target);
                         if (!src) {
-                            window.updateGalleryThumbProgress(target.id, -1);
+                            window.markGalleryThumbFailed(target.id);
                             continue;
                         }
                         const img = document.getElementById(`gallery-img-${target.id}`);
@@ -3723,7 +4092,7 @@ const fallbackSvg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
                         }
                         window.updateGalleryThumbProgress(target.id, 100);
                     } catch (err) {
-                        window.updateGalleryThumbProgress(target.id, -1);
+                        window.markGalleryThumbFailed(target.id);
                     }
                 }
             };
@@ -3767,13 +4136,14 @@ window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, fa
             window.isBatchMergedView = window.pendingUploadImages.length > 1;
             const { time } = getNowInputStrs();
             window._batchCategoryLocked = false;
+            window._batchManualUnlockCat = false;
             window.keypadStore = {};
             window.mergedBatchForm = {
                 prefix: "", code: "", markStatus: "",
                 category: "",
                 time: time
             };
-            window.pendingUploadImages.forEach(it => it._categoryLocked = false);
+            window.pendingUploadImages.forEach(it => { it._categoryLocked = false; it._manualUnlockCat = false; });
             const modal = $('uploadBatchModal');
             if (modal) {
                 modal.classList.remove('hidden');
@@ -3808,9 +4178,9 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
 
         window.updateBatchEarlyCloseBtnState = () => {
             const batchCats = ['提早收工', '清潔', '營業相', '測溫相', '返豬相'];
-            const applyRowCatBtns = (prefixId, timeStr, prefixVal, codeVal, curCat, setCatFn) => {
-                const isPorkTime = window.isPorkReturnTimeWindow(timeStr);
-                const earlyAllowed = window.canSelectEarlyCloseForStall(prefixVal, codeVal);
+            const applyRowCatBtns = (prefixId, timeStr, prefixVal, codeVal, curCat, setCatFn, manualUnlocked = false) => {
+                const isPorkTime = !manualUnlocked && window.isPorkReturnTimeWindow(timeStr);
+                const earlyAllowed = manualUnlocked || window.canSelectEarlyCloseForStall(prefixVal, codeVal);
                 if (isPorkTime) {
                     if (curCat !== '返豬相') setCatFn('返豬相');
                     batchCats.forEach(cat => {
@@ -3821,9 +4191,9 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                             btn.textContent = '返豬相';
                             btn.title = '';
                         } else {
-                            btn.className = 'flex-1 py-[5px] rounded-lg text-[11px] font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                            btn.className = 'flex-1 py-[5px] rounded-lg text-[11px] font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-pointer opacity-75 hover:bg-slate-200/70';
                             btn.textContent = `🔒${cat}`;
-                            btn.title = '06:00–07:50 拍攝自動鎖定為「返豬相」';
+                            btn.title = '06:00–07:50 預設鎖定為「返豬相」（點擊可手動解除鎖定）';
                         }
                     });
                     return;
@@ -3836,9 +4206,9 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                     const btn = $(`${prefixId}${cat}`);
                     if (!btn) return;
                     if (cat === '提早收工' && !earlyAllowed) {
-                        btn.className = 'flex-1 py-[5px] rounded-lg text-[11px] font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60';
+                        btn.className = 'flex-1 py-[5px] rounded-lg text-[11px] font-bold border transition-all bg-slate-100 text-slate-400 border-slate-200 cursor-pointer opacity-75 hover:bg-slate-200/70';
                         btn.textContent = '🔒提早收工';
-                        btn.title = '一樓只有 1-002、1-020、1-023 可以選擇「提早收工」';
+                        btn.title = '一樓預設僅限 1-002、1-020、1-023（點擊可手動解除鎖定）';
                     } else {
                         const isSelected = curCat === cat;
                         btn.className = `flex-1 py-[5px] rounded-lg text-[12px] font-bold border transition-all active:scale-95 ${isSelected ? 'bg-amber-500 text-white border-amber-500 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`;
@@ -3855,7 +4225,8 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                     window.mergedBatchForm.prefix,
                     window.mergedBatchForm.code,
                     window.mergedBatchForm.category,
-                    (v) => { window.mergedBatchForm.category = v; window._batchCategoryLocked = (v === '返豬相'); }
+                    (v) => { window.mergedBatchForm.category = v; window._batchCategoryLocked = (v === '返豬相'); },
+                    !!window._batchManualUnlockCat
                 );
             } else {
                 (window.pendingUploadImages || []).forEach(it => {
@@ -3865,7 +4236,8 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                         it.prefix,
                         it.code,
                         it.category,
-                        (v) => { it.category = v; it._categoryLocked = (v === '返豬相'); }
+                        (v) => { it.category = v; it._categoryLocked = (v === '返豬相'); },
+                        !!it._manualUnlockCat
                     );
                 });
             }
@@ -3935,6 +4307,7 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
 
         window._isConfirmingBatchUpload = false;
         window.confirmBatchUpload = async () => {
+            if (!_requireGalleryAccess()) return;
             if (window._isConfirmingBatchUpload) return;
             const items = [...window.pendingUploadImages];
             if (!items.length) return;
@@ -3980,9 +4353,9 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                         }
                     }
 
-                    if ((curCategory === '提早收工' || curCategory === '收工') && !window.canSelectEarlyCloseForStall(prefixClean, codeRaw)) {
+                    if (!window._batchManualUnlockCat && (curCategory === '提早收工' || curCategory === '收工') && !window.canSelectEarlyCloseForStall(prefixClean, codeRaw)) {
                         flashMissingBtns(['merged-cat-btn-提早收工', 'keypadDisplay-merged']);
-                        return window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                        return window.showToast('🔒 一樓預設僅限 1-002、1-020、1-023（點擊鎖定按鈕可手動解除）', true);
                     }
 
                     if (curCategory === '測溫相') {
@@ -4036,9 +4409,9 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                                     : `⚠️ 檔主查核查無「${stallCheck.fullCode}」，不能上傳，請修改名稱！`;
                                 return window.showToast(msg, true);
                             }
-                            if ((curCategory === '提早收工' || curCategory === '收工') && !window.canSelectEarlyCloseForStall(it.prefix, codeRaw)) {
+                            if (!it._manualUnlockCat && (curCategory === '提早收工' || curCategory === '收工') && !window.canSelectEarlyCloseForStall(it.prefix, codeRaw)) {
                                 flashMissingBtns([`btn-cat-${it.tempId}-提早收工`, `keypadDisplay-${it.tempId}`]);
-                                return window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                                return window.showToast('🔒 一樓預設僅限 1-002、1-020、1-023（點擊鎖定按鈕可手動解除）', true);
                             }
                         }
                     }
@@ -4048,6 +4421,9 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                         let codeRaw = inputEl ? inputEl.value.trim() : (it.code || '');
                         let codeFormatted = formatStallCode(codeRaw);
                         const prefixClean = it.prefix || '';
+                        it.time = typeof window.formatManualTimeInput === 'function'
+                            ? window.formatManualTimeInput(it.time || '12:00', '12:00')
+                            : (it.time || '12:00');
 
                         if (it.category === '測溫相') {
                             const [h] = (it.time || '12:00').split(':').map(Number);
@@ -4056,66 +4432,73 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                         }
 
                         it.code = codeFormatted;
-                        it.title = `${prefixClean}${codeFormatted}`.trim() || (it.category === '返豬相' ? '返豬相' : '無標題');
+                        it.title = _utf8Slice(`${prefixClean}${codeFormatted}`.trim() || (it.category === '返豬相' ? '返豬相' : '無標題'), 200);
+                        it.category = _utf8Slice(it.category || '提早收工', 60);
                     });
                 }
 
-                await window.waitForPendingOrientationFixes();
+                await window._withTimeout(window.waitForPendingOrientationFixes(), 6000, 'orientation-wait-timeout').catch(() => {});
 
-                const nowTs = window.getRealTimeTs ? window.getRealTimeTs() : Date.now();
+                const nowTs = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
+                const submittedTempIds = new Set();
                 items.forEach((it, idx) => {
-                    it.createdAt = it.createdAt || (nowTs + idx);
+                    submittedTempIds.add(String(it.tempId));
+                    // 發布時間一律以伺服器校準後的「當下發布時間」為準，避免跨午夜或手機時鐘慢造成一上雲即被歸檔
+                    it.createdAt = nowTs + idx;
                     it.updatedAt = nowTs + idx;
+                    it.deviceId = window.clientDeviceId || '';
+                    it._uploadFailed = false;
+                    it._uploadError = '';
+                    it.time = typeof window.formatManualTimeInput === 'function'
+                        ? window.formatManualTimeInput(it.time || '12:00', '12:00')
+                        : (it.time || '12:00');
+                    it.title = _utf8Slice(it.title || '無標題', 200);
+                    it.category = _utf8Slice(it.category || '提早收工', 60);
                     const imgVer = window.getGalleryImgVer(it);
                     const verKey = `${it.tempId}_v_${imgVer}`;
                     const thumbVerKey = `thumb_${it.tempId}_v_${imgVer}`;
-                    memoryImageCache.set(it.tempId, it.src);
                     memoryImageCache.set(verKey, it.src);
-                    if (it.thumb) thumbImageCache.set(thumbVerKey, it.thumb);
+                    if (_isSafeImageDataUrl(it.thumb)) thumbImageCache.set(thumbVerKey, it.thumb);
                 });
 
-                window.enqueueGalleryUploads(items);
-
+                // 逐張寫入 IndexedDB（每張僅存 1 份 verKey 原圖＋1 份縮圖），避免單一巨型交易爆手機配額全滅
                 let idbFailedCount = 0;
-                const idbBatchEntries = [];
                 const newLocalItems = [];
-                items.forEach(it => {
+                for (const it of items) {
                     const imgVer = window.getGalleryImgVer(it);
                     const verKey = `${it.tempId}_v_${imgVer}`;
                     const thumbVerKey = `thumb_${it.tempId}_v_${imgVer}`;
-                    if (it.src) {
-                        idbBatchEntries.push([it.tempId, it.src]);
-                        idbBatchEntries.push([verKey, it.src]);
+                    try {
+                        if (it.src) await window._withTimeout(idbSet(verKey, it.src), 6000, 'idb-src-timeout');
+                        if (_isSafeImageDataUrl(it.thumb)) await window._withTimeout(idbSet(thumbVerKey, it.thumb), 4000, 'idb-thumb-timeout');
+                    } catch (idbErr) {
+                        idbFailedCount++;
+                        console.error('本機 IndexedDB 單張寫入失敗（仍繼續雲端上傳）:', it.tempId, idbErr);
                     }
-                    if (it.thumb) idbBatchEntries.push([thumbVerKey, it.thumb]);
 
                     const localItem = {
                         id: it.tempId,
                         chunkCount: it.chunks.length,
                         title: it.title || '無標題',
-                        markStatus: it.markStatus || '',
+                        markStatus: _utf8Slice(it.markStatus || '', 40),
                         category: it.category || '提早收工',
-                        time: it.time || '12:00',
+                        time: _utf8Slice(it.time || '12:00', 20),
                         createdAt: it.createdAt,
                         updatedAt: it.updatedAt,
                         sessionId: clientSessionId,
+                        deviceId: window.clientDeviceId || '',
                         isDeleted: false
                     };
-                    if (it.thumb && it.thumb.length < 55000) localItem.thumb = it.thumb;
+                    if (_isSafeImageDataUrl(it.thumb) && it.thumb.length < 55000) localItem.thumb = it.thumb;
                     newLocalItems.push(localItem);
-                });
-
-                try {
-                    await idbSetMany(idbBatchEntries);
-                } catch (idbErr) {
-                    idbFailedCount = items.length;
-                    console.error('本機 IndexedDB 批次寫入圖片失敗（仍繼續雲端上傳）:', idbErr);
                 }
 
+                // 先合併進 galleryItems（新項優先）並存檔，再排入上傳佇列，避免與進行中的工人競態
                 const map = new Map();
-                [...newLocalItems, ...galleryItems].forEach(x => { if (x?.id) map.set(x.id, x); });
+                [...galleryItems, ...newLocalItems].forEach(x => { if (x?.id) map.set(x.id, x); });
                 galleryItems = Array.from(map.values()).sort((a, b) => (b.id || '').localeCompare(a.id || ''));
-                await saveGalleryItemsSafe(galleryItems);
+                await window._withTimeout(saveGalleryItemsSafe(galleryItems), 6000, 'save-meta-timeout').catch(() => {});
+                window.enqueueGalleryUploads(items);
 
                 window._lastRenderFingerprint = '';
                 window.renderGallery();
@@ -4127,22 +4510,30 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
                 const uploadDetail = `分類: ${items[0].category || '提早收工'} · 時間: ${items[0].time || '12:00'}`;
                 window.writeGalleryLog('發布圖片', uploadTarget, uploadDetail);
 
-                window.closeUploadBatchModal(true);
+                // 僅移除本次已發布的 tempId，保留確認期間使用者追加拍攝的新相片
+                window.pendingUploadImages = (window.pendingUploadImages || []).filter(p => p && !submittedTempIds.has(String(p.tempId)));
+                if (window.pendingUploadImages.length === 0) {
+                    window.closeUploadBatchModal(true);
+                } else {
+                    window.renderUploadBatchList();
+                }
 
                 if (!navigator.onLine) {
                     window.showToast(
                         idbFailedCount > 0
                             ? "⚠️ 離線且瀏覽器限制本機儲存，請勿關閉分頁直到恢復網路"
-                            : "💾 已儲存至本機（離線模式），恢復網路將自動同步！",
-                        idbFailedCount > 0
+                            : "💾 目前離線，已暫存本機（恢復網路後將自動同步給其他人）",
+                        true
                     );
+                    window.updateGalleryUploadStatusBanner?.();
                 } else {
                     window.showToast(
                         idbFailedCount > 0
-                            ? `⚠️ 本機快取受限，已改為直接上傳雲端（${items.length} 張）`
-                            : `✅ 已加入上傳佇列（${items.length} 張）！`,
+                            ? `⚠️ 本機快取受限，正在直接上傳雲端（${items.length} 張）...`
+                            : `⏳ 正在上傳至雲端（${items.length} 張），完成前請勿立即關閉頁面`,
                         idbFailedCount > 0
                     );
+                    window.updateGalleryUploadStatusBanner?.();
                     window.resumeBatchUploadQueue();
                 }
             } finally {
@@ -4150,7 +4541,8 @@ const FIRST_FLOOR_EARLY_CLOSE_ALLOWED = new Set(['1-002', '1-020', '1-023']);
             }
         };
 
-        window.closeUploadBatchModal = (force = false) => { 
+        window.closeUploadBatchModal = (force = false) => {
+            window._qrScanAbort = true;
             if (!force && window.pendingUploadImages && window.pendingUploadImages.length > 0) {
                 window.showConfirm(
                     "取消上傳", 
@@ -4389,6 +4781,13 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
 
                         const qrRes = await window.detectPhotoRotateAngleByQr(it.src, allowTile);
                         if (qrRes?.found) {
+                            if (window._qrScanAbort) break;
+                            // 若使用者已手動選好非營業相分類（如清潔／提早收工），不強行覆寫分類避免拍到海報二維碼誤搬家
+                            const userLockedOtherCat = !!(it.category && it.category !== '未分類' && it.category !== '營業相' && it.category !== '開工-雞相');
+                            if (userLockedOtherCat) {
+                                it._qrDeepChecked = true;
+                                continue;
+                            }
                             qrMatchedCount++;
                             it._qrDeepChecked = true;
 
@@ -4400,8 +4799,10 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
 
                             if (qrRes.angle === 90 || qrRes.angle === 180 || qrRes.angle === 270) {
                                 const rotatedUrl = await window.rotateDataUrlByAngle(it.src, qrRes.angle);
+                                if (window._qrScanAbort) break;
                                 const blob = dataURLToBlob(rotatedUrl);
                                 const { chunks, thumbSrc } = await splitImageTo4ChunksAsync(blob);
+                                if (window._qrScanAbort) break;
                                 it.src = rotatedUrl;
                                 it.chunks = chunks;
                                 if (thumbSrc) it.thumb = thumbSrc;
@@ -4496,10 +4897,11 @@ window.rotateDataUrlByAngle = (dataUrl, angleDeg) => new Promise((resolve, rejec
                 || (window.pendingUploadImages || []).some(it => it.prefix === 'J-' || it.category === '開工-雞相');
             if (!hasChicken) {
                 window._qrScanAbort = true;
+                await window._withTimeout(Promise.allSettled(Array.from(window._activeOrientationFixes)), 1500, 'qr-abort-wait').catch(() => {});
                 return;
             }
             window.showToast('⏳ 等待雞相方向校正完成...');
-            await Promise.allSettled(Array.from(window._activeOrientationFixes));
+            await window._withTimeout(Promise.allSettled(Array.from(window._activeOrientationFixes)), 5000, 'qr-fix-wait').catch(() => {});
         };
 
         window._isRotatingPending = false;
@@ -4601,14 +5003,16 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
                 return;
             }
 
-            if (window.isPorkReturnTimeWindow(timeStr)) {
+            const targetPending = isMerged ? null : window.pendingUploadImages.find(x => x.tempId === tempId);
+            const isManualUnlocked = isMerged ? !!window._batchManualUnlockCat : !!targetPending?._manualUnlockCat;
+
+            if (!isManualUnlocked && window.isPorkReturnTimeWindow(timeStr)) {
                 hintBox.className = 'opacity-100 h-[36px] px-2.5 py-1 rounded-xl text-[11px] font-bold border border-rose-200 bg-rose-50 text-rose-700 flex items-center gap-1 transition-all';
                 hintBox.innerHTML = '🔒 06:00–07:50 拍攝自動鎖定為「返豬相」';
                 window.updateBatchUploadBtnState?.();
                 return;
             }
 
-            const targetPending = isMerged ? null : window.pendingUploadImages.find(x => x.tempId === tempId);
             const currentPrefix = isMerged ? window.mergedBatchForm.prefix : targetPending?.prefix;
             const currentCode = isMerged ? window.mergedBatchForm.code : targetPending?.code;
             const currentCategory = isMerged ? window.mergedBatchForm.category : targetPending?.category;
@@ -4770,16 +5174,25 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
         };
 
         window.setMergedCategory = (cat, isUserClick = false) => {
-            if (window.isPorkReturnTimeWindow(window.mergedBatchForm.time) && cat !== '返豬相') {
+            const manualUnlocked = !!window._batchManualUnlockCat;
+            if (!manualUnlocked && window.isPorkReturnTimeWindow(window.mergedBatchForm.time) && cat !== '返豬相') {
                 if (isUserClick) {
-                    window.showToast('🔒 06:00–07:50 拍攝僅能選擇「返豬相」', true);
+                    window.showConfirm('解除分類鎖定', `06:00–07:50 預設鎖定為「返豬相」，確定要手動解除鎖定並改選「${cat}」嗎？`, () => {
+                        window._batchManualUnlockCat = true;
+                        window.setMergedCategory(cat, true);
+                        window.showToast(`🔓 已手動解除鎖定並選取「${cat}」`);
+                    });
                 }
                 window.updateBatchEarlyCloseBtnState?.();
                 return;
             }
-            if ((cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(window.mergedBatchForm.prefix, window.mergedBatchForm.code)) {
+            if (!manualUnlocked && (cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(window.mergedBatchForm.prefix, window.mergedBatchForm.code)) {
                 if (isUserClick) {
-                    window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                    window.showConfirm('解除提早收工鎖定', '一樓預設僅限 1-002、1-020、1-023 選擇「提早收工」，確定要手動解除鎖定嗎？', () => {
+                        window._batchManualUnlockCat = true;
+                        window.setMergedCategory(cat, true);
+                        window.showToast('🔓 已手動解除鎖定並選取「提早收工」');
+                    });
                 }
                 window.updateBatchEarlyCloseBtnState?.();
                 return;
@@ -4788,7 +5201,7 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
             window.mergedBatchForm.category = cat;
 
             if (isUserClick) {
-                window._batchCategoryLocked = !(cat === '提早收工' || cat === '收工');
+                window._batchCategoryLocked = manualUnlocked ? true : !(cat === '提早收工' || cat === '收工');
                 const inputEl = $('mergedCodeInput');
                 const code = inputEl ? inputEl.value.trim() : (window.mergedBatchForm.code || '');
                 const fullCode = `${window.mergedBatchForm.prefix || ''}${code}`.trim();
@@ -4812,16 +5225,25 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
             const item = window.pendingUploadImages.find(x => x.tempId === tempId);
             if (!item) return;
 
-            if (window.isPorkReturnTimeWindow(item.time) && cat !== '返豬相') {
+            const manualUnlocked = !!item._manualUnlockCat;
+            if (!manualUnlocked && window.isPorkReturnTimeWindow(item.time) && cat !== '返豬相') {
                 if (isUserClick) {
-                    window.showToast('🔒 06:00–07:50 拍攝僅能選擇「返豬相」', true);
+                    window.showConfirm('解除分類鎖定', `06:00–07:50 預設鎖定為「返豬相」，確定要手動解除鎖定並改選「${cat}」嗎？`, () => {
+                        item._manualUnlockCat = true;
+                        window.setPendingItemCategory(tempId, cat, true);
+                        window.showToast(`🔓 已手動解除鎖定並選取「${cat}」`);
+                    });
                 }
                 window.updateBatchEarlyCloseBtnState?.();
                 return;
             }
-            if ((cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(item.prefix, item.code)) {
+            if (!manualUnlocked && (cat === '提早收工' || cat === '收工') && !window.canSelectEarlyCloseForStall(item.prefix, item.code)) {
                 if (isUserClick) {
-                    window.showToast('🔒 一樓只有 1-002、1-020、1-023 可以選擇「提早收工」', true);
+                    window.showConfirm('解除提早收工鎖定', '一樓預設僅限 1-002、1-020、1-023 選擇「提早收工」，確定要手動解除鎖定嗎？', () => {
+                        item._manualUnlockCat = true;
+                        window.setPendingItemCategory(tempId, cat, true);
+                        window.showToast('🔓 已手動解除鎖定並選取「提早收工」');
+                    });
                 }
                 window.updateBatchEarlyCloseBtnState?.();
                 return;
@@ -4830,7 +5252,7 @@ window.resetBatchCategoryAutoDetect = (isMerged = true, tempId = '') => {
             item.category = cat;
 
             if (isUserClick) {
-                item._categoryLocked = !(cat === '提早收工' || cat === '收工');
+                item._categoryLocked = manualUnlocked ? true : !(cat === '提早收工' || cat === '收工');
                 window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, false, tempId);
             }
 
@@ -5182,15 +5604,35 @@ window._uploadQueue = (() => {
             const list = Array.isArray(window._uploadQueue) ? [...window._uploadQueue] : [];
             const saved = getLocal('work_pending_offline_uploads', []);
             const map = new Map();
-            [...(Array.isArray(saved) ? saved : []), ...list, ...(newItems || [])].forEach(it => {
+            [...(Array.isArray(saved) ? saved : []), ...list].forEach(it => {
                 if (!it) return;
                 const id = String(it.tempId || it.id || '');
                 if (!id) return;
                 const prev = map.get(id);
                 map.set(id, prev ? { ...prev, ...it, src: it.src || prev.src, chunks: it.chunks || prev.chunks, thumb: it.thumb || prev.thumb } : it);
             });
+            (newItems || []).forEach(it => {
+                if (!it) return;
+                const id = String(it.tempId || it.id || '');
+                if (!id) return;
+                const prev = map.get(id);
+                const isNewerImgVer = !!(prev && it.imgVersion && Number(it.imgVersion) > (Number(prev.imgVersion) || 0));
+                map.set(id, prev
+                    ? {
+                        ...prev,
+                        ...it,
+                        _uploadFailed: false,
+                        _uploadError: '',
+                        src: isNewerImgVer ? (it.src || null) : (it.src || prev.src),
+                        chunks: isNewerImgVer ? (it.chunks || null) : (it.chunks || prev.chunks),
+                        thumb: isNewerImgVer ? (it.thumb || '') : (it.thumb || prev.thumb)
+                    }
+                    : { ...it, _uploadFailed: !!it._uploadFailed, _uploadError: it._uploadError || '' });
+            });
             window._uploadQueue = Array.from(map.values());
+            window._uploadRetryCount = 0;
             window.persistUploadQueueSafe();
+            window.updateGalleryUploadStatusBanner?.();
         };
 
         window.removeIdsFromUploadQueue = (ids) => {
@@ -5198,6 +5640,7 @@ window._uploadQueue = (() => {
             if (!idSet.size) return;
             window._uploadQueue = (window._uploadQueue || []).filter(q => !idSet.has(String(q.tempId || q.id)));
             window.persistUploadQueueSafe();
+            window.updateGalleryUploadStatusBanner?.();
         };
 
         window.patchItemInUploadQueue = (id, patch) => {
@@ -5216,7 +5659,11 @@ window._uploadQueue = (() => {
         const requestWakeLock = async () => {
             try {
                 if ('wakeLock' in navigator && !window._uploadWakeLock) {
-                    window._uploadWakeLock = await navigator.wakeLock.request('screen');
+                    const lock = await window._withTimeout(navigator.wakeLock.request('screen'), 2000, 'wakelock-timeout');
+                    window._uploadWakeLock = lock;
+                    lock?.addEventListener?.('release', () => {
+                        if (window._uploadWakeLock === lock) window._uploadWakeLock = null;
+                    });
                 }
             } catch (e) {}
         };
@@ -5230,49 +5677,97 @@ window._uploadQueue = (() => {
 
 document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible' && navigator.onLine) {
-                window.flushGalleryMetadataPatches?.();
-                if (window._uploadQueue.length > 0 && !window.isUploading) {
+                const hasRunnable = (window._uploadQueue || []).some(q => q && !q._uploadFailed);
+                if (hasRunnable && !window.isUploading) {
                     window._uploadRetryCount = 0;
                     window.showToast("🔄 螢幕解鎖，自動接續未完成的上傳...");
                     window.resumeBatchUploadQueue();
+                } else {
+                    window.updateGalleryUploadStatusBanner?.();
                 }
+                window.flushGalleryMetadataPatches?.();
             }
         });
 window.addEventListener('pagehide', () => {
-            if (window._uploadQueuePersistTimer) {
-                clearTimeout(window._uploadQueuePersistTimer);
-                window._uploadQueuePersistTimer = null;
+            if (window._uploadQueue && window._uploadQueue.length > 0) {
                 window.persistUploadQueueSafe?.();
+            }
+        });
+window.addEventListener('beforeunload', (e) => {
+            if (window.isUploading && (window._uploadQueue || []).some(q => q && !q._uploadFailed)) {
+                e.preventDefault();
+                e.returnValue = '尚有相片正在同步至雲端，現在關閉將中斷上傳。';
+                return e.returnValue;
             }
         });
 
 window._uploadRetryCount = 0;
 window._uploadRetryTimer = null;
 
+window.retryFailedGalleryUploads = (targetId = null) => {
+            if (!_requireGalleryAccess()) return;
+            const idStr = targetId ? String(targetId) : '';
+            let resetCount = 0;
+            window._uploadQueue = (window._uploadQueue || []).map(q => {
+                if (!q) return q;
+                const qid = String(q.tempId || q.id || '');
+                if (!idStr || qid === idStr) {
+                    if (q._uploadFailed) resetCount++;
+                    return { ...q, _uploadFailed: false, _uploadError: '' };
+                }
+                return q;
+            });
+            window._uploadRetryCount = 0;
+            window.persistUploadQueueSafe();
+            window.updateGalleryUploadStatusBanner?.();
+            if (!$('galleryPage')?.classList.contains('hidden')) {
+                window._lastRenderFingerprint = '';
+                window.renderGallery();
+            }
+            if (!navigator.onLine) {
+                return window.showToast('📡 目前沒有網路連線，連網後將自動重新上傳', true);
+            }
+            if (resetCount > 0 || (window._uploadQueue || []).length > 0) {
+                window.showToast('🔄 正在重新上傳未同步相片至雲端...');
+                window.resumeBatchUploadQueue();
+            }
+        };
+
 window.resumeBatchUploadQueue = async () => {
-            if (window.isUploading) return;
-            if (!navigator.onLine || !window._uploadQueue || !window._uploadQueue.length) {
+            if (!_canAccessGallery()) {
                 releaseWakeLock();
+                return;
+            }
+            if (window.isUploading) return;
+            const runnableInit = (window._uploadQueue || []).filter(q => q && !q._uploadFailed);
+            if (!navigator.onLine || !runnableInit.length) {
+                releaseWakeLock();
+                window.updateGalleryUploadStatusBanner?.();
                 return;
             }
 
             if (!currentUser || !db) {
                 clearTimeout(window._uploadRetryTimer);
                 window._uploadRetryTimer = setTimeout(() => window.resumeBatchUploadQueue(), 3000);
+                window.updateGalleryUploadStatusBanner?.();
                 return;
             }
 
             clearTimeout(window._uploadRetryTimer);
             window._uploadRetryTimer = null;
             window.isUploading = true;
+            window.updateGalleryUploadStatusBanner?.();
             await requestWakeLock();
 
             let processedInThisRun = 0;
             let skippedCount = 0;
+            let itemFailedCount = 0;
             let hadNetworkError = false;
+            let firstTransientErr = null;
+            let firstItemErrCode = '';
 
             const persistSafeUploadQueue = () => {
-                const remainSafe = window._uploadQueue.map(q => {
+                const remainSafe = (window._uploadQueue || []).map(q => {
                     const copy = { ...q };
                     delete copy.src;
                     delete copy.chunks;
@@ -5282,36 +5777,82 @@ window.resumeBatchUploadQueue = async () => {
                 safeSetLocal('work_pending_offline_uploads', remainSafe);
             };
 
+            const isConfirmedOtherDeviceDoc = (docId, item = null) => {
+                // 允許已開圖庫權限的同事執行旋轉重傳，不誤刪其離線旋轉任務
+                if (item && item._isRotationUpdate) return false;
+                if (!window._galleryConfirmedRemoteIds || !window._galleryConfirmedRemoteIds.has(docId)) {
+                    return false;
+                }
+                const remoteDoc = window._galleryRemoteMetaMap?.get(docId);
+                if (!remoteDoc) return false;
+                if (remoteDoc.deviceId && window.clientDeviceId) {
+                    return remoteDoc.deviceId !== window.clientDeviceId;
+                }
+                // 舊檔無 deviceId 時，只要本機明確記著同一裝置則放行
+                if (item && item.deviceId && window.clientDeviceId && item.deviceId === window.clientDeviceId) {
+                    return false;
+                }
+                return !!(remoteDoc.sessionId && window.clientSessionId && remoteDoc.sessionId !== window.clientSessionId);
+            };
+
             try {
                 const activeIds = new Set();
-                let firstFatalErr = null;
+                const attemptedInRun = new Set();
                 const UPLOAD_CONCURRENCY = 2;
 
                 const uploadOneItem = async (item) => {
-                    const docId = String(item.tempId || item.id);
+                    const docId = String(item.tempId || item.id || '');
+                    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(docId)) {
+                        skippedCount++;
+                        window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
+                        persistSafeUploadQueue();
+                        return;
+                    }
+                    if (isConfirmedOtherDeviceDoc(docId, item) && !window.isAdminUnlocked?.()) {
+                        skippedCount++;
+                        window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
+                        persistSafeUploadQueue();
+                        return;
+                    }
                     const imgVer = window.getGalleryImgVer(item);
                     const verKey = `${docId}_v_${imgVer}`;
                     const thumbVerKey = `thumb_${docId}_v_${imgVer}`;
 
+                    let hadTransientLocalReadErr = false;
                     if (!item.src) {
                         item.src = memoryImageCache.get(verKey) || memoryImageCache.get(docId);
                         if (!item.src) {
-                            try { item.src = (await idbGet(verKey)) || (await idbGet(docId)); } catch (e) { console.error('讀取 IDB 圖片失敗:', docId, e); }
+                            try {
+                                item.src = (await window._withTimeout(idbGet(verKey), 5000, 'idb-read-timeout'))
+                                    || (await window._withTimeout(idbGet(docId), 5000, 'idb-read-timeout'));
+                            } catch (e) {
+                                // iOS 喚醒瞬間 IDB 暫時失敗絕不直接刪除佇列，交由重試流程稍後重讀
+                                hadTransientLocalReadErr = true;
+                                console.error('暫時無法讀取 IDB 圖片，稍後重試:', docId, e);
+                            }
                         }
+                    }
+                    if (hadTransientLocalReadErr && !item.src && (!item.chunks || !item.chunks.length)) {
+                        throw new Error('idb-temp-unavailable');
                     }
                     if ((!item.chunks || !item.thumb) && item.src) {
                         try {
                             const blob = dataURLToBlob(item.src);
-                            const res = await splitImageTo4ChunksAsync(blob);
+                            const res = await window._withTimeout(splitImageTo4ChunksAsync(blob), 20000, 'rechunk-timeout');
                             if (!item.chunks) item.chunks = res.chunks;
-                            if (!item.thumb && res.thumbSrc) item.thumb = res.thumbSrc;
+                            if (!item.thumb && _isSafeImageDataUrl(res.thumbSrc)) item.thumb = res.thumbSrc;
                         } catch (decodeErr) {
+                            // 行動端重切遇到短暫記憶體不足不永久丟棄，轉成重試錯誤保留相片
+                            const msg = String(decodeErr?.message || decodeErr || '');
+                            if (/記憶體|timeout|逾時|畫布/i.test(msg)) {
+                                throw decodeErr;
+                            }
                             console.error('佇列圖片本地編碼損壞，略過此張避免阻塞後續上傳：', docId, decodeErr);
                             if (!item.chunks) item.chunks = null;
                         }
                     }
 
-                    if (!item.chunks || !item.chunks.length) {
+                    if (!item.chunks || !item.chunks.length || item.chunks.some(c => !_isSafeImageDataUrl(c))) {
                         skippedCount++;
                         console.error('上傳佇列切片遺失或損壞，移出佇列避免阻塞後續上傳：', docId);
                         window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
@@ -5320,87 +5861,156 @@ window.resumeBatchUploadQueue = async () => {
                     }
 
                     if (item.src) {
-                        memoryImageCache.set(docId, item.src);
                         memoryImageCache.set(verKey, item.src);
-                        if (item.thumb) thumbImageCache.set(thumbVerKey, item.thumb);
+                        if (_isSafeImageDataUrl(item.thumb)) thumbImageCache.set(thumbVerKey, item.thumb);
                     }
 
-                    const latestLocal = (galleryItems || []).find(g => String(g?.id) === docId);
-                    const mergedMeta = latestLocal ? { ...item, ...latestLocal } : item;
-                    const mainDocData = {
-                        id: docId,
-                        chunkCount: item.chunks.length,
-                        title: mergedMeta.title || '無標題',
-                        markStatus: mergedMeta.markStatus || '',
-                        category: mergedMeta.category || '未分類',
-                        time: mergedMeta.time || '12:00',
-                        createdAt: mergedMeta.createdAt || Date.now(),
-                        updatedAt: mergedMeta.updatedAt || mergedMeta.createdAt || Date.now(),
-                        isDeleted: !!mergedMeta.isDeleted,
-                        sessionId: window.clientSessionId || 'default_sess'
+                    const commitItemToCloud = async () => {
+                        const latestLocal = (galleryItems || []).find(g => String(g?.id) === docId);
+                        const mergedMeta = latestLocal ? { ...item, ...latestLocal } : item;
+                        const prevChunkCount = Math.max(0, Number(mergedMeta.chunkCount) || 0);
+                        const mainDocData = {
+                            id: docId,
+                            chunkCount: item.chunks.length,
+                            title: _utf8Slice(mergedMeta.title || '無標題', 200),
+                            markStatus: _utf8Slice(mergedMeta.markStatus || '', 40),
+                            category: _utf8Slice(mergedMeta.category || '未分類', 60),
+                            time: _utf8Slice(mergedMeta.time || '12:00', 20),
+                            createdAt: Number(mergedMeta.createdAt) || (window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now()),
+                            updatedAt: Number(mergedMeta.updatedAt) || Number(mergedMeta.createdAt) || Date.now(),
+                            isDeleted: !!mergedMeta.isDeleted,
+                            sessionId: _utf8Slice(window.clientSessionId || 'default_sess', 120),
+                            deviceId: _utf8Slice(window.clientDeviceId || '', 120)
+                        };
+                        if (mergedMeta.isDeleted) {
+                            if (mergedMeta.deletedAt) mainDocData.deletedAt = mergedMeta.deletedAt;
+                            if (mergedMeta.isManualDeleted !== undefined) mainDocData.isManualDeleted = !!mergedMeta.isManualDeleted;
+                        }
+                        if (mergedMeta.imgVersion) mainDocData.imgVersion = mergedMeta.imgVersion;
+                        const bestThumb = (_isSafeImageDataUrl(item.thumb) && item.thumb.length < 55000)
+                            ? item.thumb
+                            : ((_isSafeImageDataUrl(mergedMeta.thumb) && mergedMeta.thumb.length < 55000) ? mergedMeta.thumb : '');
+                        if (bestThumb) {
+                            mainDocData.thumb = bestThumb;
+                        }
+                        if (mergedMeta.isExported !== undefined) mainDocData.isExported = !!mergedMeta.isExported;
+                        if (mergedMeta.exportedAt !== undefined) mainDocData.exportedAt = mergedMeta.exportedAt;
+                        if (mergedMeta.restored !== undefined) mainDocData.restored = !!mergedMeta.restored;
+
+                        const singleBatch = writeBatch(db);
+                        singleBatch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', docId), mainDocData, { merge: true });
+                        item.chunks.forEach((chunkStr, idx) => {
+                            const chunkRef = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', docId, 'chunks', `part_${idx}`);
+                            singleBatch.set(chunkRef, { index: idx, data: chunkStr });
+                        });
+                        for (let p = item.chunks.length; p < prevChunkCount; p++) {
+                            singleBatch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', docId, 'chunks', `part_${p}`));
+                        }
+
+                        let uploadTimer;
+                        try {
+                            await Promise.race([
+                                singleBatch.commit(),
+                                new Promise((_, rej) => { uploadTimer = setTimeout(() => rej(new Error('upload-timeout-45s')), 45000); })
+                            ]);
+                        } finally {
+                            clearTimeout(uploadTimer);
+                        }
                     };
-                    if (mergedMeta.imgVersion) mainDocData.imgVersion = mergedMeta.imgVersion;
-                    if (item.thumb && typeof item.thumb === 'string' && item.thumb.length < 55000) {
-                        mainDocData.thumb = item.thumb;
+
+                    try {
+                        await commitItemToCloud();
+                    } catch (commitErr) {
+                        // 無論觸發 Firestore 1MB (invalid-argument) 或規則 900KB (permission-denied)，先降解析重壓一次再試
+                        const canRetrySmaller = (commitErr?.code === 'invalid-argument' || commitErr?.code === 'permission-denied')
+                            && !item._recompressedOnce
+                            && item.src;
+                        if (canRetrySmaller) {
+                            item._recompressedOnce = true;
+                            const blob = dataURLToBlob(item.src);
+                            const smaller = await window._withTimeout(splitImageTo4ChunksAsync(blob, 960, 0.45), 20000, 'recompress-timeout');
+                            item.chunks = smaller.chunks;
+                            if (_isSafeImageDataUrl(smaller.thumbSrc)) item.thumb = smaller.thumbSrc;
+                            await commitItemToCloud();
+                        } else {
+                            throw commitErr;
+                        }
                     }
-                    if (mergedMeta.isExported !== undefined) mainDocData.isExported = mergedMeta.isExported;
-                    if (mergedMeta.exportedAt !== undefined) mainDocData.exportedAt = mergedMeta.exportedAt;
-                    if (mergedMeta.restored !== undefined) mainDocData.restored = mergedMeta.restored;
-
-                    const singleBatch = writeBatch(db);
-                    singleBatch.set(doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', docId), mainDocData, { merge: true });
-                    item.chunks.forEach((chunkStr, idx) => {
-                        const chunkRef = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_items', docId, 'chunks', `part_${idx}`);
-                        singleBatch.set(chunkRef, { index: idx, data: chunkStr });
-                    });
-
-                    await Promise.race([
-                        singleBatch.commit(),
-                        new Promise((_, rej) => setTimeout(() => rej(new Error('upload-timeout-45s')), 45000))
-                    ]);
 
                     window._recentlyUploadedIds = window._recentlyUploadedIds || new Map();
                     window._recentlyUploadedIds.set(docId, Date.now());
+                    window._galleryPendingWriteIds?.delete(docId);
+                    window._galleryConfirmedRemoteIds?.add(docId);
                     window._uploadQueue = window._uploadQueue.filter(q => String(q.tempId || q.id) !== docId);
                     processedInThisRun++;
                     window._uploadRetryCount = 0;
                     persistSafeUploadQueue();
 
-                    const totalInRun = processedInThisRun + window._uploadQueue.length;
+                    const remainRunnable = (window._uploadQueue || []).filter(q => q && !q._uploadFailed).length;
+                    const totalInRun = processedInThisRun + remainRunnable;
                     const currentPercent = Math.min(100, Math.max(0, Math.round((processedInThisRun / Math.max(1, totalInRun)) * 100)));
                     window.setUploadProgress(currentPercent, `雲端同步中：${processedInThisRun} / ${totalInRun} (${currentPercent}%)`);
+                    window.updateGalleryUploadStatusBanner?.();
+                    if (!$('galleryPage')?.classList.contains('hidden')) {
+                        window.renderGallery();
+                    }
                 };
 
                 const runUploadWorker = async () => {
-                    while (!firstFatalErr && navigator.onLine) {
+                    while (navigator.onLine && !firstTransientErr) {
                         const nextItem = (window._uploadQueue || []).find(q => {
-                            const qid = String(q?.tempId || q?.id || '');
-                            return qid && !activeIds.has(qid);
+                            if (!q || q._uploadFailed) return false;
+                            const qid = String(q.tempId || q.id || '');
+                            return qid && !activeIds.has(qid) && !attemptedInRun.has(qid);
                         });
                         if (!nextItem) break;
                         const qid = String(nextItem.tempId || nextItem.id);
                         activeIds.add(qid);
+                        attemptedInRun.add(qid);
                         try {
                             await uploadOneItem(nextItem);
                         } catch (err) {
-                            if (!firstFatalErr) firstFatalErr = err;
+                            console.error('單張圖片上傳異常:', qid, err);
+                            const isQuotaErr = err?.code === 'resource-exhausted' || /resource[-_]?exhausted|quota|429/i.test(String(err?.message || err || ''));
+                            const isItemRejected = err?.code === 'permission-denied' || err?.code === 'invalid-argument';
+                            if (isQuotaErr) {
+                                firstTransientErr = err;
+                                break;
+                            } else if (isItemRejected) {
+                                itemFailedCount++;
+                                if (!firstItemErrCode) firstItemErrCode = err?.code || 'rejected';
+                                window._uploadQueue = (window._uploadQueue || []).map(q => {
+                                    if (String(q?.tempId || q?.id || '') === qid) {
+                                        return { ...q, _uploadFailed: true, _uploadError: err?.code || 'rejected' };
+                                    }
+                                    return q;
+                                });
+                                persistSafeUploadQueue();
+                            } else {
+                                // 遇斷網逾時或憑證過期立即中斷本輪，避免對剩餘 N 張白等 N×45 秒
+                                if (!firstTransientErr) firstTransientErr = err;
+                                break;
+                            }
                         } finally {
                             activeIds.delete(qid);
                         }
                     }
                 };
 
-                const workerCnt = Math.min(UPLOAD_CONCURRENCY, Math.max(1, (window._uploadQueue || []).length));
+                const workerCnt = Math.min(UPLOAD_CONCURRENCY, Math.max(1, runnableInit.length));
                 await Promise.all(Array.from({ length: workerCnt }, () => runUploadWorker()));
-                if (window._uploadQueuePersistTimer) {
-                    clearTimeout(window._uploadQueuePersistTimer);
-                    window._uploadQueuePersistTimer = null;
-                }
                 persistSafeUploadQueue();
-                if (firstFatalErr) throw firstFatalErr;
 
-                if (window._uploadQueue.length === 0) {
-                    window.setUploadProgress(-1, "");
+                if (firstTransientErr) throw firstTransientErr;
+
+                window.setUploadProgress(-1, "");
+                const failedRemain = (window._uploadQueue || []).filter(q => q && q._uploadFailed).length;
+                const pendingRemain = (window._uploadQueue || []).filter(q => q && !q._uploadFailed).length;
+                if (failedRemain > 0) {
+                    window.showToast(`⚠️ 有 ${failedRemain} 張相片上傳被拒 (${firstItemErrCode || '請重試'})，請點上方「重新上傳」`, true);
+                } else if (pendingRemain > 0 && !navigator.onLine) {
+                    window.showToast(`📡 網路中斷，尚餘 ${pendingRemain} 張相片存於本機（連網後自動續傳）`, true);
+                } else if (window._uploadQueue.length === 0) {
                     if (skippedCount > 0) {
                         window.showToast(`⚠️ 已同步完成，另有 ${skippedCount} 張因本地資料遺失未能上傳`, true);
                     } else if (processedInThisRun > 0) {
@@ -5412,35 +6022,49 @@ window.resumeBatchUploadQueue = async () => {
                 console.error("佇列同步異常:", err);
                 window.setUploadProgress(-1, "");
                 const isQuotaErr = err?.code === 'resource-exhausted' || /resource[-_]?exhausted|quota|429/i.test(String(err?.message || err || ''));
-                const nonRetryable = err?.code === 'permission-denied' || err?.code === 'invalid-argument' || isQuotaErr;
+                const pendingRunnableCount = (window._uploadQueue || []).filter(q => q && !q._uploadFailed).length;
                 if (!navigator.onLine) {
-                    window.showToast(`📡 目前處於離線狀態，已存於本地，連網時將自動同步`, true);
+                    window.showToast(`📡 目前處於離線狀態，尚有 ${pendingRunnableCount} 張存於本機，連網後將自動同步`, true);
                 } else if (isQuotaErr) {
                     window._galleryQuotaBlockedUntil = Date.now() + 60000;
-                    window.showToast(`⚠️ 雲端配額已達上限，已暫停重試上傳（圖片保留於本地）`, true);
-                } else if (nonRetryable) {
-                    window.showToast(`⚠️ 雲端拒絕寫入圖片 (${err.code})，請聯繫管理員`, true);
+                    window.showToast(`⚠️ 雲端配額暫達上限，65 秒後將自動續傳（圖片保留於本機）`, true);
+                    clearTimeout(window._uploadRetryTimer);
+                    window._uploadRetryTimer = setTimeout(() => window.resumeBatchUploadQueue(), 65000);
                 } else {
                     window._uploadRetryCount = (window._uploadRetryCount || 0) + 1;
                     const delaySec = Math.min(60, 3 * Math.pow(2, Math.min(5, window._uploadRetryCount - 1)));
                     const errMsg = String(err?.message || err || '');
-                    const reasonText = /timeout/i.test(errMsg)
+                    const reasonText = /timeout|逾時/i.test(errMsg)
                         ? '連線逾時'
-                        : (err?.code === 'unauthenticated' ? '登入憑證逾時' : (err?.code ? `連線異常:${err.code}` : '網路不穩'));
-                    window.showToast(`⚠️ ${reasonText}，${delaySec} 秒後自動重試（尚餘 ${window._uploadQueue.length} 張）`, true);
+                        : (/idb-temp/i.test(errMsg) ? '本機讀取暫忙' : (err?.code === 'unauthenticated' ? '登入憑證逾時' : (err?.code ? `連線異常:${err.code}` : '網路不穩')));
                     if (window._uploadRetryCount <= 12) {
+                        window.showToast(`⚠️ ${reasonText}，${delaySec} 秒後自動重試（尚餘 ${pendingRunnableCount} 張未同步）`, true);
                         window._uploadRetryTimer = setTimeout(() => window.resumeBatchUploadQueue(), delaySec * 1000);
+                    } else {
+                        // 僅標記本輪實際重試失敗的項目，不連坐污染剛新加入佇列的相片
+                        window._uploadQueue = (window._uploadQueue || []).map(q => {
+                            if (!q) return q;
+                            const qid = String(q.tempId || q.id || '');
+                            return attemptedInRun.has(qid) ? { ...q, _uploadFailed: true, _uploadError: reasonText } : q;
+                        });
+                        persistSafeUploadQueue();
+                        window.showToast(`⚠️ 多次上傳逾時，請點擊圖庫上方「重新上傳」按鈕重試`, true);
                     }
                 }
             } finally {
                 window.isUploading = false;
                 releaseWakeLock();
+                window.updateGalleryUploadStatusBanner?.();
+                if (!$('galleryPage')?.classList.contains('hidden')) {
+                    window.renderGallery();
+                }
+                const hasMoreRunnable = (window._uploadQueue || []).some(q => q && !q._uploadFailed);
                 if (!window._uploadQueue.length) {
                     if (((typeof timeOffset !== 'undefined' ? Number(timeOffset) : 0) || (Number(window.timeOffset) || 0)) === 0) {
                         window._lastAutoArchiveRunTs = 0;
                         window.autoCleanupGalleryToTrash();
                     }
-                } else if (!hadNetworkError && navigator.onLine) {
+                } else if (!hadNetworkError && hasMoreRunnable && navigator.onLine) {
                     setTimeout(() => window.resumeBatchUploadQueue(), 100);
                 }
             }
@@ -5448,6 +6072,8 @@ window.resumeBatchUploadQueue = async () => {
 
 
         window.openCategoryManager = () => {
+            if (!_requireGalleryAccess()) return;
+            if (!_requireGalleryAdmin('管理員驗證（管理圖庫分類）', () => window.openCategoryManager())) return;
             $('categoryManageList').innerHTML = `
                 <div class="flex gap-2 mb-2">
                     <input type="text" id="newCatInput" placeholder="新分類名稱..." class="flex-1 border border-slate-300 rounded-lg p-1 text-xs">
@@ -5455,7 +6081,7 @@ window.resumeBatchUploadQueue = async () => {
                 </div>
                 <div class="space-y-1">${galleryCategories.map((c, idx) => `
                     <div class="flex justify-between items-center p-1.5 bg-white rounded-lg border border-slate-200 text-xs font-bold text-slate-700">
-                        <span>${window.esc(c)}</span>${(c !== '全部' && c !== '未導出') ? `<button onclick="window.removeCategoryAction(${idx})" class="text-slate-400 hover:text-red-500"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span class="text-[9px] text-slate-400">預設</span>'}
+                        <span>${window.esc(c)}</span>${!_GALLERY_LOCKED_SYSTEM_CATS.has(c) ? `<button onclick="window.removeCategoryAction(${idx})" class="text-slate-400 hover:text-red-500"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : '<span class="text-[9px] text-slate-400">系統鎖定</span>'}
                     </div>`).join('')}</div>`;
             $('categoryManageModal')?.classList.replace('hidden', 'flex');
             window.safeCreateIcons({ root: $('categoryManageModal') });
@@ -5463,7 +6089,9 @@ window.resumeBatchUploadQueue = async () => {
 
         window.closeCategoryManager = () => $('categoryManageModal')?.classList.replace('flex', 'hidden');
         window.addCategoryAction = () => {
-            const val = $('newCatInput')?.value.trim();
+            if (!_requireGalleryAccess()) return;
+            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 分類管理僅限管理員操作', true);
+            const val = _utf8Slice($('newCatInput')?.value.trim() || '', 60);
             if (!val) return window.showToast('請輸入分類名稱', true);
             if (galleryCategories.includes(val)) return window.showToast('分類已存在', true);
 
@@ -5479,6 +6107,12 @@ window.resumeBatchUploadQueue = async () => {
         };
 
         window.removeCategoryAction = (idx) => {
+            if (!_requireGalleryAccess()) return;
+            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 分類管理僅限管理員操作', true);
+            const target = galleryCategories[idx];
+            if (!target || _GALLERY_LOCKED_SYSTEM_CATS.has(target)) {
+                return window.showToast?.('🔒 系統核心分類禁止刪除', true);
+            }
             const removed = galleryCategories.splice(idx, 1)[0];
             safeSetLocal('work_cache_gallery_categories', galleryCategories);
             syncConfig('gallery_categories', { categories: galleryCategories });

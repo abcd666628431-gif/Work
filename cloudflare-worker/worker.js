@@ -1,16 +1,23 @@
 // Cloudflare Worker：企業微信 24 小時雲端自動提醒（零 Firebase 讀取版，使用 Cloudflare 免費 KV 儲存空間）
 // 部署方式：貼到 Cloudflare Dashboard -> Workers -> 你的 Worker -> Edit Code -> Deploy
-// 必填設定（一次性設定完畢後即全自動運作）：
-//   1. 環境變數：WECOM_WEBHOOK_URL ＝ 企業微信群組機器人完整 Webhook 網址
-//   2. KV 綁定（Bindings）：變數名稱填 REMINDER_KV，選擇你建立的免費 KV 儲存空間
-//   3. Cron Triggers：* * * * *（每分鐘自動檢查）
-// 唯讀診斷網址：直接用瀏覽器打開 https://你的網址/?diag=1
+// 必填設定（缺少任一項時服務會基於安全預設拒絕寫入與查詢）：
+//   1. 環境變數（Secret）：WECOM_WEBHOOK_URL ＝ 企業微信群組機器人完整 Webhook 網址
+//   2. 環境變數（Secret）：API_SECRET ＝ 至少 16–32 字元的隨機密鑰（必填，未設時所有受保護介面一律回傳 503）
+//   3. 環境變數：ALLOWED_ORIGINS ＝ 允許呼叫的前端來源白名單，多個以逗號分隔（例如 https://你的帳號.github.io）
+//   4. KV 綁定（Bindings）：變數名稱填 REMINDER_KV，選擇你建立的免費 KV 儲存空間
+//   5. Cron Triggers：* * * * *（每分鐘自動檢查）
+// 選填進階設定：
+//   - 環境變數（Secret）：MANUAL_TEST_SECRET ＝ 手動測試發送專用密鑰（未設時沿用 API_SECRET）
+// 唯讀診斷端點：GET /?diag=1（必須透過請求標頭 X-Worker-Secret 或 Authorization: Bearer 驗證，且已自動遮罩員工姓名與自訂內文）
 
 const KV_SNAPSHOT_KEY = 'reminder_snapshot_v1';
 const KV_SENT_KEY = 'sent_log_v1';
 const KV_SENT_PREFIX = 'sent_v2:';
+const KV_RATELIMIT_PREFIX = 'rl_manual_v1:';
 const SENT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const SENT_KEEP_SEC = 7 * 24 * 60 * 60;
+const MANUAL_TEST_PREFIX = '🔔【測試提醒】';
+const SAFE_USERID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const LOC_NAMES = {
     pt_1: '客服室',
@@ -23,10 +30,16 @@ const LOC_NAMES = {
     pt_7: '休息'
 };
 
-const BASE_CORS_HEADERS = {
-    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Worker-Secret',
+const BASE_SECURITY_HEADERS = {
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
     'Vary': 'Origin'
+};
+
+const BASE_CORS_HEADERS = {
+    ...BASE_SECURITY_HEADERS,
+    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Worker-Secret, Authorization'
 };
 
 function getAllowedOrigins(env) {
@@ -38,27 +51,73 @@ function getAllowedOrigins(env) {
 function buildCorsHeaders(request, env) {
     const reqOrigin = String(request?.headers?.get('Origin') || '').trim().replace(/\/+$/, '');
     const allowed = getAllowedOrigins(env);
-    if (allowed.length > 0) {
-        const allowOrigin = (reqOrigin && allowed.includes(reqOrigin)) ? reqOrigin : allowed[0];
-        return { ...BASE_CORS_HEADERS, 'Access-Control-Allow-Origin': allowOrigin };
+    if (allowed.length > 0 && reqOrigin && allowed.includes(reqOrigin)) {
+        return { ...BASE_CORS_HEADERS, 'Access-Control-Allow-Origin': reqOrigin };
     }
-    return { ...BASE_CORS_HEADERS, 'Access-Control-Allow-Origin': reqOrigin || '*' };
+    // 嚴禁退化為 '*' 或反射未經驗證的來源
+    return { ...BASE_SECURITY_HEADERS };
 }
 
 function isOriginAllowed(request, env) {
     const allowed = getAllowedOrigins(env);
-    if (!allowed.length) return true;
     const reqOrigin = String(request?.headers?.get('Origin') || '').trim().replace(/\/+$/, '');
-    if (!reqOrigin) return true;
-    return allowed.includes(reqOrigin);
+    // 瀏覽器跨來源預檢或附帶 Origin 標頭時採預設拒絕（Fail-Closed）
+    if (request.method === 'OPTIONS') {
+        return !!(allowed.length > 0 && reqOrigin && allowed.includes(reqOrigin));
+    }
+    if (reqOrigin) {
+        return !!(allowed.length > 0 && allowed.includes(reqOrigin));
+    }
+    // 無 Origin 標頭之非瀏覽器請求仍須通過嚴格 API_SECRET 驗證（健康檢查除外）
+    return true;
 }
 
-function isWorkerAuthorized(request, url, env) {
-    const secret = String(env?.API_SECRET || '').trim();
-    if (!secret) return true;
+function isApiSecretConfigured(env) {
+    return String(env?.API_SECRET || '').trim().length > 0;
+}
+
+function extractRequestSecret(request) {
     const hdr = String(request?.headers?.get('X-Worker-Secret') || '').trim();
-    const qKey = String(url?.searchParams?.get('key') || '').trim();
-    return (hdr && hdr === secret) || (qKey && qKey === secret);
+    if (hdr) return hdr;
+    const authHdr = String(request?.headers?.get('Authorization') || '').trim();
+    if (/^Bearer\s+/i.test(authHdr)) {
+        return authHdr.replace(/^Bearer\s+/i, '').trim();
+    }
+    return '';
+}
+
+// 透過雙邊 SHA-256 摘要 + 常數時間比對，避免長度側漏與時序側通道攻擊
+async function timingSafeEqualSecret(candidate, expected) {
+    const a = String(candidate || '');
+    const b = String(expected || '');
+    if (!a || !b) return false;
+    const enc = new TextEncoder();
+    const [hashA, hashB] = await Promise.all([
+        crypto.subtle.digest('SHA-256', enc.encode(a)),
+        crypto.subtle.digest('SHA-256', enc.encode(b))
+    ]);
+    const viewA = new Uint8Array(hashA);
+    const viewB = new Uint8Array(hashB);
+    if (typeof crypto.subtle.timingSafeEqual === 'function') {
+        return crypto.subtle.timingSafeEqual(viewA, viewB);
+    }
+    let diff = 0;
+    for (let i = 0; i < viewA.length; i++) diff |= (viewA[i] ^ viewB[i]);
+    return diff === 0;
+}
+
+// 預設拒絕（Fail-Closed）：未設 API_SECRET 一律回傳未授權，且完全移除 ?key= 網址參數支援
+async function isWorkerAuthorized(request, env, allowManualSecret = false) {
+    const apiSecret = String(env?.API_SECRET || '').trim();
+    if (!apiSecret) return false;
+    const supplied = extractRequestSecret(request);
+    if (!supplied) return false;
+    if (await timingSafeEqualSecret(supplied, apiSecret)) return true;
+    if (allowManualSecret) {
+        const manualSecret = String(env?.MANUAL_TEST_SECRET || '').trim();
+        if (manualSecret && await timingSafeEqualSecret(supplied, manualSecret)) return true;
+    }
+    return false;
 }
 
 // 記憶體快取（減少重複寫入、同實例防重與手動測試頻率限制）
@@ -67,16 +126,46 @@ let _memSentMap = {};
 const _inFlightKeys = new Set();
 const _manualTestRateMap = new Map();
 
-function checkManualTestRateLimit(request) {
-    const ip = String(request?.headers?.get('CF-Connecting-IP') || request?.headers?.get('X-Forwarded-For') || 'unknown').split(',')[0].trim();
+// 雙層限流：單節點記憶體 + KV 跨節點每分鐘計數，僅信任 Cloudflare 原生 CF-Connecting-IP
+async function checkManualTestRateLimit(request, env) {
+    const ip = String(request?.headers?.get('CF-Connecting-IP') || '').trim() || 'no-cf-ip';
     const now = Date.now();
     const windowMs = 60 * 1000;
-    const maxPerMin = 6;
+    const maxPerIpPerMin = 6;
+    const maxGlobalPerMin = 20;
+
+    // 1. 本地節點記憶體快速攔截
     const list = (_manualTestRateMap.get(ip) || []).filter(ts => (now - ts) < windowMs);
-    if (list.length >= maxPerMin) {
+    if (list.length >= maxPerIpPerMin) {
         _manualTestRateMap.set(ip, list);
         return false;
     }
+
+    // 2. 跨節點 KV 持久限流（防止分散式節點繞過）
+    if (env?.REMINDER_KV) {
+        try {
+            const minuteBucket = Math.floor(now / windowMs);
+            const ipHash = (await computeSha256Hex(ip)).slice(0, 16);
+            const ipKey = `${KV_RATELIMIT_PREFIX}ip:${ipHash}:${minuteBucket}`;
+            const globalKey = `${KV_RATELIMIT_PREFIX}all:${minuteBucket}`;
+            const [ipCountRaw, globalCountRaw] = await Promise.all([
+                env.REMINDER_KV.get(ipKey),
+                env.REMINDER_KV.get(globalKey)
+            ]);
+            const ipCount = parseInt(ipCountRaw || '0', 10) || 0;
+            const globalCount = parseInt(globalCountRaw || '0', 10) || 0;
+            if (ipCount >= maxPerIpPerMin || globalCount >= maxGlobalPerMin) {
+                return false;
+            }
+            await Promise.all([
+                env.REMINDER_KV.put(ipKey, String(ipCount + 1), { expirationTtl: 120 }),
+                env.REMINDER_KV.put(globalKey, String(globalCount + 1), { expirationTtl: 120 })
+            ]);
+        } catch (err) {
+            console.warn('[WeCom RateLimit] KV 限流寫入略過：', err);
+        }
+    }
+
     list.push(now);
     _manualTestRateMap.set(ip, list);
     if (_manualTestRateMap.size > 500) {
@@ -85,6 +174,29 @@ function checkManualTestRateLimit(request) {
         }
     }
     return true;
+}
+
+function sanitizeMentionedList(rawList, maxCount = 30) {
+    if (!Array.isArray(rawList)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+        const uid = String(item || '').trim().replace(/^@+/, '');
+        if (!uid || /^all$/i.test(uid) || !SAFE_USERID_RE.test(uid)) continue;
+        if (!seen.has(uid)) {
+            seen.add(uid);
+            out.push(uid);
+            if (out.length >= maxCount) break;
+        }
+    }
+    return out;
+}
+
+function maskStaffName(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return '***';
+    if (clean.length <= 1) return '*';
+    return `${clean[0]}${'*'.repeat(Math.min(clean.length - 1, 2))}`;
 }
 
 export default {
@@ -100,38 +212,54 @@ export default {
             return jsonResponse({ ok: false, error: 'Forbidden Origin' }, 403, false, corsHeaders);
         }
         const url = new URL(request.url);
-        const authed = isWorkerAuthorized(request, url, env);
+        const secretConfigured = isApiSecretConfigured(env);
 
         if (request.method === 'GET') {
+            // 診斷端點：強制驗證且遮罩個資，不輸出安全組態情報
             if (url.searchParams.get('diag') === '1') {
+                if (!secretConfigured) {
+                    return jsonResponse({ ok: false, error: 'Service misconfigured: API_SECRET is required' }, 503, false, corsHeaders);
+                }
+                const authed = await isWorkerAuthorized(request, env, false);
                 if (!authed) {
                     return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, false, corsHeaders);
                 }
-                const diag = await runCloudReminders(env, { dryRun: true });
-                diag.hasApiSecret = !!String(env?.API_SECRET || '').trim();
-                diag.hasOriginWhitelist = getAllowedOrigins(env).length > 0;
+                const diag = await runCloudReminders(env, { dryRun: true, redactPii: true });
                 return jsonResponse(diag, 200, true, corsHeaders);
             }
+            // 已發送狀態：強制驗證，未授權一律回傳 401 不洩露任何快照時間或發送紀錄
             if (url.pathname === '/sent-status' || url.searchParams.get('sent') === '1') {
+                if (!secretConfigured) {
+                    return jsonResponse({ ok: false, error: 'Service misconfigured: API_SECRET is required' }, 503, false, corsHeaders);
+                }
+                const authed = await isWorkerAuthorized(request, env, false);
+                if (!authed) {
+                    return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, false, corsHeaders);
+                }
                 const hasKv = !!env.REMINDER_KV;
                 const [sentMap, snap] = await Promise.all([readSentMap(env), readSnapshot(env)]);
                 return jsonResponse({
                     ok: true,
                     hasKv,
                     snapshotUpdatedAt: snap?.updatedAt || 0,
-                    sent: authed ? sentMap : {}
+                    sent: sentMap
                 }, 200, false, corsHeaders);
             }
-            return jsonResponse({
-                ok: true,
-                service: 'wecom-cloud-scheduler-kv',
-                hasKv: !!env.REMINDER_KV,
-                hasWebhookUrl: !!String(env.WECOM_WEBHOOK_URL || '').trim()
-            }, 200, false, corsHeaders);
+            // 根路徑僅回傳精簡健康訊號，不揭露系統架構、KV 或 Webhook 狀態
+            return jsonResponse({ ok: true }, 200, false, corsHeaders);
         }
 
         if (request.method !== 'POST') {
             return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405, false, corsHeaders);
+        }
+
+        if (!secretConfigured) {
+            return jsonResponse({ ok: false, error: 'Service misconfigured: API_SECRET is required' }, 503, false, corsHeaders);
+        }
+
+        const contentType = String(request.headers.get('Content-Type') || '').toLowerCase();
+        if (contentType && !contentType.includes('application/json')) {
+            return jsonResponse({ ok: false, error: 'Unsupported Media Type' }, 415, false, corsHeaders);
         }
 
         try {
@@ -140,32 +268,36 @@ export default {
                 return jsonResponse({ ok: false, error: 'Payload Too Large' }, 413, false, corsHeaders);
             }
             const body = JSON.parse(rawText || '{}');
+            if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                return jsonResponse({ ok: false, error: 'Invalid JSON payload' }, 400, false, corsHeaders);
+            }
 
-            // 1. 網頁自動同步班表與提醒設定到 Cloudflare KV（若設 API_SECRET 則需驗證）
+            // 1. 網頁自動同步班表與提醒設定到 Cloudflare KV（強制要求 API_SECRET 驗證）
             if (url.pathname === '/sync-reminders' || body?.action === 'sync') {
+                const authed = await isWorkerAuthorized(request, env, false);
                 if (!authed) {
                     return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, false, corsHeaders);
                 }
                 return await handleSyncReminders(env, body, corsHeaders);
             }
 
-            // 2. 直接發送訊息（若已啟用 REMINDER_KV 雲端排程，只允許「手動測試」，全面攔截任何舊版網頁自動發送）
+            // 2. 手動測試發送（先驗權，未授權一律回傳 401，不揭露 KV 啟用狀態）
+            const authedManual = await isWorkerAuthorized(request, env, true);
+            if (!authedManual) {
+                return jsonResponse({ errcode: 401, errmsg: 'unauthorized' }, 401, false, corsHeaders);
+            }
+
             const content = String(body?.content || '').trim();
-            const mentioned = Array.isArray(body?.mentioned_list)
-                ? body.mentioned_list.map(v => String(v || '').trim()).filter(Boolean).slice(0, 30)
-                : [];
-            const dedupeKey = String(body?.dedupeKey || '').trim();
-            const isManualTest = body?.manualTest === true || content.startsWith('🔔【測試提醒】');
+            const dedupeKey = String(body?.dedupeKey || '').trim().slice(0, 128);
+            const hasManualFlag = body?.manualTest === true;
+            const hasTestPrefix = content.startsWith(MANUAL_TEST_PREFIX);
 
             if (!content) {
                 return jsonResponse({ errcode: -1, errmsg: 'empty content' }, 400, false, corsHeaders);
             }
-            if (content.length > 1800) {
-                return jsonResponse({ errcode: -1, errmsg: 'content too long' }, 400, false, corsHeaders);
-            }
 
-            if (env.REMINDER_KV && !isManualTest) {
-                // 回傳 errcode: 0 讓未刷新的舊版分頁和平標記完成、不再重試，同時完全不轉發到企業微信
+            if (env.REMINDER_KV && !hasManualFlag) {
+                // 已啟用雲端排程時，全面攔截任何非手動測試的舊版客戶端發送
                 return jsonResponse({
                     errcode: 0,
                     errmsg: 'handled_by_cloud_cron',
@@ -173,12 +305,22 @@ export default {
                 }, 200, false, corsHeaders);
             }
 
-            if (!authed) {
-                return jsonResponse({ errcode: 401, errmsg: 'unauthorized' }, 401, false, corsHeaders);
+            if (hasManualFlag) {
+                // 手動測試強制要求具明確測試前綴、內容長度上限與防 @all 單人/少數人範圍保護
+                if (!hasTestPrefix) {
+                    return jsonResponse({ errcode: -1, errmsg: 'manual test must use test prefix' }, 400, false, corsHeaders);
+                }
+                if (content.length > 500) {
+                    return jsonResponse({ errcode: -1, errmsg: 'manual test content too long' }, 400, false, corsHeaders);
+                }
+                if (!(await checkManualTestRateLimit(request, env))) {
+                    return jsonResponse({ errcode: 429, errmsg: 'too_many_requests' }, 429, false, corsHeaders);
+                }
+            } else if (content.length > 1800) {
+                return jsonResponse({ errcode: -1, errmsg: 'content too long' }, 400, false, corsHeaders);
             }
-            if (isManualTest && !checkManualTestRateLimit(request)) {
-                return jsonResponse({ errcode: 429, errmsg: 'too_many_requests' }, 429, false, corsHeaders);
-            }
+
+            const mentioned = sanitizeMentionedList(body?.mentioned_list, hasManualFlag ? 5 : 30);
 
             if (dedupeKey) {
                 const sentMap = await readSentMap(env);
@@ -202,7 +344,8 @@ export default {
             const res = await sendToWecom(env, content, mentioned);
             return jsonResponse(res.data, res.status, false, corsHeaders);
         } catch (err) {
-            return jsonResponse({ errcode: -1, errmsg: String(err?.message || err) }, 500, false, corsHeaders);
+            console.error('[WeCom Worker] 請求處理異常：', err);
+            return jsonResponse({ errcode: -1, errmsg: 'bad_request' }, 400, false, corsHeaders);
         }
     },
 
@@ -216,7 +359,7 @@ function jsonResponse(payload, status = 200, pretty = false, corsHeaders = null)
         status,
         headers: {
             'Content-Type': 'application/json; charset=utf-8',
-            ...(corsHeaders || { ...BASE_CORS_HEADERS, 'Access-Control-Allow-Origin': '*' })
+            ...(corsHeaders || BASE_SECURITY_HEADERS)
         }
     });
 }
@@ -237,13 +380,30 @@ async function computeSha256Hex(str) {
 
 function pruneOldSchedules(rawSchedules) {
     const out = {};
-    if (!rawSchedules || typeof rawSchedules !== 'object') return out;
-    const yesterdayHk = new Date(Date.now() + 8 * 3600 * 1000 - 24 * 3600 * 1000);
+    if (!rawSchedules || typeof rawSchedules !== 'object' || Array.isArray(rawSchedules)) return out;
+    const nowHkMs = Date.now() + 8 * 3600 * 1000;
+    const yesterdayHk = new Date(nowHkMs - 24 * 3600 * 1000);
+    const maxFutureHk = new Date(nowHkMs + 60 * 24 * 3600 * 1000);
     const minDate = `${yesterdayHk.getUTCFullYear()}-${String(yesterdayHk.getUTCMonth() + 1).padStart(2, '0')}-${String(yesterdayHk.getUTCDate()).padStart(2, '0')}`;
+    const maxDate = `${maxFutureHk.getUTCFullYear()}-${String(maxFutureHk.getUTCMonth() + 1).padStart(2, '0')}-${String(maxFutureHk.getUTCDate()).padStart(2, '0')}`;
+    let dateCount = 0;
     for (const [dateKey, list] of Object.entries(rawSchedules)) {
-        if (/^\d{4}-\d{2}-\d{2}$/.test(dateKey) && dateKey >= minDate) {
-            out[dateKey] = list;
+        if (dateCount >= 31) break;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || dateKey < minDate || dateKey > maxDate) continue;
+        if (!Array.isArray(list)) continue;
+        const cleanList = [];
+        for (const item of list) {
+            if (cleanList.length >= 200) break;
+            if (!item || typeof item !== 'object') continue;
+            const name = String(item.name || '').trim().slice(0, 40);
+            const locationId = String(item.locationId || '').trim().slice(0, 32);
+            const start = normalizeTime(item.start);
+            const end = normalizeTime(item.end);
+            if (!name || !locationId || !start || !end) continue;
+            cleanList.push({ name, locationId, start, end });
         }
+        out[dateKey] = cleanList;
+        dateCount++;
     }
     return out;
 }
@@ -367,12 +527,14 @@ async function handleSyncReminders(env, body, corsHeaders = null) {
         }, 200, false, corsHeaders);
     }
 
-    const schedules = pruneOldSchedules(body?.schedules);
+    if (!body?.schedules || typeof body.schedules !== 'object' || Array.isArray(body.schedules)) {
+        return jsonResponse({ ok: false, error: 'Invalid schedules payload' }, 400, false, corsHeaders);
+    }
+
+    const schedules = pruneOldSchedules(body.schedules);
     const config = normalizeConfig(body?.config || {});
-    const rawSig = String(body?.signature || '').trim();
-    const signature = (rawSig && rawSig.length <= 128)
-        ? rawSig
-        : await computeSha256Hex(rawSig || JSON.stringify({ schedules, config }));
+    // 一律由伺服器端以清理後的正式資料重新計算 SHA-256 簽章，不信任客戶端自傳 signature
+    const signature = await computeSha256Hex(JSON.stringify({ schedules, config }));
 
     if (_lastSyncSig && _lastSyncSig === signature) {
         const sentMap = await readSentMap(env);
@@ -413,6 +575,7 @@ async function handleSyncReminders(env, body, corsHeaders = null) {
 // === 主排程邏輯（完全不讀取 Firebase） ===
 async function runCloudReminders(env, opts = {}) {
     const dryRun = !!opts.dryRun;
+    const redactPii = !!opts.redactPii;
     const hasWebhookUrl = !!String(env.WECOM_WEBHOOK_URL || '').trim();
     const hasKv = !!env.REMINDER_KV;
     const hkNow = getHkNowParts();
@@ -475,6 +638,7 @@ async function runCloudReminders(env, opts = {}) {
 
     const cfg = normalizeConfig(snap.config || {});
     const overrides = cfg.overrides || {};
+    const todaySentKeys = Object.keys(sentMap).filter(k => k.startsWith(today));
 
     diag.shifts = {
         rawTodayCount: rawTodayList.length,
@@ -483,8 +647,11 @@ async function runCloudReminders(env, opts = {}) {
         restEligibleCount: restShifts.length,
         customRulesCount: cfg.customReminders.length,
         overridesCount: Object.keys(overrides).length,
-        todaySentKeys: Object.keys(sentMap).filter(k => k.startsWith(today))
+        todaySentCount: todaySentKeys.length
     };
+    if (!redactPii) {
+        diag.shifts.todaySentKeys = todaySentKeys;
+    }
 
     const candidates = [];
 
@@ -495,7 +662,8 @@ async function runCloudReminders(env, opts = {}) {
         const ov = overrides[sentKey];
         const triggerMins = ov?.triggerTime ? parseTimeToMins(ov.triggerTime) : (s.sM - 10);
         if (!sentMap[sentKey] && !ov?.disabled && triggerMins >= curMins - 5) {
-            diag.upcomingNext.handover.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${s.name})`);
+            const labelName = redactPii ? maskStaffName(s.name) : s.name;
+            diag.upcomingNext.handover.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${labelName})`);
         }
         if (ov?.disabled) return;
         if (!isDueCronMinute(curMins, triggerMins)) return;
@@ -513,7 +681,8 @@ async function runCloudReminders(env, opts = {}) {
         const ov = overrides[sentKey];
         const triggerMins = ov?.triggerTime ? parseTimeToMins(ov.triggerTime) : (s.sM - 10);
         if (!sentMap[sentKey] && !ov?.disabled && triggerMins >= curMins - 5) {
-            diag.upcomingNext.rest.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${s.name})`);
+            const labelName = redactPii ? maskStaffName(s.name) : s.name;
+            diag.upcomingNext.rest.push(`${formatMinsToHHMM(triggerMins)} -> ${s.start} (${labelName})`);
         }
         if (ov?.disabled) return;
         if (!isDueCronMinute(curMins, triggerMins)) return;
@@ -533,7 +702,10 @@ async function runCloudReminders(env, opts = {}) {
             const activeTime = ov?.triggerTime || timeStr;
             const tm = parseTimeToMins(activeTime);
             if (!sentMap[sentKey] && !ov?.disabled && tm >= curMins - 5) {
-                diag.upcomingNext.custom.push(`${activeTime} (${String(cr.message || '').slice(0, 16)})`);
+                const labelText = redactPii
+                    ? `rule:${String(cr.id || 'custom').slice(0, 16)}`
+                    : String(cr.message || '').slice(0, 16);
+                diag.upcomingNext.custom.push(`${activeTime} (${labelText})`);
             }
             if (ov?.disabled) continue;
             if (!isDueCronMinute(curMins, tm)) continue;
@@ -705,13 +877,73 @@ function formatSlotTime(timeStr) {
 }
 
 function normalizeConfig(saved) {
+    const cleanUserIds = {};
+    if (saved?.userIds && typeof saved.userIds === 'object' && !Array.isArray(saved.userIds)) {
+        let count = 0;
+        for (const [k, v] of Object.entries(saved.userIds)) {
+            if (count >= 200) break;
+            const name = String(k || '').trim().slice(0, 40);
+            const uid = String(v || '').trim().replace(/^@+/, '');
+            if (!name || !uid || /^all$/i.test(uid) || !SAFE_USERID_RE.test(uid)) continue;
+            cleanUserIds[name] = uid;
+            count++;
+        }
+    }
+
+    const cleanCustomReminders = [];
+    if (Array.isArray(saved?.customReminders)) {
+        for (const raw of saved.customReminders) {
+            if (cleanCustomReminders.length >= 100) break;
+            if (!raw || typeof raw !== 'object') continue;
+            const mode = ['daily', 'once', 'interval'].includes(raw.mode) ? raw.mode : 'daily';
+            const weekdays = Array.isArray(raw.weekdays)
+                ? Array.from(new Set(raw.weekdays.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6)))
+                : [0, 1, 2, 3, 4, 5, 6];
+            cleanCustomReminders.push({
+                id: String(raw.id || '').trim().slice(0, 64),
+                enabled: raw.enabled !== false,
+                mode,
+                time: normalizeTime(raw.time),
+                endTime: normalizeTime(raw.endTime),
+                intervalMins: Math.max(5, Math.min(720, parseInt(raw.intervalMins, 10) || 60)),
+                date: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || '').trim()) ? String(raw.date).trim() : '',
+                weekdays,
+                loc: String(raw.loc || 'all').trim().slice(0, 32),
+                customLocName: String(raw.customLocName || '').trim().slice(0, 40),
+                autoIncludeOnDuty: raw.autoIncludeOnDuty !== false,
+                message: String(raw.message || '').trim().slice(0, 500)
+            });
+        }
+    }
+
+    const cleanOverrides = {};
+    if (saved?.overrides && typeof saved.overrides === 'object' && !Array.isArray(saved.overrides)) {
+        let count = 0;
+        for (const [k, v] of Object.entries(saved.overrides)) {
+            if (count >= 300) break;
+            const key = String(k || '').trim().slice(0, 100);
+            if (!key || !v || typeof v !== 'object') continue;
+            const entry = {};
+            if (v.disabled === true) entry.disabled = true;
+            const tt = normalizeTime(v.triggerTime);
+            if (tt) entry.triggerTime = tt;
+            if (typeof v.customContent === 'string' && v.customContent.trim()) {
+                entry.customContent = v.customContent.trim().slice(0, 1200);
+            }
+            if (Object.keys(entry).length > 0) {
+                cleanOverrides[key] = entry;
+                count++;
+            }
+        }
+    }
+
     return {
         showMentionLine: !!saved?.showMentionLine,
-        titlePrefix: saved?.titlePrefix !== undefined ? String(saved.titlePrefix) : '⏰【換崗位提醒',
-        customTitlePrefix: saved?.customTitlePrefix !== undefined ? String(saved.customTitlePrefix) : '🔔【崗位提醒',
-        userIds: (saved?.userIds && typeof saved.userIds === 'object') ? saved.userIds : {},
-        customReminders: Array.isArray(saved?.customReminders) ? saved.customReminders : [],
-        overrides: (saved?.overrides && typeof saved.overrides === 'object') ? saved.overrides : {}
+        titlePrefix: saved?.titlePrefix !== undefined ? String(saved.titlePrefix).trim().slice(0, 64) : '⏰【換崗位提醒',
+        customTitlePrefix: saved?.customTitlePrefix !== undefined ? String(saved.customTitlePrefix).trim().slice(0, 64) : '🔔【崗位提醒',
+        userIds: cleanUserIds,
+        customReminders: cleanCustomReminders,
+        overrides: cleanOverrides
     };
 }
 

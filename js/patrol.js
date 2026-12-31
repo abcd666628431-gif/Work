@@ -144,9 +144,32 @@ document.addEventListener('visibilitychange', () => {
         let patrolTempRecords = getLocal('work_cache_patrol_temp_records', {});
         window.activeTempKeypadPointId = 'p1';
 
+        // Fail-Closed 巡查與測溫權限守衛
+        const _canAccessPatrol = () => {
+            if (window.isAdminUnlocked?.()) return true;
+            const eff = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
+                ? window.getEffectiveTabVisibilityForCurrentUser()
+                : null;
+            return !!(eff && eff.patrol === true);
+        };
+
+        const _requirePatrolAccess = (silent = false) => {
+            if (_canAccessPatrol()) return true;
+            if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
+            return false;
+        };
+
+        const _isPatrolHistoricalDate = (dateKey) => {
+            const dk = String(dateKey || '').trim();
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(dk)) return false;
+            return dk < getTodayDateStr();
+        };
+
         window._pendingTempFields = getLocal('work_pending_temp_fields', {});
         const savePendingTempFields = () => safeSetLocal('work_pending_temp_fields', window._pendingTempFields);
         window.syncTempSlotFieldToCloud = async (dateKey, slotKey, fieldPayload) => {
+            if (!_canAccessPatrol()) return false;
+            if (_isPatrolHistoricalDate(dateKey) && !window.isAdminUnlocked?.()) return false;
             const queueKey = `${dateKey}||${slotKey}`;
             window._pendingTempFields[queueKey] = {
                 ...(window._pendingTempFields[queueKey] || {}),
@@ -206,6 +229,11 @@ const cloudPayload = { ...fieldPayload };
 
         window.selectTempPointTarget = (pointId, e) => {
             if (e && e.stopPropagation) e.stopPropagation();
+            if (!_requirePatrolAccess()) return;
+            const checkDate = currentPatrolDate || getTodayDateStr();
+            if (_isPatrolHistoricalDate(checkDate) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往歷史日期的測溫紀錄僅限管理員修改', true);
+            }
             window._keypadOpenedAt = Date.now();
             window.activeTempKeypadPointId = pointId;
 
@@ -318,6 +346,11 @@ const cloudPayload = { ...fieldPayload };
 
         window._tempCloudSyncTimers = window._tempCloudSyncTimers || {};
         window.onTempKeypadPress = (key) => {
+            if (!_requirePatrolAccess()) return;
+            const checkDate = currentPatrolDate || getTodayDateStr();
+            if (_isPatrolHistoricalDate(checkDate) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往歷史日期的測溫紀錄僅限管理員修改', true);
+            }
             const nowTs = Date.now();
             window._lastTempInputTime = nowTs;
 
@@ -403,6 +436,11 @@ const syncVal = val;
         };
 
         window.setPointTempRecorder = (val) => {
+            if (!_requirePatrolAccess()) return;
+            const checkDate = currentPatrolDate || getTodayDateStr();
+            if (_isPatrolHistoricalDate(checkDate) && !window.isAdminUnlocked?.()) {
+                return window.showToast?.('🔒 過往歷史日期的測溫紀錄僅限管理員修改', true);
+            }
             const nowTs = Date.now();
             window._lastTempInputTime = nowTs;
             const date = currentPatrolDate || getTodayDateStr();
@@ -452,6 +490,7 @@ const syncVal = val;
         };
 
         window.openTempModal = () => {
+            if (!_requirePatrolAccess()) return;
             window.ensureTempModalsMounted();
             const modal = $('tempStatsModal');
             if (!modal) return;
@@ -720,6 +759,7 @@ if ('speechSynthesis' in window) {
         };
 
 window.autoSyncClosedStallsToPatrol = async (silent = true, skipRender = false) => {
+    if (!_canAccessPatrol()) return;
     const todayStr = getTodayDateStr();
     const isHistoricalDate = currentPatrolDate < todayStr;
 
@@ -790,7 +830,7 @@ const sNumMatch = sId.match(/^(?:1-|[RJ]-?)?0*(\d+)/i);
     const affectedStallSlots = [];
     const syncTs = Date.now();
 
-    if (!isHistoricalDate && window._galleryCloudLoaded) {
+    if (!isHistoricalDate && window._galleryCloudLoaded && !window._galleryLastSnapshotFromCache) {
         Object.keys(dayRecords).forEach(stallKey => {
             PATROL_TIME_SLOTS.forEach(slotKey => {
                 const reasonKey = `${slotKey}_reason`;
@@ -917,6 +957,10 @@ window.resumePatrolUploadQueue = async (showOnlineToast = false) => {
                 const dateRef = cfgDoc(`patrol_history_${dKey}`);
 
                 if (stalls._CLEAR_ALL_DAY_) {
+                    if (!window.isAdminUnlocked?.()) {
+                        delete window._patrolPendingQueue?.[dKey]?._CLEAR_ALL_DAY_;
+                        return;
+                    }
                     const hasNewerStallEdits = Object.keys(stalls).some(k => k !== '_CLEAR_ALL_DAY_');
                     batch.set(dateRef, { [dKey]: {}, _clearedAt: stalls._CLEAR_ALL_DAY_.ts }, { merge: false });
                     batchCount++;
@@ -1020,8 +1064,20 @@ window._lastPatrolTapKey = '';
 window._lastPatrolTapTime = 0;
 
 window.setPatrolStatus = (stall, status, slot) => {
+    if (!_requirePatrolAccess()) return;
+    if (_isPatrolHistoricalDate(currentPatrolDate) && !window.isAdminUnlocked?.()) {
+        return window.showToast?.('🔒 過往歷史日期的巡查紀錄僅限管理員修改', true);
+    }
     const targetSlot = slot || patrolSlot;
     const key = window.getPatrolKey(stall);
+
+    const existingRec = patrolHistoryStore?.[currentPatrolDate]?.[key];
+    const existingLocked = !!existingRec?.[`${targetSlot}_locked`];
+    const existingUser = String(existingRec?.[`${targetSlot}_user`] || '').trim();
+    const curUserStr = String((typeof sysUserName !== 'undefined' ? sysUserName : '') || '').trim();
+    if (existingLocked && existingUser && curUserStr && existingUser !== curUserStr && !window.isAdminUnlocked?.()) {
+        return window.showToast?.(`🔒 此紀錄已由「${existingUser}」鎖定，僅限管理員修改`, true);
+    }
 
     const nowMs = Date.now();
     const tapId = `${currentPatrolDate}_${key}_${targetSlot}_${status}`;
@@ -1166,6 +1222,7 @@ patrolState = patrolHistoryStore[currentPatrolDate] || {};
         };
 
         window.setPatrolDate = (dateKey) => {
+            if (!_requirePatrolAccess()) return;
             currentPatrolDate = dateKey;
             if (window.listenPatrolDateDoc) {
                 window.listenPatrolDateDoc(dateKey);
@@ -1221,7 +1278,23 @@ patrolState = patrolHistoryStore[currentPatrolDate] || {};
 
 window.clearTodayPatrolData = (e) => {
     if (e) e.stopPropagation();
+    if (!_requirePatrolAccess()) return;
     const targetDate = currentPatrolDate || getTodayDateStr();
+    if (_isPatrolHistoricalDate(targetDate)) {
+        return window.showToast?.('🔒 嚴禁清空過往歷史巡查紀錄', true);
+    }
+    if (!window.isAdminUnlocked?.()) {
+        if (typeof window.openAdminAuthModal === 'function') {
+            window.openAdminAuthModal({
+                title: '管理員驗證（清除當日全部巡查紀錄）',
+                forcePrompt: true,
+                onSuccess: () => window.clearTodayPatrolData()
+            });
+        } else {
+            window.showToast?.('🔒 清空當日巡查紀錄僅限管理員操作', true);
+        }
+        return;
+    }
     const ok = confirm(`確定要清除【${targetDate}】全部剔檔記錄？\n此操作會同步到雲端，且無法復原。`);
     if (!ok) return;
 
@@ -1505,6 +1578,7 @@ const slotBar = $('patrol-slot-0')?.parentElement;
         };
 
 window.jumpToPatrolStall = (targetFloor, targetId) => {
+            if (!_requirePatrolAccess()) return;
             window.closePatrolFilledList();
             window.selectPatrolSearchResult(targetFloor, targetId);
         };
@@ -1522,6 +1596,7 @@ const PATROL_OWNER_EMPTY_SVG = `
         };
 
         window.openPatrolOwnerPhotoModal = (stallKey) => {
+            if (!_requirePatrolAccess()) return;
             const key = String(stallKey || '').toUpperCase();
             if (!key) return;
             const stall = (window.getPatrolStalls ? window.getPatrolStalls().find(s => s.id === key) : null)
@@ -1577,13 +1652,14 @@ const PATROL_OWNER_EMPTY_SVG = `
                     </div>
                     <div class="p-4 flex flex-col items-center">
                         ${previewHtml}
+                        ${window.isAdminUnlocked?.() ? `
                         <div class="w-full mt-4 flex items-center gap-2">
                             <label class="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black text-center cursor-pointer shadow-xs active:scale-95 transition-all">
                                 ${photoUrl ? '拍照／更換頭像' : '拍照／上傳頭像'}
                                 <input type="file" accept="image/*" class="hidden" onchange="window.handleUploadStallOwnerPhoto('${safeKeyJs}', this)">
                             </label>
                             ${photoUrl ? `<button type="button" onclick="window.deleteStallOwnerPhoto('${safeKeyJs}')" class="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-black active:scale-95 transition-all shrink-0">移除</button>` : ''}
-                        </div>
+                        </div>` : `<div class="w-full mt-3 text-center text-[11px] font-bold text-slate-400">僅供檢視（變更檔主照片需管理員權限）</div>`}
                     </div>
                 </div>
             </div>`;
@@ -1951,6 +2027,7 @@ window.renderPatrolSearchResults = (queryStr, immediate = false) => {
         };
 
         window.selectPatrolSearchResult = (targetFloor, targetId) => {
+            if (!_requirePatrolAccess()) return;
             window.closePatrolSearchModal();
 
             let floorChanged = false;
@@ -1977,6 +2054,7 @@ window.renderPatrolSearchResults = (queryStr, immediate = false) => {
         };
 
 window.exportSingleDayPatrolExcel = async (targetDate) => {
+            if (!_requirePatrolAccess()) return;
             try { await window.ensureXlsxLoaded(); } catch (e) { return window.showToast(e.message, true); }
             const dateStr = targetDate || currentPatrolDate || getTodayDateStr();
             const currentRecords = patrolHistoryStore[dateStr] || {};
@@ -2062,6 +2140,7 @@ tempRows.push([
         };
 
 window.exportMonthlyPatrolExcel = async (yearNum, monthNum) => {
+            if (!_requirePatrolAccess()) return;
             try { await window.ensureXlsxLoaded(); } catch (e) { return window.showToast(e.message, true); }
             const yStr = String(yearNum);
             const mStr = pad(monthNum);
@@ -2299,6 +2378,7 @@ const excelStartRow = startRowIdx + 1;
         };
 
         window.exportPatrolExcelCSV = () => {
+            if (!_requirePatrolAccess()) return;
             document.getElementById('patrolExportModal')?.remove();
             const baseDate = currentPatrolDate || getTodayDateStr();
             const [initY, initM] = baseDate.split('-').map(Number);

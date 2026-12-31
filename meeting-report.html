@@ -277,7 +277,7 @@
               <select id="cs_inquiry_select" onchange="window.pickInquiryOption(this.value)" class="border border-slate-300 rounded-md px-1.5 py-0.5 text-xs bg-white text-slate-800">
                 <option value="">選單新增框...</option>
               </select>
-              <button type="button" onclick="window.openInquiryOptionsManager()" class="text-xs px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300" title="手動新增或刪除選單選項">管理選項</button>
+              <button type="button" id="btn-manage-inquiry-opts" onclick="window.openInquiryOptionsManager()" class="hidden text-xs px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300" title="手動新增或刪除選單選項">管理選項</button>
             </span>
             <div id="cs_inquiry_boxes" class="w-full flex flex-col items-start gap-1 pl-4 pt-1"></div>
           </div>
@@ -535,8 +535,64 @@
   </div>
 
   <script>
+    // === 沙盒隔離與授權狀態：禁止獨立直開網址讀取快取，僅接受已驗證父頁透過安全權杖同步之記憶體資料 ===
+    const _isEmbeddedInParent = !!(window.parent && window.parent !== window);
+    let _parentSessionToken = '';
+    let _trustedParentOrigin = '';
+    let _meetingAuthed = false;
+    let _meetingPerms = { canEdit: false, canDelete: false, canManageOptions: false, canExport: false };
+    let _memReports = {};
+    let _memArchiveIndex = [];
+    let _memInquiryOptions = null;
+
     function getParentTargetOrigin() {
+      if (_trustedParentOrigin && _trustedParentOrigin !== 'null') return _trustedParentOrigin;
       return (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+    }
+
+    function _renderLockedOverlay(title, desc) {
+      if (document.getElementById('meetingLockedOverlay')) return;
+      const ov = document.createElement('div');
+      ov.id = 'meetingLockedOverlay';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#f1f5f9;display:flex;align-items:center;justify-content:center;padding:24px;';
+      ov.innerHTML =
+        '<div style="background:#fff;border:1px solid #cbd5e1;border-radius:16px;padding:24px;max-width:360px;width:100%;text-align:center;box-shadow:0 10px 30px rgba(15,23,42,0.08);">' +
+          '<div style="font-size:32px;margin-bottom:8px;">🔒</div>' +
+          '<div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:8px;">' + title + '</div>' +
+          '<div style="font-size:13px;color:#475569;line-height:1.6;">' + desc + '</div>' +
+        '</div>';
+      document.body.appendChild(ov);
+    }
+
+    function _applyMeetingPermissionsUI() {
+      const canEdit = _meetingAuthed && !!_meetingPerms.canEdit;
+      const canDelete = _meetingAuthed && !!_meetingPerms.canDelete;
+      const canManageOptions = _meetingAuthed && !!_meetingPerms.canManageOptions;
+      const canExport = _meetingAuthed && !!_meetingPerms.canExport;
+
+      document.querySelectorAll('.expand-input').forEach(function(el) {
+        if (el.id === 'meta_year' || el.id === 'meta_month' || el.id === 'meta_day') return;
+        el.setAttribute('contenteditable', canEdit ? 'true' : 'false');
+      });
+      const clearBtn = document.getElementById('btn-clear');
+      if (clearBtn) clearBtn.style.display = canEdit ? '' : 'none';
+      const exportBtn = document.getElementById('btn-backup-export');
+      if (exportBtn) exportBtn.style.display = canExport ? '' : 'none';
+      const manageOptBtn = document.getElementById('btn-manage-inquiry-opts');
+      if (manageOptBtn) manageOptBtn.classList.toggle('hidden', !canManageOptions);
+      const sel = document.getElementById('cs_inquiry_select');
+      if (sel) sel.disabled = !canEdit;
+    }
+
+    function _postToParent(payload) {
+      if (!_isEmbeddedInParent || !_meetingAuthed || !_parentSessionToken) return false;
+      try {
+        window.parent.postMessage(Object.assign({}, payload, { token: _parentSessionToken }), getParentTargetOrigin());
+        return true;
+      } catch (e) {
+        console.error('傳送訊息至父頁失敗:', e);
+        return false;
+      }
     }
 
     function getTodayRealParts() {
@@ -845,26 +901,8 @@ box.innerHTML = html;
       statusEl.textContent = '已於 ' + String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0') + ':' + String(now.getSeconds()).padStart(2, '0') + ' 自動保存';
     }
 
-function getArchiveIndex() {
-      const raw = localStorage.getItem('market_reports_index');
-      if (!raw) return [];
-      try {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {
-        console.error('索引解析失敗，啟動容錯保護防止覆寫空陣列', e);
-      }
-      const recovered = [];
-      try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.indexOf('market_report_') === 0 && k !== 'market_reports_index' && k !== 'market_reports_all_data') {
-            const dk = k.replace('market_report_', '');
-if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dk)) recovered.push(dk);
-          }
-        }
-      } catch (e) {}
-      return recovered.sort(function(a, b) { return b.localeCompare(a); });
+    function getArchiveIndex() {
+      return Array.isArray(_memArchiveIndex) ? _memArchiveIndex.slice() : [];
     }
 
     function updateHistoryCountBadge() {
@@ -896,17 +934,10 @@ if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dk)) recovered.push(dk);
       const timestamp = isInheritedDraft ? new Date(0).toISOString() : new Date().toISOString();
       const reportObject = { dateKey: dateKey, updatedAt: timestamp, data: data, tags: activeTags, boxes: openBoxes };
 
-try {
-        localStorage.setItem('market_report_' + dateKey, JSON.stringify(reportObject));
-        let index = getArchiveIndex();
-        if (!index.includes(dateKey)) {
-          index.push(dateKey);
-          index.sort(function(a, b) { return b.localeCompare(a); });
-          localStorage.setItem('market_reports_index', JSON.stringify(index));
-        }
-      } catch(e) {
-        console.error('本機儲存匯報失敗:', dateKey, e);
-        showToast('⚠️ 本機儲存空間不足，請匯出備份');
+      _memReports[dateKey] = reportObject;
+      if (!_memArchiveIndex.includes(dateKey)) {
+        _memArchiveIndex.push(dateKey);
+        _memArchiveIndex.sort(function(a, b) { return b.localeCompare(a); });
       }
 
       updateHistoryCountBadge();
@@ -920,23 +951,24 @@ try {
       }
       if (hasUnsavedLocalEdit) {
         hasUnsavedLocalEdit = false;
-        pendingCloudPayload = buildAndSaveLocalReport(false);
-        updateSaveStatusIndicator();
+        if (_meetingAuthed && _meetingPerms.canEdit) {
+          pendingCloudPayload = buildAndSaveLocalReport(false);
+          updateSaveStatusIndicator();
+        }
       }
       if (autoSaveTimer) {
         clearTimeout(autoSaveTimer);
         autoSaveTimer = null;
       }
-      if (pendingCloudPayload) {
-        try {
-          window.parent.postMessage({
-            type: 'SAVE_MEETING_REPORT',
-            dateKey: pendingCloudPayload.dateKey,
-            report: pendingCloudPayload.report
-          }, getParentTargetOrigin());
+      if (pendingCloudPayload && _meetingAuthed && _meetingPerms.canEdit) {
+        const ok = _postToParent({
+          type: 'SAVE_MEETING_REPORT',
+          dateKey: pendingCloudPayload.dateKey,
+          report: pendingCloudPayload.report
+        });
+        if (ok) {
           pendingCloudPayload = null;
-        } catch(e) {
-          console.error('傳送雲端儲存訊息失敗:', e);
+        } else {
           showToast('⚠️ 雲端同步通知失敗，請稍後重試');
         }
       }
@@ -949,6 +981,7 @@ try {
     });
 
     function saveCurrentDayReport() {
+      if (!_meetingAuthed || !_meetingPerms.canEdit) return;
       lastUserEditTime = Date.now();
       hasUnsavedLocalEdit = true;
 
@@ -1020,56 +1053,75 @@ try {
     });
 
     window.addEventListener('message', function(event) {
-      if (window.parent && window.parent !== window && event.source !== window.parent) return;
-      const curOrigin = window.location.origin;
-      if (curOrigin && curOrigin !== 'null' && event.origin && event.origin !== curOrigin) return;
+      // 安全防護：強制要求內嵌於父框架且訊息來源必須精確等於 window.parent
+      if (!_isEmbeddedInParent || event.source !== window.parent) return;
+      if (_trustedParentOrigin && event.origin && event.origin !== _trustedParentOrigin) return;
 
       if (event.data?.type === 'FLUSH_MEETING_REPORT') {
+        if (!_parentSessionToken || event.data?.token !== _parentSessionToken) return;
         flushPendingCloudSave();
         return;
       }
       if (event.data?.type !== 'SYNC_MEETING_REPORTS') return;
-      if (Array.isArray(event.data.inquiryOptions)) {
-        try {
-          const nextOptsJson = JSON.stringify(event.data.inquiryOptions);
-          if (localStorage.getItem('report_cs_inquiry_options_v1') !== nextOptsJson) {
-            localStorage.setItem('report_cs_inquiry_options_v1', nextOptsJson);
-            if (typeof window.renderInquirySelect === 'function') window.renderInquirySelect();
-            if (document.getElementById('inquiryOptModal') && typeof window.renderInquiryOptionsList === 'function') {
-              window.renderInquiryOptionsList();
-            }
-          }
-        } catch(e) {}
+      if (!event.data.token || typeof event.data.token !== 'string') return;
+      if (_parentSessionToken && event.data.token !== _parentSessionToken) return;
+
+      _parentSessionToken = event.data.token;
+      if (event.origin && event.origin !== 'null') {
+        _trustedParentOrigin = event.origin;
+      } else if (event.data.parentOrigin && event.data.parentOrigin !== 'null') {
+        _trustedParentOrigin = String(event.data.parentOrigin);
       }
-      const reports = event.data.reports || {};
+      if (event.data.permissions && typeof event.data.permissions === 'object') {
+        _meetingPerms = {
+          canEdit: !!event.data.permissions.canEdit,
+          canDelete: !!event.data.permissions.canDelete,
+          canManageOptions: !!event.data.permissions.canManageOptions,
+          canExport: !!event.data.permissions.canExport
+        };
+      }
+      _meetingAuthed = true;
+      document.getElementById('meetingLockedOverlay')?.remove();
+      _applyMeetingPermissionsUI();
+
+      if (Array.isArray(event.data.inquiryOptions)) {
+        const nextOptsJson = JSON.stringify(event.data.inquiryOptions);
+        if (JSON.stringify(_memInquiryOptions || []) !== nextOptsJson) {
+          _memInquiryOptions = event.data.inquiryOptions.slice();
+          if (typeof window.renderInquirySelect === 'function') window.renderInquirySelect();
+          if (document.getElementById('inquiryOptModal') && typeof window.renderInquiryOptionsList === 'function') {
+            window.renderInquiryOptionsList();
+          }
+        }
+      }
+      const reports = (event.data.reports && typeof event.data.reports === 'object') ? event.data.reports : {};
       const currentEditingKey = getCurrentDateKey();
       const isUserTyping = (Date.now() - lastUserEditTime < 1500);
       let currentRemoteOlderThanLocal = false;
 
       try {
-        let index = [];
-        try { index = JSON.parse(localStorage.getItem('market_reports_index') || '[]'); } catch(e) {}
+        const nextIdx = _memArchiveIndex.slice();
         Object.keys(reports).forEach(function(k) {
-          if (!index.includes(k)) index.push(k);
+          if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(k) && !nextIdx.includes(k)) nextIdx.push(k);
         });
-        index.sort(function(a, b) { return b.localeCompare(a); });
-        localStorage.setItem('market_reports_index', JSON.stringify(index));
+        nextIdx.sort(function(a, b) { return b.localeCompare(a); });
+        _memArchiveIndex = nextIdx;
 
         Object.keys(reports).forEach(function(k) {
+          if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(k)) return;
           if (k === currentEditingKey && isUserTyping) {
             return;
           }
           const remote = reports[k];
           if (remote && remote.data) {
-            let existingLocal = null;
-            try { existingLocal = JSON.parse(localStorage.getItem('market_report_' + k) || 'null'); } catch(e) {}
+            const existingLocal = _memReports[k] || null;
             const rTime = remote.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
             const lTime = existingLocal?.updatedAt ? new Date(existingLocal.updatedAt).getTime() : 0;
             if (existingLocal && rTime < lTime) {
               if (k === currentEditingKey) currentRemoteOlderThanLocal = true;
               return;
             }
-            localStorage.setItem('market_report_' + k, JSON.stringify(remote));
+            _memReports[k] = remote;
           }
         });
       } catch(e) {}
@@ -1080,11 +1132,9 @@ try {
       }
 
       const currentKey = getCurrentDateKey();
-      const currentReport = reports[currentKey];
+      const currentReport = _memReports[currentKey];
       if (!currentReport || !currentReport.data) {
-        if (!localStorage.getItem('market_report_' + currentKey)) {
-          loadReportByDate(currentKey);
-        }
+        loadReportByDate(currentKey);
         updateHistoryCountBadge();
         return;
       }
@@ -1136,14 +1186,18 @@ try {
 
       updateBracketStates();
       syncAllRowsMultiBoxes();
+      _applyMeetingPermissionsUI();
       updateHistoryCountBadge();
     });
 
-    try {
-      window.parent.postMessage({ type: 'REQUEST_MEETING_REPORTS' }, getParentTargetOrigin());
-    } catch(e) {}
+    if (_isEmbeddedInParent) {
+      try {
+        window.parent.postMessage({ type: 'REQUEST_MEETING_REPORTS' }, getParentTargetOrigin());
+      } catch(e) {}
+    }
 
     function loadReportByDate(targetDateKey) {
+      if (!_meetingAuthed) return;
       flushPendingCloudSave();
 
       const parts = targetDateKey.split('-');
@@ -1152,42 +1206,22 @@ try {
         updateTextColor(metaYear); updateTextColor(metaMonth); updateTextColor(metaDay);
       }
 
-      let savedRaw = localStorage.getItem('market_report_' + targetDateKey);
+      let report = _memReports[targetDateKey] || null;
       let isInherited = false;
 
-      if (!savedRaw) {
-        let index = getArchiveIndex();
-        try {
-          for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (k && k.startsWith('market_report_')) {
-              const dk = k.replace('market_report_', '');
-if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dk) && !index.includes(dk)) index.push(dk);
-            }
-          }
-        } catch(e) {}
-        index = index.filter(function(k) { return k < targetDateKey; }).sort(function(a, b) { return b.localeCompare(a); });
-        const prevDateKey = index[0];
-        if (prevDateKey) {
-          const prevRaw = localStorage.getItem('market_report_' + prevDateKey);
-          if (prevRaw) {
-            savedRaw = prevRaw;
-            isInherited = true;
-          }
+      if (!report) {
+        const prevIndex = getArchiveIndex().filter(function(k) { return k < targetDateKey; }).sort(function(a, b) { return b.localeCompare(a); });
+        const prevDateKey = prevIndex[0];
+        if (prevDateKey && _memReports[prevDateKey]) {
+          report = _memReports[prevDateKey];
+          isInherited = true;
         }
       }
 
-if (savedRaw) {
-        let report = null;
-        try {
-          report = JSON.parse(savedRaw);
-          if (!report || typeof report !== 'object' || !report.data) {
-            throw new Error('存檔結構損毀');
-          }
-        } catch (e) {
-          console.error('匯報資料損毀，拒絕清空以防空白覆蓋', e);
+      if (report) {
+        if (typeof report !== 'object' || !report.data) {
           showToast('⚠️ 讀取歷史匯報失敗，已終止載入防止覆蓋');
-          return; // 根源阻斷：直接退出，嚴禁呼叫 resetFieldsWithoutDate()
+          return;
         }
 
         window._reportMultiStore = {};
@@ -1379,12 +1413,11 @@ updateBracketStates();
       const currentKey = getCurrentDateKey();
       const listFrag = document.createDocumentFragment();
       index.forEach(function(dateKey) {
-let summary = '無內容';
+        let summary = '無內容';
         try {
-          const raw = localStorage.getItem('market_report_' + dateKey);
-          if (raw) {
-            const obj = JSON.parse(raw);
-            const dObj = obj?.data || {};
+          const obj = _memReports[dateKey];
+          if (obj && obj.data) {
+            const dObj = obj.data;
             summary = '保安事件: ' + (dObj.sec_cases || '無') + ' | 清潔問題: ' + (dObj.clean_cases || '無') + ' | 報修: ' + (dObj.rep_comp_total || '無');
           }
         } catch(e) {
@@ -1394,11 +1427,16 @@ let summary = '無內容';
 
         const item = document.createElement('div');
         const isCurrent = (dateKey === currentKey);
-item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 transition-all ' + (
+        item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 transition-all ' + (
           isCurrent ? 'bg-blue-50/80 border-blue-300' : 'bg-white border-slate-200 hover:border-blue-300'
         );
         const safeDateKey = escInquiryHtml(dateKey);
         const safeSummary = escInquiryHtml(summary || '');
+        const delBtnHtml = _meetingPerms.canDelete
+          ? '<button class="btn-del-record p-1 text-slate-400 hover:text-rose-600 transition-colors" title="刪除此日記錄（管理員）" data-date="' + safeDateKey + '">' +
+              '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>' +
+            '</button>'
+          : '';
         item.innerHTML = '<div class="flex-1 min-w-0">' +
           '<div class="flex items-center gap-2">' +
             '<span class="font-bold text-black">' + safeDateKey + '</span>' +
@@ -1407,10 +1445,8 @@ item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 
           '<div class="text-xs text-slate-500 truncate mt-0.5">' + safeSummary + '</div>' +
         '</div>' +
         '<div class="flex items-center gap-1.5 shrink-0">' +
-          '<button class="btn-load-record px-2.5 py-1 text-xs bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors" data-date="' + safeDateKey + '">查看/編輯</button>' +
-          '<button class="btn-del-record p-1 text-slate-400 hover:text-rose-600 transition-colors" title="刪除此日記錄" data-date="' + safeDateKey + '">' +
-            '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>' +
-          '</button>' +
+          '<button class="btn-load-record px-2.5 py-1 text-xs bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors" data-date="' + safeDateKey + '">' + (_meetingPerms.canEdit ? '查看/編輯' : '檢視') + '</button>' +
+          delBtnHtml +
         '</div>';
         listFrag.appendChild(item);
       });
@@ -1425,8 +1461,12 @@ item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 
 
       historyList.querySelectorAll('.btn-del-record').forEach(function(btn) {
         btn.addEventListener('click', function() {
+          if (!_meetingAuthed || !_meetingPerms.canDelete) {
+            showToast('🔒 刪除歷史開會記錄需先解鎖管理員模式');
+            return;
+          }
           const d = btn.getAttribute('data-date');
-          if (!d) return;
+          if (!d || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(d)) return;
           showMeetingConfirm('刪除匯報記錄', '確定要刪除 ' + d + ' 的匯報記錄嗎？', function() {
             if (pendingCloudPayload && pendingCloudPayload.dateKey === d) {
               pendingCloudPayload = null;
@@ -1436,18 +1476,14 @@ item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 
               autoSaveTimer = null;
             }
 
-            localStorage.removeItem('market_report_' + d);
-            let idx = getArchiveIndex().filter(function(item) { return item !== d; });
-            localStorage.setItem('market_reports_index', JSON.stringify(idx));
+            delete _memReports[d];
+            _memArchiveIndex = _memArchiveIndex.filter(function(item) { return item !== d; });
             if (d === getCurrentDateKey()) {
               resetFieldsWithoutDate();
               updateBracketStates();
             }
-            try {
-              window.parent.postMessage({ type: 'DELETE_MEETING_REPORT', dateKey: d }, getParentTargetOrigin());
-            } catch(e) {
-              console.error('通知刪除雲端匯報失敗:', e);
-              showToast('⚠️ 本機已刪除，雲端通知失敗');
+            if (!_postToParent({ type: 'DELETE_MEETING_REPORT', dateKey: d })) {
+              showToast('⚠️ 刪除雲端通知失敗');
             }
             renderHistoryModal();
             updateHistoryCountBadge();
@@ -1458,6 +1494,7 @@ item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 
     }
 
     document.getElementById('btn-open-history').addEventListener('click', () => {
+      if (!_meetingAuthed) return;
       renderHistoryModal();
       historyModal.classList.remove('hidden');
     });
@@ -1471,17 +1508,15 @@ item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 
     });
 
     document.getElementById('btn-backup-export').addEventListener('click', () => {
+      if (!_meetingAuthed || !_meetingPerms.canExport) {
+        showToast('🔒 匯出全部歷史匯報需具備管理員或資料備份權限');
+        return;
+      }
       try {
         const index = getArchiveIndex();
         const allReports = {};
         index.forEach(k => {
-          const raw = localStorage.getItem('market_report_' + k);
-          if (!raw) return;
-          try {
-            allReports[k] = JSON.parse(raw);
-          } catch (e) {
-            console.error('備份略過損毀紀錄:', k, e);
-          }
+          if (_memReports[k]) allReports[k] = _memReports[k];
         });
         const blob = new Blob([JSON.stringify(allReports, null, 2)], { type: 'application/json;charset=utf-8' });
         const blobUrl = URL.createObjectURL(blob);
@@ -1518,6 +1553,10 @@ item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 
 
     pickTags.forEach(tag => {
       tag.addEventListener('click', () => {
+        if (!_meetingAuthed || !_meetingPerms.canEdit) {
+          showToast('🔒 目前為唯讀檢視模式');
+          return;
+        }
         tag.classList.toggle('selected');
         updateBracketStates();
         saveCurrentDayReport();
@@ -1525,7 +1564,18 @@ item.className = 'p-3 rounded-xl border flex items-center justify-between gap-2 
     });
 
     document.getElementById('btn-clear').addEventListener('click', () => {
-      showMeetingConfirm('重設清空', '確定要重設清空「' + getCurrentDateKey() + '」目前的填寫內容嗎？', () => {
+      if (!_meetingAuthed || !_meetingPerms.canEdit) {
+        showToast('🔒 目前為唯讀檢視模式');
+        return;
+      }
+      const tp = getTodayRealParts();
+      const todayKey = tp.y + '-' + tp.m + '-' + tp.day;
+      const curKey = getCurrentDateKey();
+      if (curKey !== todayKey && !_meetingPerms.canDelete) {
+        showToast('🔒 清空歷史日期匯報需先解鎖管理員模式');
+        return;
+      }
+      showMeetingConfirm('重設清空', '確定要重設清空「' + curKey + '」目前的填寫內容嗎？', () => {
         resetFieldsWithoutDate();
         saveCurrentDayReport();
         updateBracketStates();
@@ -1546,33 +1596,19 @@ var INQUIRY_OPTS_KEY = 'report_cs_inquiry_options_v1';
     }
 
     window.getInquiryOptions = function() {
-      try {
-        var raw = JSON.parse(localStorage.getItem(INQUIRY_OPTS_KEY) || 'null');
-        return Array.isArray(raw) ? raw : DEFAULT_INQUIRY_OPTS.slice();
-      } catch (e) {
-        console.error('讀取諮詢協助選項失敗:', e);
-        return DEFAULT_INQUIRY_OPTS.slice();
-      }
+      return Array.isArray(_memInquiryOptions) ? _memInquiryOptions.slice() : DEFAULT_INQUIRY_OPTS.slice();
     };
 
     window.saveInquiryOptions = function(opts, skipCloud) {
-      var cleaned = Array.from(new Set((opts || []).map(function(s) { return String(s || '').trim(); }).filter(Boolean)));
-      try {
-        localStorage.setItem(INQUIRY_OPTS_KEY, JSON.stringify(cleaned));
-      } catch (e) {
-        console.error('儲存諮詢協助選項失敗:', e);
-        showToast('⚠️ 無法儲存選單選項');
+      if (!_meetingAuthed || !_meetingPerms.canManageOptions) {
+        showToast('🔒 管理共用諮詢選項需具備主管或管理員權限');
+        return;
       }
+      var cleaned = Array.from(new Set((opts || []).map(function(s) { return String(s || '').trim().slice(0, 40); }).filter(Boolean))).slice(0, 50);
+      _memInquiryOptions = cleaned;
       window.renderInquirySelect();
-      if (!skipCloud && window.parent && window.parent !== window) {
-        try {
-          window.parent.postMessage({
-            type: 'SAVE_INQUIRY_OPTIONS',
-            options: cleaned
-          }, getParentTargetOrigin());
-        } catch (e) {
-          console.error('同步諮詢協助選項至雲端失敗:', e);
-        }
+      if (!skipCloud) {
+        _postToParent({ type: 'SAVE_INQUIRY_OPTIONS', options: cleaned });
       }
     };
 
@@ -1696,10 +1732,14 @@ window.recalcInquiryTotal = function() {
     };
 
     window.addInquiryOption = function() {
+      if (!_meetingAuthed || !_meetingPerms.canManageOptions) {
+        return showToast('🔒 管理共用諮詢選項需具備主管或管理員權限');
+      }
       var inp = document.getElementById('newInquiryOptInput');
-      var val = (inp ? inp.value : '').trim();
+      var val = (inp ? inp.value : '').trim().slice(0, 40);
       if (!val) return showToast('請輸入選項名稱');
       var list = window.getInquiryOptions();
+      if (list.length >= 50) return showToast('⚠️ 選項數量已達上限（50 項）');
       if (list.indexOf(val) !== -1) return showToast('此選項已存在');
       list.push(val);
       window.saveInquiryOptions(list);
@@ -1709,6 +1749,9 @@ window.recalcInquiryTotal = function() {
     };
 
     window.deleteInquiryOption = function(idx) {
+      if (!_meetingAuthed || !_meetingPerms.canManageOptions) {
+        return showToast('🔒 管理共用諮詢選項需具備主管或管理員權限');
+      }
       var list = window.getInquiryOptions();
       if (idx < 0 || idx >= list.length) return;
       var targetLabel = list[idx];
@@ -1744,6 +1787,9 @@ window.recalcInquiryTotal = function() {
     };
 
     window.openInquiryOptionsManager = function() {
+      if (!_meetingAuthed || !_meetingPerms.canManageOptions) {
+        return showToast('🔒 管理共用諮詢選項需具備主管或管理員權限');
+      }
       var old = document.getElementById('inquiryOptModal');
       if (old) old.remove();
       var overlay = document.createElement('div');
@@ -1777,12 +1823,17 @@ window.recalcInquiryTotal = function() {
       window.renderInquiryOptionsList();
     };
 
-    const initialKey = getCurrentDateKey();
-    loadReportByDate(initialKey);
-    updateHistoryCountBadge();
-    updateBracketStates();
-    updateToggleBtnVisibility();
-    window.renderInquirySelect();
+    if (!_isEmbeddedInParent) {
+      _applyMeetingPermissionsUI();
+      _renderLockedOverlay('未授權存取開會記錄', '為保護內部運營報告安全，禁止直接透過網址開啟此頁。<br>請返回「工作記錄本」主系統，由右上角「設定 → 開會記錄」進入。');
+    } else {
+      _applyMeetingPermissionsUI();
+      _renderLockedOverlay('正在驗證存取權限...', '請稍候，正在與主系統確認「開會記錄」授權狀態。');
+      updateHistoryCountBadge();
+      updateBracketStates();
+      updateToggleBtnVisibility();
+      window.renderInquirySelect();
+    }
   </script>
 </body>
 </html>
