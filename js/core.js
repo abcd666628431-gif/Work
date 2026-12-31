@@ -3276,7 +3276,7 @@ window.safeSetLocal = safeSetLocal;
             const badgeEl = document.getElementById('headerUserNameBadge');
             if (!nameEl) return;
             const verified = typeof window.getCurrentVerifiedUser === 'function' ? window.getCurrentVerifiedUser() : '';
-            const displayName = (verified || (typeof sysUserName !== 'undefined' ? sysUserName : '') || '訪客').trim();
+            const displayName = (verified || '訪客').trim();
             const color = (typeof sysUserColor !== 'undefined' && /^#[0-9a-fA-F]{3,8}$/.test(String(sysUserColor))) ? sysUserColor : '#38bdf8';
             nameEl.textContent = displayName;
             if (dotEl) dotEl.style.backgroundColor = color;
@@ -3415,11 +3415,16 @@ window.safeSetLocal = safeSetLocal;
 
         window.logoutUserPwdIdentify = () => {
             window._pwdVerifiedUser = '';
+            try {
+                localStorage.removeItem('work_sys_user_name');
+                localStorage.removeItem('sysUserName');
+            } catch (_) {}
+            if (typeof sysUserName !== 'undefined') sysUserName = '';
             document.getElementById('userPwdIdentifyModal')?.remove();
             window.updateHeaderUserNameUI?.();
             window.applyCsMapAccessPolicy?.();
             window.renderTabBar?.();
-            window.showToast?.('已清除本次密碼識別');
+            window.showToast?.('已清除識別，目前為訪客身分');
         };
 
         window._userManageState = {
