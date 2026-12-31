@@ -1,49 +1,4 @@
-        // Fail-Closed 權限守衛（時間軸 / 備忘錄 / 客服值班 / 企微提醒）
-        const _canAccessTabTM = (tabKey) => {
-            if (window.isAdminUnlocked?.()) return true;
-            const vis = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
-                ? window.getEffectiveTabVisibilityForCurrentUser()
-                : null;
-            return !!(vis && vis[tabKey] === true);
-        };
-
-        const _requireTabTM = (tabKey, silent = false) => {
-            if (_canAccessTabTM(tabKey)) return true;
-            if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
-            return false;
-        };
-
-        const _requireAdminTM = (title, onSuccess) => {
-            if (window.isAdminUnlocked?.()) return true;
-            if (typeof window.openAdminAuthModal === 'function' && typeof onSuccess === 'function') {
-                window.openAdminAuthModal({ title, forcePrompt: true, onSuccess });
-            } else {
-                window.showToast?.('🔒 此操作僅限管理員執行', true);
-            }
-            return false;
-        };
-
-        const _canManageWecomReminders = () => {
-            if (!window.isAdminUnlocked?.()) return false;
-            return typeof window.canCurrentUserUseSettingsMenu === 'function'
-                ? window.canCurrentUserUseSettingsMenu('wecomReminder') === true
-                : true;
-        };
-
-        const _requireWecomAdmin = (silent = false) => {
-            if (_canManageWecomReminders()) return true;
-            if (!silent) window.showToast?.('🔒 提醒管理與發送僅限管理員執行', true);
-            return false;
-        };
-
-        const _canAccessCsDuty = () => {
-            if (window.isAdminUnlocked?.()) return true;
-            return typeof window.canCurrentUserViewCsMap === 'function'
-                && window.canCurrentUserViewCsMap() === true;
-        };
-
         window.toggleTask = async (taskId) => {
-            if (!_requireTabTM('timeline')) return;
             window.saveStateSnapshot();
             taskCompletionState[taskId] = !taskCompletionState[taskId];
             safeSetLocal('work_cache_task_states', taskCompletionState);
@@ -53,8 +8,6 @@
 
         window.deleteTaskCard = (taskId, e, onConfirmed = null) => {
             if (e) e.stopPropagation();
-            if (!_requireTabTM('timeline')) return;
-            if (!_requireAdminTM('管理員驗證（刪除時間軸任務卡片）', () => window.deleteTaskCard(taskId, null, onConfirmed))) return;
             const t = dailyScheduleData.find(x => String(x.id) === String(taskId));
             const label = t?.title ? `「${t.title}」` : '這張動態任務卡片';
             window.showConfirm('刪除動態任務', `確定要刪除 ${label} 嗎？`, () => {
@@ -77,7 +30,6 @@
 
         window.completeTimelineTask = (taskId, e) => {
             if (e) e.stopPropagation();
-            if (!_requireTabTM('timeline')) return;
             if (window._isTogglingTask) return;
             window._isTogglingTask = true;
 
@@ -136,8 +88,6 @@ window.editTimelineTask = (taskId, eOrIsNew, draftTask = null) => {
             if (eOrIsNew && typeof eOrIsNew === 'object' && eOrIsNew.stopPropagation) {
                 eOrIsNew.stopPropagation();
             }
-            if (!_requireTabTM('timeline')) return;
-            if (!_requireAdminTM('管理員驗證（編輯時間軸任務）', () => window.editTimelineTask(taskId, eOrIsNew === true, draftTask))) return;
             const isNew = eOrIsNew === true;
             const t = draftTask || dailyScheduleData.find(x => String(x.id) === String(taskId));
             if (!t) return;
@@ -202,8 +152,6 @@ window.editTimelineTask = (taskId, eOrIsNew, draftTask = null) => {
         };
 
         window.saveTimelineTaskEdit = (taskId) => {
-            if (!_requireTabTM('timeline')) return;
-            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 儲存時間軸任務僅限管理員操作', true);
             const title = ($('tlEditTitle')?.value || '').trim();
             const start = ($('tlEditStart')?.value || '').trim();
             const end = ($('tlEditEnd')?.value || '').trim();
@@ -253,8 +201,6 @@ window.editTimelineTask = (taskId, eOrIsNew, draftTask = null) => {
         };
 
         window.addTimelineTask = () => {
-            if (!_requireTabTM('timeline')) return;
-            if (!_requireAdminTM('管理員驗證（新增時間軸任務）', () => window.addTimelineTask())) return;
             const { time: startStr } = getNowInputStrs();
             const later = new Date(window.getNow().getTime() + 1800000), endStr = `${pad(later.getHours())}:${pad(later.getMinutes())}`;
             const newId = 't_' + Date.now();
@@ -556,7 +502,6 @@ html += '</div>';
 
         window.toggleCompleteMemo = (id, e) => {
             if (e) e.stopPropagation();
-            if (!_requireTabTM('memo')) return;
             const m = futureMemos.find(x => String(x.id) === String(id));
             if (!m) return;
             const willComplete = !m.completed;
@@ -581,15 +526,12 @@ html += '</div>';
         };
 
         window.clearCompletedMemoHistory = () => {
-            if (!_requireTabTM('memo')) return;
-            if (!_requireAdminTM('管理員驗證（清空已完成備忘歷史）', () => window.clearCompletedMemoHistory())) return;
             const doneCount = futureMemos.filter(m => m?.completed).length;
             if (!doneCount) return;
             window.showConfirm('清空歷史記錄', `確定要永久刪除全部 ${doneCount} 筆已完成的備忘歷史記錄嗎？`, () => {
                 futureMemos = futureMemos.filter(m => !m?.completed);
                 safeSetLocal('work_cache_future_memos', futureMemos);
                 syncConfig('future_memos', { memos: futureMemos });
-                window.writeGalleryLog?.('清空備忘歷史', `共 ${doneCount} 筆`);
                 window.renderMemos();
                 window.renderDashboard?.();
                 window.showToast('🗑️ 已清空備忘歷史記錄');
@@ -597,12 +539,7 @@ html += '</div>';
         };
 
         window.renderMemos = () => {
-            const container = $('memoContainer'); if (!container) return;
-            if (!_canAccessTabTM('memo')) {
-                container.innerHTML = '';
-                return;
-            }
-            window.crUpdateNotificationBtn();
+            const container = $('memoContainer'); if (!container) return; window.crUpdateNotificationBtn();
             const activeMemos = futureMemos.filter(m => m && !m.completed).sort((a, b) => {
                 const tA = window.hkDateTimeToMs ? window.hkDateTimeToMs(a.date, a.time || '00:00') : 0;
                 const tB = window.hkDateTimeToMs ? window.hkDateTimeToMs(b.date, b.time || '00:00') : 0;
@@ -725,7 +662,6 @@ window.updateMemoCountdowns = () => {
         };
 
         window.openMemoEditor = (editId = null) => {
-            if (!_requireTabTM('memo')) return;
             document.getElementById('memoEditModal')?.remove();
             const m = editId ? futureMemos.find(x => x.id === editId) : null;
             if (editId && !m) return;
@@ -772,11 +708,9 @@ window.updateMemoCountdowns = () => {
         window.openMemoEditorForEdit = (id) => window.openMemoEditor(id);
 
         window.saveMemo = (editId = null) => {
-            if (!_requireTabTM('memo')) return;
             const title = $('memoTitle').value.trim(), content = $('memoContent').value.trim();
             const date = $('memoDate').value, time = $('memoTime').value;
             if (!title || !date) return window.showToast('請填寫標題與日期', true);
-            const curAuthor = String(window.getCurrentDeviceLabel?.() || window.currentIdentityName || '').trim();
             if (editId) {
                 const m = futureMemos.find(x => x.id === editId);
                 if (!m) return;
@@ -787,7 +721,7 @@ window.updateMemoCountdowns = () => {
                     try { sessionStorage.setItem('work_memo_notified', JSON.stringify([...window.memoNotifiedSet])); } catch (_) {}
                 }
             } else {
-                futureMemos.push({ id: 'm_' + Date.now(), title, content, date, time, completed: false, createdBy: curAuthor });
+                futureMemos.push({ id: 'm_' + Date.now(), title, content, date, time, completed: false });
             }
             safeSetLocal('work_cache_future_memos', futureMemos);
             syncConfig('future_memos', { memos: futureMemos });
@@ -800,12 +734,6 @@ window.updateMemoCountdowns = () => {
         window.saveEditMemo = (id) => window.saveMemo(id);
 
         window.deleteMemo = (id, onConfirmed = null) => {
-            if (!_requireTabTM('memo')) return;
-            const target = futureMemos.find(m => m.id === id);
-            const curAuthor = String(window.getCurrentDeviceLabel?.() || window.currentIdentityName || '').trim();
-            if (target && target.createdBy && curAuthor && target.createdBy !== curAuthor && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 刪除他人建立的備忘僅限管理員操作', true);
-            }
             window.showConfirm('刪除備忘', '確定要刪除這筆未來備忘任務嗎？', () => {
                 futureMemos = futureMemos.filter(m => m.id !== id);
                 safeSetLocal('work_cache_future_memos', futureMemos);
@@ -848,11 +776,6 @@ const buildDutyHandoffSvg = (colorCls = 'text-blue-500', sizeCls = 'w-[14px] h-2
         };
 
         window.setMyDutyMe = (name) => {
-            if (!_canAccessCsDuty()) return window.showToast?.('🔒 此功能未開放權限', true);
-            const curMe = window.getMyDutyMe?.() || '';
-            if (curMe && name && name !== curMe && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 更改他人身份僅限管理員操作', true);
-            }
             try { localStorage.setItem('work_my_duty_member', name); } catch (e) {}
             window._myDutyViewer = name;
             window.showToast(`已將「${name}」設為你的身份`);
@@ -860,25 +783,15 @@ const buildDutyHandoffSvg = (colorCls = 'text-blue-500', sizeCls = 'w-[14px] h-2
         };
 
 window.setMyDutyViewer = (name) => {
-            if (!_canAccessCsDuty()) return window.showToast?.('🔒 此功能未開放權限', true);
-            const curMe = window.getMyDutyMe?.() || '';
-            if (name && curMe && name !== curMe && !window.isAdminUnlocked?.()) {
-                window.showToast?.('🔒 檢視他人值班僅限管理員操作', true);
-                window.renderMyDutyModal();
-                return;
-            }
             window._myDutyViewer = name || '';
-            if (!curMe || window.isAdminUnlocked?.()) {
-                try {
-                    if (name) localStorage.setItem('work_my_duty_member', name);
-                    else localStorage.removeItem('work_my_duty_member');
-                } catch (e) {}
-            }
+            try {
+                if (name) localStorage.setItem('work_my_duty_member', name);
+                else localStorage.removeItem('work_my_duty_member');
+            } catch (e) {}
             window.renderMyDutyModal();
         };
 
         window.getCsTodayMergedShifts = () => {
-            if (!_canAccessCsDuty() && !_canManageWecomReminders()) return [];
             const today = getNowInputStrs().date;
             const toM = (t) => { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
             const raw = (csMultiDaySchedules[today] || []).map(s => ({
@@ -917,12 +830,6 @@ window.setMyDutyViewer = (name) => {
         };
 
         window.toggleMyDutyCheck = (key) => {
-            if (!_canAccessCsDuty()) return window.showToast?.('🔒 此功能未開放權限', true);
-            const ownerName = String(key || '').split('|')[0] || '';
-            const curMe = window.getMyDutyMe?.() || '';
-            if (ownerName && (!curMe || ownerName !== curMe) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 僅可勾選本人的值班進度', true);
-            }
             const today = getNowInputStrs().date;
             const store = window.dutyChecksStore;
             store[today] = store[today] || {};
@@ -976,7 +883,7 @@ const DUTY_WALKER_SVG = `
             </div>`;
 
 window.openMyDutyModal = () => {
-            if (!_canAccessCsDuty()) return;
+            if (!window.canCurrentUserViewCsMap?.()) return;
             if (!window._myDutyViewer) window._myDutyViewer = window.getMyDutyMe();
             let modal = document.getElementById('myDutyModal');
             if (!modal) {
@@ -1033,10 +940,6 @@ window.closeMyDutyModal = () => {
 
         window.refreshMyDutyIfOpen = () => {
             if (!document.getElementById('myDutyModal')) return;
-            if (!_canAccessCsDuty()) {
-                window.closeMyDutyModal?.();
-                return;
-            }
             const wrap = document.getElementById('myDutyMetroWrap');
             if (wrap && wrap._metroCache) {
                 const today = getNowInputStrs().date;
@@ -1376,10 +1279,6 @@ svg.setAttribute('viewBox', `0 0 ${wrapW} ${wrapH}`);
             const chipsEl = document.getElementById('myDutyChips');
             const bodyEl = document.getElementById('myDutyBody');
             if (!modal || !chipsEl || !bodyEl) return;
-            if (!_canAccessCsDuty()) {
-                window.closeMyDutyModal?.();
-                return;
-            }
             const today = getNowInputStrs().date;
             const now = window.getNow();
             const curMins = now.getHours() * 60 + now.getMinutes();
@@ -1755,7 +1654,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.saveWecomNotifyConfig = (nextCfg) => {
-            if (!_requireWecomAdmin()) return null;
             const merged = {
                 showMentionLine: nextCfg?.showMentionLine !== undefined ? !!nextCfg.showMentionLine : false,
                 titlePrefix: nextCfg?.titlePrefix !== undefined ? String(nextCfg.titlePrefix) : DEFAULT_WECOM_CONFIG.titlePrefix,
@@ -1808,28 +1706,24 @@ const prevScrollTop = bodyEl.scrollTop;
             return { schedules, config, signature };
         };
 
-        // 安全防護：清除舊版殘留於 localStorage 的 Worker 密鑰，改為僅存模組私有記憶體且限管理員存取
-        let _wecomWorkerSecretMem = '';
-        try { localStorage.removeItem('work_wecom_worker_secret'); } catch (_) {}
-
-        const _getWecomWorkerSecret = () => {
-            if (!_canManageWecomReminders()) return '';
-            return _wecomWorkerSecretMem;
+        window.getWecomWorkerSecret = () => {
+            try { return String(localStorage.getItem('work_wecom_worker_secret') || '').trim(); } catch (_) { return ''; }
         };
         window.setWecomWorkerSecret = (val) => {
-            if (!_requireWecomAdmin()) return;
-            _wecomWorkerSecretMem = String(val || '').trim();
-            try { localStorage.removeItem('work_wecom_worker_secret'); } catch (_) {}
+            const clean = String(val || '').trim();
+            try {
+                if (clean) localStorage.setItem('work_wecom_worker_secret', clean);
+                else localStorage.removeItem('work_wecom_worker_secret');
+            } catch (_) {}
         };
         const _buildWecomWorkerHeaders = (withJson = true) => {
             const headers = withJson ? { 'Content-Type': 'application/json' } : {};
-            const sec = _getWecomWorkerSecret();
+            const sec = window.getWecomWorkerSecret();
             if (sec) headers['X-Worker-Secret'] = sec;
             return headers;
         };
 
         window.syncRemindersToCloudflare = async (force = false) => {
-            if (!_canManageWecomReminders()) return false;
             const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
             if (!url || !navigator.onLine || window._cfReminderSyncInFlight) return false;
             const snap = window.buildCloudflareReminderSnapshot();
@@ -1880,7 +1774,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.refreshWecomCloudSentStatus = async (force = false) => {
-            if (!_canManageWecomReminders()) return null;
             const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
             if (!url || !navigator.onLine) return null;
             const now = Date.now();
@@ -1911,7 +1804,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.scheduleCloudflareReminderSync = (force = false) => {
-            if (!_canManageWecomReminders()) return;
             clearTimeout(window._cfReminderSyncTimer);
             window._cfReminderSyncTimer = setTimeout(() => {
                 window.syncRemindersToCloudflare(force);
@@ -2109,9 +2001,6 @@ const prevScrollTop = bodyEl.scrollTop;
 
         // 計算今日一整天所有會自動發送的提醒（分為「換崗」與「自訂」兩組，各自排序與標記下一則）
         window.getTodayWecomHandoverPlans = (cfg = null) => {
-            if (!_canAccessCsDuty() && !_canManageWecomReminders()) {
-                return { summary: '', restSummary: '', customSummary: '', handoverItems: [], restItems: [], customItems: [], items: [] };
-            }
             const c = cfg || window.getWecomNotifyConfig();
             const all = window.getCsTodayMergedShifts ? window.getCsTodayMergedShifts() : [];
             const { fieldShifts, handoverShifts, restShifts } = getWecomEligibleShifts(all);
@@ -2373,7 +2262,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.sendWecomNotification = async (content, mentionedList = [], dedupeKey = '', opts = {}) => {
-            if (!_requireWecomAdmin()) return false;
             const url = (window.WECOM_NOTIFY_PROXY_URL || '').trim();
             if (!url) return false;
             try {
@@ -2804,7 +2692,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.addWecomCustomReminderFromForm = (silentIfEmpty = false) => {
-            if (!_requireWecomAdmin()) return false;
             const loc = document.getElementById('wecomNewLoc')?.value || 'all';
             const customLocName = (document.getElementById('wecomNewCustomLoc')?.value || '').trim();
             const mode = window._wecomNewMode || 'daily';
@@ -2867,7 +2754,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.updateWecomCustomReminderField = (id, field, value, needRerender = false) => {
-            if (!_requireWecomAdmin()) return;
             const draft = window.collectWecomFormatModalInput();
             const target = (draft.customReminders || []).find(r => r.id === id);
             if (!target) return;
@@ -2935,7 +2821,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.deleteWecomCustomReminder = (id) => {
-            if (!_requireWecomAdmin()) return;
             const draft = window.collectWecomFormatModalInput();
             draft.customReminders = (draft.customReminders || []).filter(r => r.id !== id);
             window._wecomModalDraft = draft;
@@ -3049,7 +2934,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.updateWecomOverrideField = (sentKey, field, value, needRerender = false) => {
-            if (!_requireWecomAdmin()) return;
             if (!sentKey) return;
             const draft = window.collectWecomFormatModalInput();
             draft.overrides = { ...(draft.overrides || {}) };
@@ -3076,7 +2960,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.resetWecomOverride = (sentKey, itemId = '') => {
-            if (!_requireWecomAdmin()) return;
             if (!sentKey) return;
             const draft = window.collectWecomFormatModalInput();
             draft.overrides = { ...(draft.overrides || {}) };
@@ -3423,7 +3306,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.sendWecomTestNow = async () => {
-            if (!_requireWecomAdmin()) return;
             const btn = document.getElementById('wecomTestSendBtn');
             if (btn) {
                 btn.disabled = true;
@@ -3448,7 +3330,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.sendWecomMemberTest = async (btnEl) => {
-            if (!_requireWecomAdmin()) return;
             const row = btnEl?.closest?.('[data-wecom-member]');
             const name = row?.getAttribute?.('data-wecom-member') || '';
             const input = row?.querySelector?.('.wecom-member-userid');
@@ -3481,7 +3362,6 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.saveWecomFormatFromModal = () => {
-            if (!_requireWecomAdmin()) return;
             // 若上方新增表單有填寫內容但尚未按「加入」，儲存時自動幫使用者一併加入
             const pendingMsg = (document.getElementById('wecomNewMessage')?.value || '').trim();
             if (pendingMsg) {
@@ -3501,24 +3381,17 @@ const prevScrollTop = bodyEl.scrollTop;
         };
 
         window.openWecomFormatModal = (initialTab = 'preview') => {
-            const hasMenu = typeof window.canCurrentUserUseSettingsMenu === 'function'
-                && window.canCurrentUserUseSettingsMenu('wecomReminder') === true;
-            if (!window.isAdminUnlocked?.() && !hasMenu) {
+            if (window.canCurrentUserUseSettingsMenu && !window.canCurrentUserUseSettingsMenu('wecomReminder')) {
                 window.showToast?.('🔒 此功能未開放權限', true);
                 return;
             }
-            if (typeof window.openAdminAuthModal !== 'function') {
-                window.showToast?.('🔒 無法驗證管理員身分', true);
-                return;
-            }
-            window.openAdminAuthModal({
+            window.openAdminAuthModal?.({
                 title: '管理員驗證（提醒設定）',
-                onSuccess: () => _openWecomFormatModalUnlocked(initialTab)
+                onSuccess: () => window._openWecomFormatModalUnlocked(initialTab)
             });
         };
 
-        const _openWecomFormatModalUnlocked = (initialTab = 'preview') => {
-            if (!_requireWecomAdmin()) return;
+        window._openWecomFormatModalUnlocked = (initialTab = 'preview') => {
             document.getElementById('wecomFormatModal')?.remove();
             const cfg = window.getWecomNotifyConfig();
             window._wecomModalDraft = {
@@ -3694,8 +3567,8 @@ const prevScrollTop = bodyEl.scrollTop;
                                 </label>
 
                                 <div class="pt-1 border-t border-slate-100">
-                                    <div class="text-[11px] font-bold text-slate-500 mb-1">雲端推播同步密鑰（僅暫存記憶體，重新整理後需重填）</div>
-                                    <input type="password" id="wecomWorkerSecretInput" value="" placeholder="${_getWecomWorkerSecret() ? '已設定（輸入新密鑰覆蓋）' : '未設定則留空'}" autocomplete="off" onchange="window.setWecomWorkerSecret?.(this.value)" class="w-full border border-slate-200 bg-slate-50/80 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs font-mono focus:border-blue-500 focus:outline-none">
+                                    <div class="text-[11px] font-bold text-slate-500 mb-1">雲端推播同步密鑰（選填，需與 Cloudflare 環境變數一致）</div>
+                                    <input type="password" id="wecomWorkerSecretInput" value="${window.escAttr(window.getWecomWorkerSecret ? window.getWecomWorkerSecret() : '')}" placeholder="未設定則留空" autocomplete="off" onchange="window.setWecomWorkerSecret?.(this.value)" class="w-full border border-slate-200 bg-slate-50/80 focus:bg-white rounded-xl px-2.5 py-1.5 text-xs font-mono focus:border-blue-500 focus:outline-none">
                                 </div>
                             </div>
 

@@ -1,28 +1,9 @@
-        // Fail-Closed 主頁區塊權限快照
-        const _getDashPerms = () => {
-            const isAdmin = !!window.isAdminUnlocked?.();
-            const eff = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
-                ? window.getEffectiveTabVisibilityForCurrentUser()
-                : null;
-            const hasTab = (k) => isAdmin || !!(eff && eff[k] === true);
-            const canLogs = isAdmin || (typeof window.canCurrentUserUseSettingsMenu === 'function' && window.canCurrentUserUseSettingsMenu('logs') === true);
-            return {
-                dashboard: hasTab('dashboard'),
-                patrol: hasTab('patrol'),
-                coldRoom: hasTab('coldRoom'),
-                gallery: hasTab('gallery'),
-                memo: hasTab('memo'),
-                logs: canLogs
-            };
-        };
-
         window.expandedDashLogGroups = window.expandedDashLogGroups || new Set();
         window.toggleDashLogGroup = (groupId, event) => {
             if (event) {
                 event.preventDefault();
                 event.stopPropagation();
             }
-            if (!_getDashPerms().logs) return;
             if (window.expandedDashLogGroups.has(groupId)) {
                 window.expandedDashLogGroups.delete(groupId);
             } else {
@@ -43,10 +24,6 @@
         };
 
         window.jumpToPatrolSlot = (slot, openTemp = false) => {
-            if (!_getDashPerms().patrol) {
-                window.showToast?.('🔒 巡查功能未開放權限', true);
-                return;
-            }
             window.switchTab('patrol');
             if (slot && typeof window.setPatrolSlot === 'function') {
                 window.setPatrolSlot(slot);
@@ -117,14 +94,6 @@ window.renderDashboard = () => {
 
                 if (!container) return;
 
-                const perms = _getDashPerms();
-                if (!perms.dashboard) {
-                    container.innerHTML = '';
-                    window._lastDashCoreSig = '';
-                    window._lastDashLogsSig = '';
-                    return;
-                }
-
 
                 const todayStr = (typeof getTodayDateStr === 'function') ? getTodayDateStr() : (window.formatDateStrHK ? window.formatDateStrHK() : '');
                 const nowMs = window.getNowMs ? window.getNowMs() : Date.now();
@@ -150,10 +119,7 @@ window.renderDashboard = () => {
 
                 const todayPhotos = (typeof galleryItems !== 'undefined' && Array.isArray(galleryItems)) ? galleryItems.filter(i => {
                     if (!i || i.isDeleted) return false;
-                    const idMatch = String(i.id || '').match(/img_(\d{13})/);
-                    const rawTs = (typeof i.createdAt === 'number' && i.createdAt > 0) ? i.createdAt : (idMatch ? Number(idMatch[1]) : 0);
-                    if (!rawTs) return false;
-                    const pDate = window.formatDateStrHK ? window.formatDateStrHK(rawTs) : '';
+                    const pDate = window.formatDateStrHK ? window.formatDateStrHK(i.createdAt || Date.now()) : '';
                     return pDate === todayStr;
                 }) : [];
 
@@ -230,20 +196,16 @@ window.renderDashboard = () => {
                     return isTemp && (i.time || '12:00') >= '12:00';
                 }).length;
 
-                const sortedMemos = perms.memo
-                    ? (typeof futureMemos !== 'undefined' && Array.isArray(futureMemos) ? futureMemos : []).filter(m => m && !m.completed).sort((a, b) => {
-                        const tA = window.hkDateTimeToMs ? window.hkDateTimeToMs(a.date, a.time || '00:00') : 0;
-                        const tB = window.hkDateTimeToMs ? window.hkDateTimeToMs(b.date, b.time || '00:00') : 0;
-                        return tA - tB;
-                    })
-                    : [];
+                const sortedMemos = (typeof futureMemos !== 'undefined' && Array.isArray(futureMemos) ? futureMemos : []).filter(m => m && !m.completed).sort((a, b) => {
+                    const tA = window.hkDateTimeToMs ? window.hkDateTimeToMs(a.date, a.time || '00:00') : 0;
+                    const tB = window.hkDateTimeToMs ? window.hkDateTimeToMs(b.date, b.time || '00:00') : 0;
+                    return tA - tB;
+                });
 
-            const rawSortedLogs = perms.logs
-                ? [...(galleryLogsStore || [])].map(log => {
-                    const resolved = window.resolveLogUserDisplay ? window.resolveLogUserDisplay(log) : { user: log.user || '未知', color: log.color || '#38bdf8' };
-                    return { ...log, user: resolved.user || '未知', color: resolved.color || '#38bdf8' };
-                }).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-                : [];
+            const rawSortedLogs = [...(galleryLogsStore || [])].map(log => {
+                const resolved = window.resolveLogUserDisplay ? window.resolveLogUserDisplay(log) : { user: log.user || '未知', color: log.color || '#38bdf8' };
+                return { ...log, user: resolved.user || '未知', color: resolved.color || '#38bdf8' };
+            }).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
             const TWENTY_MINS = 20 * 60 * 1000;
             const THIRTY_MINS = 30 * 60 * 1000;
@@ -339,14 +301,13 @@ window.renderDashboard = () => {
                 const getSlotTempFilled = (slot) => tempFilledBySlot[slot] || 0;
 
                 const dashCoreSig = JSON.stringify({
-                    perms,
                     todayStr,
                     curSlot,
-                    patrolSlots: perms.patrol ? allFourSlots.map(s => getSlotPatrolFilled(s)) : [],
-                    tempSlots: perms.patrol ? allFourSlots.map(s => getSlotTempFilled(s)) : [],
-                    cr: perms.coldRoom ? `${activeCrRecords.length}_${crRemainBoxes}` : '',
-                    photos: perms.gallery ? `${uploadedFirstFloorCodes.size}_${uploadedChickenCodes.size}_${amTempPhotos}_${pmTempPhotos}_${earlyCloseStallCount}_${earlyCloseCount}_${uploadedCleanCodes.size}` : '',
-                    memos: perms.memo ? sortedMemos.map(m => `${m.id}_${m.date}_${m.time}_${m.title}_${m.content || ''}`) : []
+                    patrolSlots: allFourSlots.map(s => getSlotPatrolFilled(s)),
+                    tempSlots: allFourSlots.map(s => getSlotTempFilled(s)),
+                    cr: `${activeCrRecords.length}_${crRemainBoxes}`,
+                    photos: `${uploadedFirstFloorCodes.size}_${uploadedChickenCodes.size}_${amTempPhotos}_${pmTempPhotos}_${earlyCloseStallCount}_${earlyCloseCount}_${uploadedCleanCodes.size}`,
+                    memos: sortedMemos.map(m => `${m.id}_${m.date}_${m.time}_${m.title}_${m.content || ''}`)
                 });
                 const dashLogsSig = JSON.stringify(
                     logGroups.map(g => `${g.id}_${g.user}_${g.color}_${g.latestTs}_${g.items.length}_${window.expandedDashLogGroups?.has(g.id) ? 1 : 0}`)
@@ -543,27 +504,22 @@ const detailsHtml = group.items.map((log, idx) => {
                     const svgWmThermo = (strokeCol, bulbCol, sizeCls = 'w-11 h-11') => `<svg class="${sizeCls} doodle-wm" viewBox="0 0 48 48" fill="none" stroke="${strokeCol}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M29 28.5 V11 A5 5 0 0 0 19 11 V28.5 A8.5 8.5 0 1 0 29 28.5 Z" fill="#ffffff"/><circle cx="24" cy="34.5" r="4.6" fill="${bulbCol}" stroke="none"/><path d="M24 20 V33" stroke="${bulbCol}" stroke-width="3.2"/><path d="M31 14 H34 M31 19 H33.5 M31 24 H34" stroke-width="2"/></svg>`;
 
 
-                    let dashSecNo = 0;
-                    const dashSectionsHtml = [];
-
-                    if (perms.patrol || perms.coldRoom) {
-                        dashSecNo++;
-                        const sec1Title = (perms.patrol && perms.coldRoom) ? '巡查與雪房！' : (perms.patrol ? '今日巡查！' : '雪房存放！');
-                        const sec1Cols = (perms.patrol && perms.coldRoom) ? 'grid-cols-3' : (perms.patrol ? 'grid-cols-2' : 'grid-cols-1');
-                        dashSectionsHtml.push(`
+                    const nextDashHtml = `
+                    <div class="pb-6">
+                        <div class="doodle-card-frame p-2.5">
                             <section class="space-y-1.5">
-                                <div class="flex items-center justify-between">
+<div class="flex items-center justify-between">
                                     <div class="flex items-center gap-1.5">
-                                        <span class="doodle-num doodle-num-1">${dashSecNo}</span>
-                                        <h3 class="text-[13px] font-black doodle-heading-1 leading-tight">${sec1Title}</h3>
+                                        <span class="doodle-num doodle-num-1">1</span>
+                                        <h3 class="text-[13px] font-black doodle-heading-1 leading-tight">巡查與雪房！</h3>
                                         ${svgPawBlue}
                                     </div>
-                                    <div class="flex items-center gap-1.5 pr-0.5">
+<div class="flex items-center gap-1.5 pr-0.5">
                                         ${svgFlowerOrange}
                                     </div>
                                 </div>
-                                <div class="grid ${sec1Cols} gap-1.5">
-                                    ${perms.patrol ? `
+
+                                <div class="grid grid-cols-3 gap-1.5">
                                     <div onclick="window.switchTab('patrol')" class="doodle-tile doodle-tile-mint p-2 flex flex-col justify-between cursor-pointer relative overflow-hidden">
                                         ${svgWmClipboard}
                                         <div class="flex items-center justify-between w-full mb-1 relative z-10">
@@ -572,6 +528,7 @@ const detailsHtml = group.items.map((log, idx) => {
                                         </div>
                                         <div class="grid grid-cols-2 gap-1 w-full relative z-10">${allPatrolSlotsHtml}</div>
                                     </div>
+
                                     <div onclick="window.jumpToPatrolSlot('${curSlot}', true)" class="doodle-tile doodle-tile-sky p-2 flex flex-col justify-between cursor-pointer relative overflow-hidden">
                                         ${svgWmThermo('#4d93c4', '#72b6e3', 'w-12 h-12')}
                                         <div class="flex items-center justify-between w-full mb-1 relative z-10">
@@ -579,30 +536,29 @@ const detailsHtml = group.items.map((log, idx) => {
                                             <span class="text-[8.5px] font-black px-1.5 py-0.5 rounded-full leading-none ${tempFilled === totalTempCount ? 'bg-[#4ea86d] text-white' : 'bg-white text-[#c4526d] border border-[#e3a2b3]'}">${tempFilled === totalTempCount ? '完成✔' : `差${totalTempCount - tempFilled}`}</span>
                                         </div>
                                         <div class="grid grid-cols-2 gap-1 w-full relative z-10">${allTempSlotsHtml}</div>
-                                    </div>` : ''}
-                                    ${perms.coldRoom ? `
+                                    </div>
+
                                     <div onclick="window.switchTab('coldRoom')" class="doodle-tile doodle-tile-cyan p-2 flex flex-col items-center justify-center cursor-pointer text-center relative overflow-hidden">
                                         ${svgWmSnowflake}
                                         <span class="text-[10.5px] font-black text-[#257282] mb-0.5 relative z-10">雪房存放</span>
                                         <div class="text-base font-black text-[#1d5663] leading-none my-0.5 relative z-10">${crRemainBoxes} <span class="text-[10px] font-bold text-[#3f8a99]">箱</span></div>
                                         <span class="mt-1 px-2 py-0.5 bg-white/95 text-[9px] font-black text-[#257282] rounded-full border border-[#8bd0dc] leading-none relative z-10">${activeCrRecords.length} 批存放</span>
-                                    </div>` : ''}
+                                    </div>
                                 </div>
-                            </section>`);
-                    }
+                            </section>
 
-                    if (perms.gallery) {
-                        dashSecNo++;
-                        dashSectionsHtml.push(`
+                            <hr class="doodle-dot-divider">
+
                             <section class="space-y-1.5">
-                                <div class="flex items-center justify-between gap-2">
+<div class="flex items-center justify-between gap-2">
                                     <div class="flex items-center gap-1.5">
-                                        <span class="doodle-num doodle-num-2">${dashSecNo}</span>
-                                        <h3 class="text-[13px] font-black doodle-heading-2 leading-tight">圖庫相片核對！</h3>
+                                        <span class="doodle-num doodle-num-2">2</span>
+<h3 class="text-[13px] font-black doodle-heading-2 leading-tight">圖庫相片核對！</h3>
                                         ${svgPawPink}
                                     </div>
                                     <button type="button" onclick="window.switchTab('gallery')" class="doodle-pill-btn px-2.5 py-0.5 text-[10.5px] text-[#b8682d] border-[#dea872] shrink-0">前往圖庫 ▸</button>
                                 </div>
+
                                 <div class="space-y-1.5 text-xs">
                                     <div class="grid grid-cols-2 gap-1.5">
                                         <div onclick="window.jumpToGalleryCategory('營業相')" class="doodle-tile ${businessReady ? 'doodle-tile-mint' : 'doodle-tile-lavender'} p-2 flex flex-col justify-between cursor-pointer" title="點擊前往圖庫「營業相」分類">
@@ -611,11 +567,12 @@ const detailsHtml = group.items.map((log, idx) => {
                                                     ${makeShopIcon(businessReady)}
                                                     <span class="truncate">營業相(一樓)</span>
                                                 </span>
-                                                ${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.length, businessReady, 'bg-white text-[#5f598f] border-[#b5aed8]')}
+${renderCheckBadge(uploadedFirstFloorCodes.size, STANDARD_FIRST_FLOOR_STALLS.length, businessReady, 'bg-white text-[#5f598f] border-[#b5aed8]')}
                                             </div>
                                             ${!businessReady ? `<div class="text-[9.5px] text-[#c4526d] font-bold truncate" title="缺號: ${missingBusinessStalls.join(', ')}">缺: <span class="font-mono">${missingBusinessStalls.join(', ')}</span></div>` : `<div class="text-[9.5px] text-[#2e6b43] font-bold truncate">已全部拍攝齊全！</div>`}
                                         </div>
-                                        <div onclick="window.jumpToGalleryCategory('營業相', 'J-')" class="doodle-tile ${chickenReady ? 'doodle-tile-mint' : 'doodle-tile-lavender'} p-2 flex flex-col justify-between cursor-pointer" title="點擊前往圖庫檢視雞檔營業相">
+
+                                        <div onclick="window.jumpToGalleryCategory('開工-雞相')" class="doodle-tile ${chickenReady ? 'doodle-tile-mint' : 'doodle-tile-lavender'} p-2 flex flex-col justify-between cursor-pointer" title="點擊前往圖庫「開工-雞相」分類">
                                             <div class="flex items-center justify-between gap-1 mb-1">
                                                 <span class="font-black text-slate-800 text-[10.5px] flex items-center gap-1 truncate">
                                                     ${makeLeafIcon(chickenReady)}
@@ -626,6 +583,7 @@ const detailsHtml = group.items.map((log, idx) => {
                                             ${!chickenReady ? `<div class="text-[9.5px] text-[#c4526d] font-bold truncate" title="缺號: ${missingChickenStalls.join(', ')}">缺: <span class="font-mono">${missingChickenStalls.join(', ')}</span></div>` : `<div class="text-[9.5px] text-[#2e6b43] font-bold truncate">已全部拍攝齊全！</div>`}
                                         </div>
                                     </div>
+
                                     <div class="grid grid-cols-2 gap-1.5">
                                         <div onclick="window.jumpToGalleryCategory('測溫相')" class="doodle-tile ${amTempPhotos >= 6 ? 'doodle-tile-mint' : 'doodle-tile-peach'} p-2 flex flex-col justify-between relative overflow-hidden cursor-pointer" title="點擊前往圖庫「測溫相」分類">
                                             ${svgWmThermo(amTempPhotos >= 6 ? '#4c9967' : '#d6894b', amTempPhotos >= 6 ? '#6fc78d' : '#f2a66d', 'w-10 h-10')}
@@ -638,6 +596,7 @@ const detailsHtml = group.items.map((log, idx) => {
                                             </div>
                                             <div class="text-[9.5px] font-bold truncate relative z-10 ${amTempPhotos >= 6 ? 'text-[#2e6b43]' : 'text-[#b8682d]'}">${amTempPhotos >= 6 ? '已達標（最少 6 張）' : '未達標（最少 6 張）'}</div>
                                         </div>
+
                                         <div onclick="window.jumpToGalleryCategory('測溫相')" class="doodle-tile ${pmTempPhotos >= 6 ? 'doodle-tile-mint' : 'doodle-tile-peach'} p-2 flex flex-col justify-between relative overflow-hidden cursor-pointer" title="點擊前往圖庫「測溫相」分類">
                                             ${svgWmThermo(pmTempPhotos >= 6 ? '#4c9967' : '#d6894b', pmTempPhotos >= 6 ? '#6fc78d' : '#f2a66d', 'w-10 h-10')}
                                             <div class="flex items-center justify-between gap-1 mb-1 relative z-10">
@@ -650,11 +609,13 @@ const detailsHtml = group.items.map((log, idx) => {
                                             <div class="text-[9.5px] font-bold truncate relative z-10 ${pmTempPhotos >= 6 ? 'text-[#2e6b43]' : 'text-[#b8682d]'}">${pmTempPhotos >= 6 ? '已達標（最少 6 張）' : '未達標（最少 6 張）'}</div>
                                         </div>
                                     </div>
+
                                     <div class="grid grid-cols-2 gap-1.5">
                                         <div onclick="window.jumpToGalleryCategory('提早收工')" class="doodle-tile p-2 flex items-center justify-between cursor-pointer" title="點擊前往圖庫「提早收工」分類">
                                             <span class="text-slate-700 font-black text-[10.5px]">提早收工</span>
                                             <span class="font-mono font-black text-[#b8682d] bg-[#fef5ea] border border-[#e6b889] px-2 py-0.5 rounded-full text-[10px] leading-none">${earlyCloseStallCount} 檔${earlyCloseCount > earlyCloseStallCount ? ` / ${earlyCloseCount} 張` : ''}</span>
                                         </div>
+
                                         <div onclick="window.jumpToGalleryCategory('清潔')" class="doodle-tile ${cleanReady ? 'doodle-tile-mint' : 'doodle-tile-cyan'} p-2 flex flex-col justify-between cursor-pointer" title="點擊前往圖庫「清潔」分類">
                                             <div class="flex items-center justify-between gap-1 mb-1">
                                                 <span class="text-slate-800 font-black text-[10.5px] flex items-center gap-1 truncate">
@@ -667,17 +628,15 @@ const detailsHtml = group.items.map((log, idx) => {
                                         </div>
                                     </div>
                                 </div>
-                            </section>`);
-                    }
+                            </section>
 
-                    if (perms.memo) {
-                        dashSecNo++;
-                        dashSectionsHtml.push(`
+                            <hr class="doodle-dot-divider">
+
                             <section class="space-y-1.5">
-                                <div class="flex items-center justify-between gap-2">
+<div class="flex items-center justify-between gap-2">
                                     <div class="flex items-center gap-1.5">
-                                        <span class="doodle-num doodle-num-3">${dashSecNo}</span>
-                                        <h3 class="text-[13px] font-black doodle-heading-3 leading-tight">任務備忘錄 (${sortedMemos.length})</h3>
+                                        <span class="doodle-num doodle-num-3">3</span>
+<h3 class="text-[13px] font-black doodle-heading-3 leading-tight">任務備忘錄 (${sortedMemos.length})</h3>
                                         ${svgSparkles}
                                     </div>
                                     <div class="flex items-center gap-1 shrink-0">
@@ -686,29 +645,22 @@ const detailsHtml = group.items.map((log, idx) => {
                                     </div>
                                 </div>
                                 <div class="space-y-1.5">${memosListHtml}</div>
-                            </section>`);
-                    }
+                            </section>
 
-                    if (perms.logs) {
-                        dashSecNo++;
-                        dashSectionsHtml.push(`
+                            <hr class="doodle-dot-divider">
+
                             <section class="space-y-1.5">
                                 <div class="flex items-center justify-between gap-2">
                                     <div class="flex items-center gap-1.5">
-                                        <span class="doodle-num doodle-num-4">${dashSecNo}</span>
-                                        <h3 class="text-[13px] font-black doodle-heading-4 leading-tight">最近操作日誌</h3>
+                                        <span class="doodle-num doodle-num-4">4</span>
+<h3 class="text-[13px] font-black doodle-heading-4 leading-tight">最近操作日誌</h3>
                                         ${svgCatWhiskers}
                                     </div>
                                     <button type="button" onclick="window.openLogsModal()" class="doodle-pill-btn px-2.5 py-0.5 text-[10px] text-[#b54761] border-[#df91a4] shrink-0">完整日誌 ▸</button>
                                 </div>
                                 <div id="dashLogsSectionHost" class="space-y-1.5">${logsListHtml}</div>
-                            </section>`);
-                    }
+                            </section>
 
-                    const nextDashHtml = `
-                    <div class="pb-6">
-                        <div class="doodle-card-frame p-2.5">
-                            ${dashSectionsHtml.length ? dashSectionsHtml.join('<hr class="doodle-dot-divider">') : '<div class="py-8 text-center text-xs font-bold text-slate-400">目前帳號未開啟任何主頁總覽區塊</div>'}
                             <div class="pt-2 flex items-center justify-center gap-2.5">
                                 ${svgPawPink}
                                 ${svgFooterDoodle}

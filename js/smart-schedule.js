@@ -87,70 +87,25 @@
             };
         })();
 
-        // Fail-Closed 智慧排班權限與固定保護人員守衛
-        const _smartCanView = (roleKey = null) => {
-            const rk = roleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
-            if (typeof window.canCurrentUserViewScheduleRole === 'function') {
-                return window.canCurrentUserViewScheduleRole(rk);
-            }
-            if (window.isAdminUnlocked?.()) return true;
-            const eff = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
-                ? window.getEffectiveTabVisibilityForCurrentUser()
-                : null;
-            if (!eff || eff.map !== true) return false;
-            return rk === 'cs' ? (window.canCurrentUserViewCsMap?.() === true) : true;
-        };
-
-        const _smartCanEdit = (roleKey = null) => {
-            const rk = roleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
-            if (typeof window.canCurrentUserEditScheduleRole === 'function') {
-                return window.canCurrentUserEditScheduleRole(rk);
-            }
-            return _smartCanView(rk);
-        };
-
-        const _smartCanManagePrefs = () => !!(window.isAdminUnlocked?.() || window.canCurrentUserEditMembers?.());
-
-        const _smartIsFixedBlocked = (canon, isClean) => {
-            if (isClean || !canon) return false;
-            if (window.isAdminUnlocked?.()) return false;
-            return !!window.SmartSched?.isProtectedFixedCsMember?.(canon);
-        };
-
-        const _LEARNING_SETTING_KEYS = new Set(['enabled', 'weight', 'decayHalfLifeDays', 'usePeriodAffinity', 'respectManualCorrections']);
-        try { localStorage.removeItem('work_cache_pref_sync_backup'); } catch (_) {}
-
         window._smartLastAiDraft = window._smartLastAiDraft || { cs: {}, clean: {} };
         window._smartAiReasons = window._smartAiReasons || { cs: {}, clean: {} };
 
         window.SchedLearning = {
-            _memPrefSyncBackup: {},
-
             init() {
-                if (_smartCanView('cs')) this.rebuildFromMultiDay('cs', { persist: false, silent: true });
-                if (_smartCanView('clean')) this.rebuildFromMultiDay('clean', { persist: false, silent: true });
+                this.rebuildFromMultiDay('cs', { persist: false, silent: true });
+                this.rebuildFromMultiDay('clean', { persist: false, silent: true });
             },
 
             saveModel(syncCloud = true) {
-                if (syncCloud && !_smartCanManagePrefs()) {
-                    window.showToast?.('🔒 儲存排班學習模型僅限授權主管或管理員', true);
-                    return false;
-                }
                 window.schedLearningModel.updatedAt = Date.now();
                 safeSetLocal('work_cache_schedule_learning_model', window.schedLearningModel);
                 if (syncCloud && currentUser && db) {
                     syncConfig('schedule_learning_model', { model: window.schedLearningModel }, false);
                 }
-                return true;
             },
 
             rebuildFromMultiDay(roleKey, opts = {}) {
                 const { persist = false, silent = true } = opts;
-                if (!_smartCanView(roleKey)) return;
-                if (persist && !_smartCanManagePrefs()) {
-                    if (!silent) window.showToast?.('🔒 重建並同步學習模型僅限授權主管或管理員', true);
-                    return;
-                }
                 const isClean = roleKey === 'clean';
                 const multiStore = (isClean ? cleanMultiDaySchedules : csMultiDaySchedules) || {};
                 const settings = window.schedLearningModel.settings || createDefaultLearningModel().settings;
@@ -497,11 +452,6 @@
             },
 
             setSetting(key, val) {
-                if (!_smartCanManagePrefs()) {
-                    window.showToast?.('🔒 修改學習模型設定僅限授權主管或管理員', true);
-                    return;
-                }
-                if (!_LEARNING_SETTING_KEYS.has(key)) return;
                 window.schedLearningModel.settings[key] = val;
                 this.saveModel(true);
                 if (document.getElementById('learningInsightsModal')) this.renderModal();
@@ -509,29 +459,30 @@
             },
 
             _getPrefSyncBackup(roleKey) {
-                const rec = this._memPrefSyncBackup?.[roleKey];
-                return (rec && Array.isArray(rec.items) && rec.items.length > 0) ? rec : null;
+                try {
+                    const all = safeGetLocal('work_cache_pref_sync_backup', {}) || {};
+                    const rec = all[roleKey];
+                    return (rec && Array.isArray(rec.items) && rec.items.length > 0) ? rec : null;
+                } catch { return null; }
             },
 
             _savePrefSyncBackup(roleKey, items) {
-                this._memPrefSyncBackup = this._memPrefSyncBackup || {};
-                if (items && items.length > 0) {
-                    const now = new Date();
-                    const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-                    this._memPrefSyncBackup[roleKey] = { ts: Date.now(), timeLabel, items };
-                } else {
-                    delete this._memPrefSyncBackup[roleKey];
-                }
-                try { localStorage.removeItem('work_cache_pref_sync_backup'); } catch (_) {}
+                try {
+                    const all = safeGetLocal('work_cache_pref_sync_backup', {}) || {};
+                    if (items && items.length > 0) {
+                        const now = new Date();
+                        const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                        all[roleKey] = { ts: Date.now(), timeLabel, items };
+                    } else {
+                        delete all[roleKey];
+                    }
+                    safeSetLocal('work_cache_pref_sync_backup', all);
+                } catch {}
             },
 
             _pendingPrefSync: null,
 
             syncLearnedToPrefs(roleKey, singleMemberName = null) {
-                if (!_smartCanEdit(roleKey) || !_smartCanManagePrefs()) {
-                    window.showToast?.('🔒 同步學習結果至人員志願僅限授權主管或管理員', true);
-                    return;
-                }
                 const isClean = roleKey === 'clean';
                 const members = singleMemberName
                     ? [singleMemberName]
@@ -695,12 +646,6 @@
             confirmPrefSync() {
                 const state = this._pendingPrefSync;
                 if (!state) return;
-                if (!_smartCanEdit(state.roleKey) || !_smartCanManagePrefs()) {
-                    document.getElementById('prefSyncPreviewModal')?.remove();
-                    this._pendingPrefSync = null;
-                    window.showToast?.('🔒 同步人員志願僅限授權主管或管理員', true);
-                    return;
-                }
                 const selected = state.diffs.filter(d => d.checked);
                 if (!selected.length) return;
 
@@ -725,10 +670,6 @@
             },
 
             restoreLastPrefSync(roleKey) {
-                if (!_smartCanEdit(roleKey) || !_smartCanManagePrefs()) {
-                    window.showToast?.('🔒 還原志願同步僅限授權主管或管理員', true);
-                    return;
-                }
                 const backup = this._getPrefSyncBackup(roleKey);
                 if (!backup || !backup.items.length) {
                     window.showToast('⚠️ 目前沒有可還原的同步紀錄', true);
@@ -751,10 +692,6 @@
 
             openModal(focusMember = '') {
                 const roleKey = window.currentMapRole === 'clean' ? 'clean' : 'cs';
-                if (!_smartCanView(roleKey)) {
-                    window.showToast?.('🔒 此功能未開放權限', true);
-                    return;
-                }
                 this.rebuildFromMultiDay(roleKey, { persist: false, silent: true });
                 if (focusMember && typeof focusMember === 'string') {
                     this._modalFilter = 'all';
@@ -883,10 +820,6 @@
                 if (!modal) return;
                 const isClean = window.currentMapRole === 'clean';
                 const roleKey = isClean ? 'clean' : 'cs';
-                if (!_smartCanView(roleKey)) {
-                    modal.remove();
-                    return;
-                }
                 const summary = this.getRoleSummary(roleKey);
                 const settings = window.schedLearningModel.settings;
                 const weightPct = Math.round((settings.weight ?? 0.65) * 100);
@@ -1101,18 +1034,8 @@
 
             undo() {
                 const roleKey = window.currentMapRole === 'clean' ? 'clean' : 'cs';
-                if (!_smartCanEdit(roleKey)) {
-                    this.undoStack = [];
-                    this.redoStack = [];
-                    return window.showToast?.('🔒 權限不足，已清空操作紀錄', true);
-                }
                 if (!this.undoStack.length) return window.showToast('目前沒有可復原的步驟');
                 const snap = this.undoStack.pop();
-                if (!_smartCanEdit(snap.roleKey)) {
-                    this.undoStack = [];
-                    this.redoStack = [];
-                    return window.showToast?.('🔒 原操作角色權限已失效，無法復原', true);
-                }
                 if (snap.roleKey !== roleKey) {
                     this.undoStack.push(snap);
                     return window.showToast('⚠️ 請切換回原本角色後再復原', true);
@@ -1135,18 +1058,8 @@
 
             redo() {
                 const roleKey = window.currentMapRole === 'clean' ? 'clean' : 'cs';
-                if (!_smartCanEdit(roleKey)) {
-                    this.undoStack = [];
-                    this.redoStack = [];
-                    return window.showToast?.('🔒 權限不足，已清空操作紀錄', true);
-                }
                 if (!this.redoStack.length) return window.showToast('目前沒有可重做的步驟');
                 const snap = this.redoStack.pop();
-                if (!_smartCanEdit(snap.roleKey)) {
-                    this.undoStack = [];
-                    this.redoStack = [];
-                    return window.showToast?.('🔒 原操作角色權限已失效，無法重做', true);
-                }
                 if (snap.roleKey !== roleKey) {
                     this.redoStack.push(snap);
                     return window.showToast('⚠️ 請切換回原本角色後再重做', true);
@@ -1167,12 +1080,11 @@
                 window.showToast(`↷ 已重做${snap.label ? '：' + snap.label : ''}`);
             },
 
-            writeMemberSubSlot(dStr, canon, subS, subE, targetLocId, isClean, clearOthers = true, _allowFixedRestore = false) {
-                const syncRoleKey = isClean ? 'clean' : 'cs';
-                if (!_smartCanEdit(syncRoleKey)) return false;
-                if (!_allowFixedRestore && _smartIsFixedBlocked(canon, isClean)) return false;
+            writeMemberSubSlot(dStr, canon, subS, subE, targetLocId, isClean, clearOthers = true) {
                 window.ensureDateSeededInTempGrid(dStr);
                 const allLocs = getSmartStationOrder(isClean);
+
+                const syncRoleKey = isClean ? 'clean' : 'cs';
                 if (isClean) {
                     allLocs.forEach(locId => {
                         const k = `${dStr}_${locId}_${subS}_${subE}`;
@@ -1253,14 +1165,6 @@
             applyRangeAction(dStr, canon, startIdx, endIdx, targetLocId, opts = {}) {
                 const { batch = false } = opts || {};
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    if (!batch) window.showToast?.('🔒 此功能未開放權限', true);
-                    return false;
-                }
-                if (_smartIsFixedBlocked(canon, isClean)) {
-                    if (!batch) window.showToast?.(`🔒 固定保護人員「${canon}」班次僅限管理員修改`, true);
-                    return false;
-                }
                 const slots = this.getRoleSlots(isClean);
                 const sIdx = Math.max(0, Math.min(startIdx, endIdx));
                 const eIdx = Math.min(slots.length - 1, Math.max(startIdx, endIdx));
@@ -1289,12 +1193,6 @@
 
             swapMembersRange(dStr, memberA, memberB, startIdx, endIdx) {
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
-                if (_smartIsFixedBlocked(memberA, isClean) || _smartIsFixedBlocked(memberB, isClean)) {
-                    return window.showToast?.('🔒 固定保護人員禁止參與班次互換', true);
-                }
                 const slots = this.getRoleSlots(isClean);
                 const sIdx = Math.max(0, Math.min(startIdx, endIdx));
                 const eIdx = Math.min(slots.length - 1, Math.max(startIdx, endIdx));
@@ -1329,9 +1227,6 @@
 
             copyPreviousDay(targetDateStr) {
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
                 const fiveDays = window.get5DayScheduleDates();
                 const idx = fiveDays.findIndex(d => d.dateStr === targetDateStr);
                 const prevDateStr = idx > 0 ? fiveDays[idx - 1].dateStr : (() => {
@@ -1354,11 +1249,7 @@
                 prevMatrix.allLocs.forEach(locId => {
                     cellNamesByLocSlot.set(locId, slots.map(() => []));
                 });
-                const targetMatrixBefore = (!isClean && !window.isAdminUnlocked?.())
-                    ? this.buildDayStateMatrix(targetDateStr, false)
-                    : null;
                 prevMatrix.members.forEach(canon => {
-                    if (_smartIsFixedBlocked(canon, isClean)) return;
                     const row = prevMatrix.memberSlots.get(canon) || [];
                     row.forEach((locs, sIdx) => {
                         if (!locs.length) return;
@@ -1370,21 +1261,6 @@
                         });
                     });
                 });
-                if (targetMatrixBefore) {
-                    targetMatrixBefore.members.forEach(canon => {
-                        if (!_smartIsFixedBlocked(canon, false)) return;
-                        const row = targetMatrixBefore.memberSlots.get(canon) || [];
-                        row.forEach((locs, sIdx) => {
-                            if (!locs.length) return;
-                            locs.forEach(locId => {
-                                const locArr = cellNamesByLocSlot.get(locId);
-                                if (locArr && locArr[sIdx] && !locArr[sIdx].includes(canon)) {
-                                    locArr[sIdx].push(canon);
-                                }
-                            });
-                        });
-                    });
-                }
 
                 if (isClean) {
                     prevMatrix.allLocs.forEach(locId => {
@@ -1708,12 +1584,6 @@
 
             assignGapCandidate(dStr, canon, startIdx, endIdx, locId, withAutoRest = true) {
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
-                if (_smartIsFixedBlocked(canon, isClean)) {
-                    return window.showToast?.(`🔒 固定保護人員「${canon}」班次僅限管理員修改`, true);
-                }
                 const slots = this.getRoleSlots(isClean);
                 const sIdx = Math.max(0, Math.min(startIdx, endIdx));
                 const eIdx = Math.min(slots.length - 1, Math.max(startIdx, endIdx));
@@ -1785,14 +1655,6 @@
             autoFillMemberRest(dStr, canon, opts = {}) {
                 const { batch = false } = opts || {};
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    if (!batch) window.showToast?.('🔒 此功能未開放權限', true);
-                    return false;
-                }
-                if (_smartIsFixedBlocked(canon, isClean)) {
-                    if (!batch) window.showToast?.(`🔒 固定保護人員「${canon}」休息時段僅限管理員修改`, true);
-                    return false;
-                }
                 const matrix = this.buildDayStateMatrix(dStr, isClean);
                 const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
                 if (sw.isOff) {
@@ -1833,12 +1695,6 @@
 
             assignWholeRowToStation(dStr, canon, locId, scope = 'full', withAutoRest = true) {
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
-                if (_smartIsFixedBlocked(canon, isClean)) {
-                    return window.showToast?.(`🔒 固定保護人員「${canon}」班次僅限管理員修改`, true);
-                }
                 const slots = this.getRoleSlots(isClean);
                 const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
                 if (sw.isOff || !sw.intervals?.length) {
@@ -1938,12 +1794,6 @@
             swapWholeDayMembers(dStr, memberA, memberB, scope = 'full') {
                 if (!memberA || !memberB || memberA === memberB) return;
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
-                if (_smartIsFixedBlocked(memberA, isClean) || _smartIsFixedBlocked(memberB, isClean)) {
-                    return window.showToast?.('🔒 固定保護人員禁止參與整日對調', true);
-                }
                 const slots = this.getRoleSlots(isClean);
                 const matrix = this.buildDayStateMatrix(dStr, isClean);
                 const rowA = matrix.memberSlots.get(memberA) || [];
@@ -2016,12 +1866,6 @@
 
             moveMemberRestToHour(dStr, canon, startHourStr, durMins = 60) {
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
-                if (_smartIsFixedBlocked(canon, isClean)) {
-                    return window.showToast?.(`🔒 固定保護人員「${canon}」休息時段僅限管理員修改`, true);
-                }
                 const slots = this.getRoleSlots(isClean);
                 const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
                 if (sw.isOff || !sw.intervals?.length) {
@@ -2119,12 +1963,6 @@
 
             removeMemberFromStation(dStr, canon, locId) {
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
-                if (_smartIsFixedBlocked(canon, isClean)) {
-                    return window.showToast?.(`🔒 固定保護人員「${canon}」班次僅限管理員修改`, true);
-                }
                 const slots = this.getRoleSlots(isClean);
                 const matrix = this.buildDayStateMatrix(dStr, isClean);
                 const row = matrix.memberSlots.get(canon) || [];
@@ -2145,9 +1983,6 @@
             fillRemainingGapsOnly(dStr) {
                 const isClean = window.currentMapRole === 'clean';
                 const roleKey = isClean ? 'clean' : 'cs';
-                if (!_smartCanEdit(roleKey)) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
                 const health0 = this.analyzeDayHealth(dStr, isClean);
                 const gaps0 = health0.issues.filter(i => i.type === 'gap');
                 if (!gaps0.length) {
@@ -2365,11 +2200,6 @@
             confirmGapFill() {
                 const st = this._pendingGapFill;
                 if (!st) return;
-                if (!_smartCanEdit(st.roleKey || (st.isClean ? 'clean' : 'cs'))) {
-                    document.getElementById('smartActionPreviewModal')?.remove();
-                    this._pendingGapFill = null;
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
                 const selected = st.plans.filter(p => p.checked);
                 if (!selected.length) return;
                 const { dStr, isClean } = st;
@@ -4091,10 +3921,6 @@
             },
 
             runLearnedAutoAssign(targetDateStr) {
-                const roleKey = window.currentMapRole === 'clean' ? 'clean' : 'cs';
-                if (!_smartCanEdit(roleKey)) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
                 const wizard = this._buildAiWizardState(targetDateStr);
                 if (!wizard) return;
                 this._aiWizard = wizard;
@@ -4103,11 +3929,6 @@
 
             resetAiWizardDefaults() {
                 if (!this._aiWizard) return;
-                if (!_smartCanEdit(this._aiWizard.roleKey)) {
-                    document.getElementById('smartActionPreviewModal')?.remove();
-                    this._aiWizard = null;
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
                 const prevIdx = this._aiWizard.stepIdx || 0;
                 const fresh = this._buildAiWizardState(this._aiWizard.targetDateStr);
                 if (!fresh) return;
@@ -4136,17 +3957,6 @@
             toggleAiWizardPick(locId, canon, roleType) {
                 const wiz = this._aiWizard;
                 if (!wiz || !wiz.plan[locId]) return;
-                if (!_smartCanEdit(wiz.roleKey)) {
-                    document.getElementById('smartActionPreviewModal')?.remove();
-                    this._aiWizard = null;
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
-                if (_smartIsFixedBlocked(canon, wiz.isClean)) {
-                    return window.showToast?.(`🔒 固定保護人員「${canon}」不參與 AI 自動指派`, true);
-                }
-                if (!smartIsGenderAllowed(canon, locId, wiz.isClean)) {
-                    return window.showToast?.(`⛔ ${canon} 性別不符合「${getSmartStationLabel(locId, wiz.isClean)}」規定`, true);
-                }
                 const entry = wiz.plan[locId];
                 const arrKey = roleType === 'primary' ? 'primary' : (roleType === 'reliever' ? 'relievers' : 'backups');
                 const alreadyIn = entry[arrKey].includes(canon);
@@ -4197,11 +4007,6 @@
             openAiStationWizardModal(resetScroll = false) {
                 const wiz = this._aiWizard;
                 if (!wiz) return;
-                if (!_smartCanEdit(wiz.roleKey)) {
-                    document.getElementById('smartActionPreviewModal')?.remove();
-                    this._aiWizard = null;
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
                 let modal = document.getElementById('smartActionPreviewModal');
                 const isFirstOpen = !modal;
                 const prevScroll = resetScroll ? 0 : (document.getElementById('aiWizardScrollArea')?.scrollTop || 0);
@@ -4817,11 +4622,6 @@
             applyAiWizardSchedule() {
                 const wiz = this._aiWizard;
                 if (!wiz) return;
-                if (!_smartCanEdit(wiz.roleKey)) {
-                    document.getElementById('smartActionPreviewModal')?.remove();
-                    this._aiWizard = null;
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
                 const { targetDateStr, isClean, roleKey, slots, activeStaff, historyDays } = wiz;
                 const sim = this.simulateAiWizardSchedule(wiz);
                 const { assigned, reasons } = sim;
@@ -4876,7 +4676,7 @@
 
                 if (preservedFixedSlots.length) {
                     preservedFixedSlots.forEach(item => {
-                        this.writeMemberSubSlot(targetDateStr, item.canon, item.start, item.end, item.locId, false, false, true);
+                        this.writeMemberSubSlot(targetDateStr, item.canon, item.start, item.end, item.locId, false, false);
                     });
                 }
 
@@ -4955,7 +4755,6 @@
                     ranges.forEach(rg => {
                         const pKey = getSmartPeriodKey(smartToMins(slots[rg.sIdx].start));
                         const candidates = members.filter(canon => {
-                            if (!isClean && this.isProtectedFixedCsMember(canon)) return false;
                             if (!smartIsGenderAllowed(canon, locId, isClean)) return false;
                             const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
                             if (sw.isOff) return false;
@@ -5156,14 +4955,9 @@
                 const { batch = false, precomputedHealth = null } = opts || {};
                 const isClean = window.currentMapRole === 'clean';
                 const roleKey = isClean ? 'clean' : 'cs';
-                if (!_smartCanEdit(roleKey)) {
-                    if (!batch) window.showToast?.('🔒 此功能未開放權限', true);
-                    return false;
-                }
                 const health = precomputedHealth || this.analyzeDayHealth(dStr, isClean);
                 const iss = health.issues[issueIdx];
                 if (!iss) return false;
-                if (iss.canon && _smartIsFixedBlocked(iss.canon, isClean)) return false;
                 const slots = this.getRoleSlots(isClean);
 
                 if (iss.type === 'gap') {
@@ -5218,9 +5012,6 @@
 
             autoFixAll(dStr) {
                 const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
                 const buildSig = (h) => `${h.issues.length}|` + h.issues.map(i => `${i.type}:${i.canon || ''}:${i.locId || ''}:${i.sIdx ?? ''}:${i.eIdx ?? ''}`).join(';');
                 const findFixableIdx = (h, skippedKeys) => h.issues.findIndex(iss => {
                     const k = `${iss.type}:${iss.canon || ''}:${iss.locId || ''}:${iss.sIdx ?? ''}:${iss.eIdx ?? ''}`;
@@ -6593,14 +6384,8 @@
             openRestPickerPopover(e, dStr, canon) {
                 if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
                 this.closePopover();
-                const isClean = window.currentMapRole === 'clean';
-                if (!_smartCanEdit(isClean ? 'clean' : 'cs')) {
-                    return window.showToast?.('🔒 此功能未開放權限', true);
-                }
-                if (_smartIsFixedBlocked(canon, isClean)) {
-                    return window.showToast?.(`🔒 固定保護人員「${canon}」休息時段僅限管理員修改`, true);
-                }
                 this._popoverState = { openedAt: Date.now() };
+                const isClean = window.currentMapRole === 'clean';
                 const durMins = this._restPickerDurMins === 30 ? 30 : 60;
                 const matrix = window.SmartSched.buildDayStateMatrix(dStr, isClean);
                 const sw = window.getMemberShiftWindowOnDate(canon, dStr, isClean);
@@ -7036,14 +6821,6 @@
 
                 const executeDrop = (dragInfo, targetEl) => {
                     if (!dragInfo || !targetEl) return false;
-                    if (window.isMobileSchedViewMode && window.isMobileSchedViewMode()) return false;
-                    const isClean = window.currentMapRole === 'clean';
-                    if (!_smartCanEdit(isClean ? 'clean' : 'cs')) return false;
-                    if (dragInfo.type !== 'member' && dragInfo.type !== 'station') return false;
-                    if (dragInfo.type === 'member' && _smartIsFixedBlocked(dragInfo.member, isClean)) {
-                        window.showToast?.(`🔒 固定保護人員「${dragInfo.member}」班次僅限管理員修改`, true);
-                        return false;
-                    }
                     const scope = window.SmartSchedUI.dragScope || 'full';
                     const autoRest = window.SmartSchedUI.autoRestOnGapAssign !== false;
 
@@ -7107,10 +6884,6 @@
                 };
 
                 container.addEventListener('dragstart', (e) => {
-                    if ((window.isMobileSchedViewMode && window.isMobileSchedViewMode()) || !_smartCanEdit()) {
-                        e.preventDefault();
-                        return;
-                    }
                     const src = e.target?.closest ? e.target.closest('[data-drag-type]') : null;
                     if (!src) return;
                     const type = src.dataset.dragType;
@@ -7156,14 +6929,11 @@
                 });
 
                 container.addEventListener('drop', (e) => {
-                    // 安全防護：僅信任內部 dragstart 建立的 _studioDrag 狀態，拒絕解析外部任意剪貼簿/拖放字串
-                    const info = window.SmartSchedUI._studioDrag;
-                    if (!info) return;
-                    if ((window.isMobileSchedViewMode && window.isMobileSchedViewMode()) || !_smartCanEdit()) {
-                        window.SmartSchedUI._studioDrag = null;
-                        clearVisualDragStates();
-                        return;
+                    let info = window.SmartSchedUI._studioDrag;
+                    if (!info && e.dataTransfer) {
+                        try { info = JSON.parse(e.dataTransfer.getData('text/plain') || 'null'); } catch (err) {}
                     }
+                    if (!info) return;
                     e.preventDefault();
                     e.stopPropagation();
                     _studioLastHoverTarget = null;
@@ -7293,12 +7063,6 @@
 
                 const isClean = window.currentMapRole === 'clean';
                 const roleKey = isClean ? 'clean' : 'cs';
-                if (!_smartCanEdit(roleKey)) {
-                    return window.showToast?.('🔒 目前為唯讀檢視模式', true);
-                }
-                if (_smartIsFixedBlocked(memberName, isClean)) {
-                    return window.showToast?.(`🔒 固定保護人員「${memberName}」班次僅限管理員修改`, true);
-                }
                 const slots = window.SmartSched.getRoleSlots(isClean);
                 const sIdx = Math.max(0, Math.min(startIdx, endIdx));
                 const eIdx = Math.min(slots.length - 1, Math.max(startIdx, endIdx));

@@ -33,24 +33,9 @@ window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], lo
             }
         };
 
-        // Fail-Closed 清潔排程權限守衛
-        const _canUseCleanerFlow = () => {
-            if (window.isAdminUnlocked?.()) return true;
-            return typeof window.canCurrentUserUseSettingsMenu === 'function'
-                && window.canCurrentUserUseSettingsMenu('cleanerFlow') === true;
-        };
-
-        const _requireCleanerFlowAccess = (silent = false) => {
-            if (_canUseCleanerFlow()) return true;
-            if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
-            return false;
-        };
-
         window.saveCleanerFlowData = () => {
-            if (!_canUseCleanerFlow()) return false;
             safeSetLocal('work_cache_cleaner_workflow', window.cleanerFlowData);
             syncConfig('cleaner_workflow', window.cleanerFlowData);
-            return true;
         };
 
         window._cfParseUTC = (dateStr) => {
@@ -231,7 +216,6 @@ window.cleanerFlowData = getLocal('work_cache_cleaner_workflow', { tasks: [], lo
         };
 
         window.moveCleanerTaskOccurrence = (taskId, fromDate, toDate) => {
-            if (!_requireCleanerFlowAccess()) return false;
             if (!taskId || !fromDate || !toDate || fromDate === toDate) return false;
             const task = (window.cleanerFlowData.tasks || []).find(t => t.id === taskId);
             if (!task) return false;
@@ -555,7 +539,6 @@ const wds = (task.weekdays || []).map(w => wdMap[w]).filter(Boolean);
         };
 
         window.toggleCleanerTaskDone = (taskId, dateStr) => {
-            if (!_requireCleanerFlowAccess()) return;
             const task = (window.cleanerFlowData.tasks || []).find(t => t.id === taskId);
             if (!task) return;
             if (!window.cleanerFlowData.logs) window.cleanerFlowData.logs = {};
@@ -575,7 +558,10 @@ const wds = (task.weekdays || []).map(w => wdMap[w]).filter(Boolean);
         };
 
 window.openCleanerFlowModal = () => {
-            if (!_requireCleanerFlowAccess()) return;
+            if (window.canCurrentUserUseSettingsMenu && !window.canCurrentUserUseSettingsMenu('cleanerFlow')) {
+                window.showToast?.('🔒 此功能未開放權限', true);
+                return;
+            }
             document.getElementById('cleanerFlowModal')?.remove();
             const todayStr = getTodayDateStr();
             const [y, m] = todayStr.split('-').map(Number);
@@ -595,10 +581,6 @@ window.openCleanerFlowModal = () => {
         window.renderCleanerFlowModal = () => {
             const modal = document.getElementById('cleanerFlowModal');
             if (!modal) return;
-            if (!_canUseCleanerFlow()) {
-                modal.remove();
-                return;
-            }
             window._cfRenderStatusCache = new Map();
             try {
             const st = window._cfState;
@@ -1025,7 +1007,6 @@ for (let i = 0; i < firstWd; i++) cellsHtml += `<div class="min-h-[112px] bg-sla
         };
 
         window.openCleanerTaskEditor = (taskId = null) => {
-            if (!_requireCleanerFlowAccess()) return;
             document.getElementById('cleanerTaskEditModal')?.remove();
             const existing = taskId ? (window.cleanerFlowData.tasks || []).find(t => t.id === taskId) : null;
             const todayStr = getTodayDateStr();
@@ -1200,7 +1181,6 @@ window.selectCleanerTaskColor = (hex) => {
         };
 
         window.saveCleanerTaskEditor = (taskId = '') => {
-            if (!_requireCleanerFlowAccess()) return;
             const title = ($('cfEditTitle')?.value || '').trim();
             if (!title) return window.showToast('請輸入清潔項目名稱', true);
             const note = ($('cfEditNote')?.value || '').trim();
@@ -1240,26 +1220,11 @@ window.selectCleanerTaskColor = (hex) => {
         };
 
         window.deleteCleanerTask = (taskId) => {
-            if (!_requireCleanerFlowAccess()) return;
-            if (!window.isAdminUnlocked?.()) {
-                if (typeof window.openAdminAuthModal === 'function') {
-                    window.openAdminAuthModal({
-                        title: '管理員驗證（刪除清潔排程項目）',
-                        forcePrompt: true,
-                        onSuccess: () => window.deleteCleanerTask(taskId)
-                    });
-                } else {
-                    window.showToast?.('🔒 刪除清潔排程項目僅限管理員操作', true);
-                }
-                return;
-            }
-            const target = (window.cleanerFlowData.tasks || []).find(t => t.id === taskId);
             window.showConfirm('刪除排程', '確定要刪除這個清潔流程項目嗎？', () => {
 window.cleanerFlowData.tasks = (window.cleanerFlowData.tasks || []).filter(t => t.id !== taskId);
                 if (window.cleanerFlowData.logs) delete window.cleanerFlowData.logs[taskId];
                 if (window.cleanerFlowData.moves) delete window.cleanerFlowData.moves[taskId];
                 window.saveCleanerFlowData();
-                window.writeGalleryLog?.('刪除清潔排程', target ? target.title : String(taskId));
                 document.getElementById('cleanerTaskEditModal')?.remove();
                 window.renderCleanerFlowModal();
                 window.showToast('🗑️ 已刪除排程');

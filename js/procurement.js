@@ -39,23 +39,7 @@
             refPage.parentElement.appendChild(page);
         };
 
-        // Fail-Closed 採購權限守衛
-        const _canAccessProcurement = () => {
-            if (window.isAdminUnlocked?.()) return true;
-            const eff = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
-                ? window.getEffectiveTabVisibilityForCurrentUser()
-                : null;
-            return !!(eff && eff.procurement === true);
-        };
-
-        const _requireProcurementAccess = (silent = false) => {
-            if (_canAccessProcurement()) return true;
-            if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
-            return false;
-        };
-
         window.saveProcurementRecords = () => {
-            if (!_canAccessProcurement()) return false;
             if (!Array.isArray(window.procurementRecords)) window.procurementRecords = [];
             const nowTs = Date.now();
             window._prLastSavedUpdatedAt = nowTs;
@@ -64,7 +48,6 @@
                 records: window.procurementRecords,
                 updatedAt: nowTs
             });
-            return true;
         };
 
         const _prNormalizeCategory = (rawCat, itemName = '') => {
@@ -702,7 +685,6 @@
         };
 
         window.confirmProcurementArrival = (recId) => {
-            if (!_requireProcurementAccess()) return;
             const rec = (window.procurementRecords || []).find(r => r.id === recId);
             if (!rec) return;
             const qty = parseFloat($('prArrivalQtyInput')?.value);
@@ -725,7 +707,6 @@
         };
 
         window.setProcurementItemRemainQty = (itemKey, nextQty) => {
-            if (!_requireProcurementAccess()) return;
             const safeQty = Math.max(0, Number((parseFloat(nextQty) || 0).toFixed(2)));
             const matched = [];
             (window.procurementRecords || []).forEach(rec => {
@@ -765,14 +746,12 @@
         };
 
         window.adjustProcurementItemRemainQty = (itemKey, delta) => {
-            if (!_requireProcurementAccess()) return;
             const it = window.computeProcurementAnalytics().itemSummaries.find(x => x.itemKey === itemKey);
             if (!it) return;
             window.setProcurementItemRemainQty(itemKey, Math.max(0, (Number(it.remainingQty) || 0) + Number(delta || 0)));
         };
 
         window.markProcurementUsedUp = (recId, dateStr = '') => {
-            if (!_requireProcurementAccess()) return;
             const rec = (window.procurementRecords || []).find(r => r.id === recId);
             if (!rec) return;
             const norm = _prNormalizeRecord(rec);
@@ -793,7 +772,6 @@
         };
 
         window.clearProcurementUsedUp = (recId) => {
-            if (!_requireProcurementAccess()) return;
             const rec = (window.procurementRecords || []).find(r => r.id === recId);
             if (!rec) return;
             rec.usedUpDate = '';
@@ -806,7 +784,6 @@
         };
 
         window.openProcurementUsedUpPicker = (recId) => {
-            if (!_requireProcurementAccess()) return;
             const rec = (window.procurementRecords || []).find(r => r.id === recId);
             if (!rec) return;
             const norm = _prNormalizeRecord(rec);
@@ -842,7 +819,6 @@
         };
 
         window.toggleProcurementRecordCategory = (recId) => {
-            if (!_requireProcurementAccess()) return;
             const rec = (window.procurementRecords || []).find(r => r.id === recId);
             if (!rec) return;
             const norm = _prNormalizeRecord(rec);
@@ -861,7 +837,6 @@
         };
 
         window.toggleProcurementItemCategory = (itemKey) => {
-            if (!_requireProcurementAccess()) return;
             const parts = String(itemKey || '').split('::');
             if (parts.length < 2) return;
             const curCat = parts[0];
@@ -890,7 +865,6 @@
         };
 
         window.deleteProcurementRecord = (recId) => {
-            if (!_requireProcurementAccess()) return;
             const rec = (window.procurementRecords || []).find(r => r.id === recId);
             if (!rec) return;
             const norm = _prNormalizeRecord(rec) || rec;
@@ -900,7 +874,6 @@
                 () => {
                     window.procurementRecords = (window.procurementRecords || []).filter(r => r.id !== recId);
                     window.saveProcurementRecords();
-                    window.writeGalleryLog?.('刪除採購紀錄', norm.name);
                     document.getElementById('procurementEditModal')?.remove();
                     window.renderProcurementPage();
                     if (window._prOpenedDetailKey) {
@@ -914,18 +887,13 @@
         };
 
         window.clearAllProcurementRecords = () => {
-            if (!_requireProcurementAccess()) return;
             const total = Array.isArray(window.procurementRecords) ? window.procurementRecords.length : 0;
             if (!total) {
                 window.showToast('目前沒有任何採購紀錄');
                 return;
             }
-            if (typeof window.openAdminAuthModal !== 'function') {
-                return window.showToast?.('🔒 無法驗證管理員身分，已中止清空', true);
-            }
-            window.openAdminAuthModal({
+            window.openAdminAuthModal?.({
                 title: '管理員驗證（清空全部採購紀錄）',
-                forcePrompt: true,
                 onSuccess: () => {
                     window.showConfirm(
                         '清空全部採購紀錄',
@@ -933,7 +901,6 @@
                         () => {
                             window.procurementRecords = [];
                             window.saveProcurementRecords();
-                            window.writeGalleryLog?.('清空全部採購紀錄', `共 ${total} 筆`);
                             window._prOpenedDetailKey = '';
                             ['procurementEditModal', 'prItemDetailModal', 'prUsedUpModal', 'prArrivalModal'].forEach(id => {
                                 document.getElementById(id)?.remove();
@@ -1320,7 +1287,6 @@
         };
 
         window.saveProcurementEditor = (editId = '') => {
-            if (!_requireProcurementAccess()) return;
             const name = ($('prEditName')?.value || '').trim();
             const qtyRaw = ($('prEditQty')?.value || '').trim();
             const qty = qtyRaw === '' ? 0 : parseFloat(qtyRaw);
@@ -1402,7 +1368,6 @@
 
         // === 匯出功能（統計文字 + Excel + CSV） ===
         window.openProcurementExportModal = () => {
-            if (!_requireProcurementAccess()) return;
             document.getElementById('procurementExportModal')?.remove();
             const data = window.computeProcurementAnalytics();
             const { todayStr, itemSummaries, enrichedAll } = data;
@@ -1467,7 +1432,6 @@
         };
 
         window.downloadProcurementExcel = async (useTableFilter = false) => {
-            if (!_requireProcurementAccess()) return;
             const { todayStr, enrichedAll } = window.computeProcurementAnalytics();
             const targetRows = useTableFilter ? _prGetFilteredTableRows(enrichedAll) : enrichedAll;
             if (!targetRows.length) return window.showToast('目前沒有可匯出的採購紀錄', true);
@@ -1508,7 +1472,6 @@
         };
 
         window.downloadProcurementCSV = (useTableFilter = false) => {
-            if (!_requireProcurementAccess()) return;
             const { todayStr, enrichedAll } = window.computeProcurementAnalytics();
             const targetRows = useTableFilter ? _prGetFilteredTableRows(enrichedAll) : enrichedAll;
             if (!targetRows.length) return window.showToast('目前沒有可匯出的採購紀錄', true);
@@ -1854,7 +1817,6 @@
         };
 
         window.confirmProcurementImport = () => {
-            if (!_requireProcurementAccess()) return;
             const st = window._prImportState;
             const toImport = st.skipDuplicates ? st.parsedRows.filter(r => !r.isDuplicate) : st.parsedRows;
             if (!toImport.length) return window.showToast('沒有可匯入的紀錄', true);
@@ -1883,14 +1845,12 @@
             });
 
             window.saveProcurementRecords();
-            window.writeGalleryLog?.('匯入採購紀錄', `共 ${toImport.length} 筆`);
             document.getElementById('procurementImportModal')?.remove();
             window.renderProcurementPage();
             window.showToast(`✅ 已成功匯入 ${toImport.length} 筆採購紀錄！`);
         };
 
         window.openProcurementImportModal = () => {
-            if (!_requireProcurementAccess()) return;
             document.getElementById('procurementImportModal')?.remove();
             window._prImportState = {
                 workbook: null,
@@ -2087,7 +2047,6 @@
         };
 
         window.batchChangeProcurementCategory = (nextCat) => {
-            if (!_requireProcurementAccess()) return;
             const st = window._prState;
             const ids = new Set(st.selectedIds || []);
             if (!ids.size) return window.showToast('請先選取至少一筆紀錄', true);
@@ -2110,7 +2069,6 @@
         };
 
         window.openProcurementBatchDateModal = (mode = 'arrival') => {
-            if (!_requireProcurementAccess()) return;
             const ids = window._prState.selectedIds || [];
             if (!ids.length) return window.showToast('請先選取至少一筆紀錄', true);
             document.getElementById('prBatchDateModal')?.remove();
@@ -2144,7 +2102,6 @@
         };
 
         window.confirmProcurementBatchDate = (mode = 'arrival') => {
-            if (!_requireProcurementAccess()) return;
             const st = window._prState;
             const ids = new Set(st.selectedIds || []);
             if (!ids.size) return;
@@ -2178,37 +2135,21 @@
         };
 
         window.batchDeleteProcurementRecords = () => {
-            if (!_requireProcurementAccess()) return;
             const st = window._prState;
             const ids = new Set(st.selectedIds || []);
             if (!ids.size) return window.showToast('請先選取至少一筆紀錄', true);
-            const runBatchDelete = () => {
-                window.showConfirm(
-                    '批量刪除採購紀錄',
-                    `確定要刪除已選取的 ${ids.size} 筆採購紀錄嗎？刪除後將同步雲端且無法復原。`,
-                    () => {
-                        window.procurementRecords = (window.procurementRecords || []).filter(r => !ids.has(r.id));
-                        window.saveProcurementRecords();
-                        window.writeGalleryLog?.('批量刪除採購紀錄', `共 ${ids.size} 筆`);
-                        st.selectedIds = [];
-                        st.selectMode = false;
-                        window.renderProcurementPage();
-                        window.showToast(`🗑️ 已批量刪除 ${ids.size} 筆採購紀錄`);
-                    }
-                );
-            };
-            if (!window.isAdminUnlocked?.()) {
-                if (typeof window.openAdminAuthModal !== 'function') {
-                    return window.showToast?.('🔒 批量刪除採購紀錄僅限管理員操作', true);
+            window.showConfirm(
+                '批量刪除採購紀錄',
+                `確定要刪除已選取的 ${ids.size} 筆採購紀錄嗎？刪除後將同步雲端且無法復原。`,
+                () => {
+                    window.procurementRecords = (window.procurementRecords || []).filter(r => !ids.has(r.id));
+                    window.saveProcurementRecords();
+                    st.selectedIds = [];
+                    st.selectMode = false;
+                    window.renderProcurementPage();
+                    window.showToast(`🗑️ 已批量刪除 ${ids.size} 筆採購紀錄`);
                 }
-                window.openAdminAuthModal({
-                    title: `管理員驗證（批量刪除 ${ids.size} 筆採購紀錄）`,
-                    forcePrompt: true,
-                    onSuccess: runBatchDelete
-                });
-                return;
-            }
-            runBatchDelete();
+            );
         };
 
         // === 明細表格視圖（序號 / 物品名稱 / 數量 / 單位 / 申請日期 / 到貨日期；支援批量選取與操作開關） ===
@@ -2422,10 +2363,6 @@
             window.ensureProcurementPageMounted();
             const page = $('procurementPage');
             if (!page) return;
-            if (!_canAccessProcurement()) {
-                page.innerHTML = '';
-                return;
-            }
             const st = window._prState;
             const data = window.computeProcurementAnalytics();
             const { summary } = data;

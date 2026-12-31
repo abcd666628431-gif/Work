@@ -1,58 +1,3 @@
-        // Fail-Closed 排班權限與固定保護人員守衛
-        window.canCurrentUserViewScheduleRole = (roleKey = null) => {
-            const rk = roleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
-            if (window.isAdminUnlocked?.()) return true;
-            const eff = typeof window.getEffectiveTabVisibilityForCurrentUser === 'function'
-                ? window.getEffectiveTabVisibilityForCurrentUser()
-                : null;
-            if (!eff || eff.map !== true) return false;
-            if (rk === 'cs') {
-                return typeof window.canCurrentUserViewCsMap === 'function' && window.canCurrentUserViewCsMap() === true;
-            }
-            return true;
-        };
-
-        window.canCurrentUserEditScheduleRole = (roleKey = null) => {
-            const rk = roleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
-            if (window.isAdminUnlocked?.()) return true;
-            return window.canCurrentUserViewScheduleRole(rk);
-        };
-
-        window.requireScheduleRoleAccess = (roleKey = null, mode = 'edit', silent = false) => {
-            const ok = mode === 'view'
-                ? window.canCurrentUserViewScheduleRole(roleKey)
-                : window.canCurrentUserEditScheduleRole(roleKey);
-            if (ok) return true;
-            if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
-            return false;
-        };
-
-        window.isProtectedFixedMemberBlocked = (name, roleKey = null) => {
-            const rk = roleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
-            if (rk === 'clean' || !name) return false;
-            if (window.isAdminUnlocked?.()) return false;
-            const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(name) : String(name).trim();
-            if (!canon) return false;
-            if (typeof window.SmartSched?.isProtectedFixedCsMember === 'function') {
-                return window.SmartSched.isProtectedFixedCsMember(canon);
-            }
-            const prof = window.getMemberProfile ? window.getMemberProfile(canon) : null;
-            if (prof && typeof prof.isFixedPreserve === 'boolean') return prof.isFixedPreserve;
-            return canon === '周靜儀';
-        };
-
-        const _requireScheduleAdmin = (title, onSuccess) => {
-            if (window.isAdminUnlocked?.()) return true;
-            if (typeof window.openAdminAuthModal === 'function' && typeof onSuccess === 'function') {
-                window.openAdminAuthModal({ title, forcePrompt: true, onSuccess });
-            } else {
-                window.showToast?.('🔒 此高危操作僅限管理員執行', true);
-            }
-            return false;
-        };
-
-        const _CS_PRESET_EDIT_FIELDS = new Set(['code', 'time', 'work', 'rest']);
-
         window._csExportState = { dateStr: '', includeStdNotes: true };
 
         window.getCsExcelExportColumns = () => {
@@ -68,7 +13,6 @@
         };
 
         window.buildCsExcelMatrix = (dateStr, includeStdNotes = true) => {
-            if (!window.canCurrentUserViewScheduleRole('cs')) return [['未授權']];
             if ($('scheduleManageModal')?.classList.contains('flex') && typeof window.captureAll5DayDomValues === 'function') {
                 window.captureAll5DayDomValues();
             }
@@ -312,7 +256,6 @@
         };
 
         window.copyCsScheduleForExcel = async () => {
-            if (!window.requireScheduleRoleAccess('cs', 'view')) return;
             const matrix = window.readCsExportPreviewMatrix();
             const { html, tsv } = window.buildCsExportClipboardPayload(matrix);
 
@@ -352,7 +295,6 @@
         };
 
         window.downloadCsScheduleExcelFile = async () => {
-            if (!window.requireScheduleRoleAccess('cs', 'view')) return;
             try { await window.ensureXlsxLoaded(); } catch (e) { return window.showToast(e.message, true); }
             const dateStr = window._csExportState.dateStr || getTodayDateStr();
             const matrix = window.readCsExportPreviewMatrix();
@@ -408,10 +350,6 @@
         window._csRosterDebounceTimer = null;
         window._csRosterSyncDirty = false;
         window.flushCsWeeklyRosterSave = () => {
-            if (!window.canCurrentUserEditScheduleRole('cs')) {
-                window._csRosterSyncDirty = false;
-                return;
-            }
             if (window._csPresetSaveTimer) {
                 clearTimeout(window._csPresetSaveTimer);
                 window._csPresetSaveTimer = null;
@@ -440,7 +378,6 @@
             });
         }
         window.saveCsWeeklyRosterData = () => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
             window._lastCsRosterLocalEditTs = Date.now();
             window._csRosterSyncDirty = true;
             window.pruneDateMapInPlace(window.csWeeklyRosterStore, CLOUD_HISTORY_KEEP_DAYS);
@@ -557,8 +494,6 @@
         };
 
         window.addCsPresetItem = () => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
-            if (!_requireScheduleAdmin('管理員驗證（新增客服預設班別）', () => window.addCsPresetItem())) return;
             const presets = window.getCsShiftPresets();
             const theme = CS_PRESET_COLOR_THEMES[presets.length % CS_PRESET_COLOR_THEMES.length];
             const newId = 'S_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 4);
@@ -582,22 +517,18 @@
         };
 
         window.removeCsPresetItem = (idx) => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
-            if (!_requireScheduleAdmin('管理員驗證（刪除客服預設班別）', () => window.removeCsPresetItem(idx))) return;
             const presets = window.getCsShiftPresets();
             if (presets.length <= 1) return window.showToast('⚠️ 至少需保留 1 個班次時段', true);
             const target = presets[idx];
             if (!target) return;
 
-            window.showConfirm('刪除班次時段', `確定要刪除「${target.code} (${target.time})」嗎？（過往歷史日期班次將保留）`, () => {
+            window.showConfirm('刪除班次時段', `確定要刪除「${target.code} (${target.time})」嗎？`, () => {
                 const removed = presets.splice(idx, 1)[0];
                 if (removed && window.activeCsShiftBrush === removed.id) {
                     window.activeCsShiftBrush = presets[0]?.id || 'OFF';
                 }
-                const todayStr = getNowInputStrs().date;
                 if (removed?.id && window.csWeeklyRosterStore && typeof window.csWeeklyRosterStore === 'object') {
                     Object.keys(window.csWeeklyRosterStore).forEach(dStr => {
-                        if (dStr < todayStr) return; // 保護歷史日期紀錄不被破壞
                         const dayMap = window.csWeeklyRosterStore[dStr];
                         if (!dayMap || typeof dayMap !== 'object') return;
                         Object.keys(dayMap).forEach(mName => {
@@ -743,9 +674,6 @@
         };
 
         window.updateCsPresetItem = (idx, field, val) => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
-            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 修改預設班別僅限管理員操作', true);
-            if (!_CS_PRESET_EDIT_FIELDS.has(field)) return;
             const presets = window.getCsShiftPresets();
             const target = presets[idx];
             if (!target) return;
@@ -798,7 +726,6 @@
 
 
         window.copyPrevWeekCsRoster = () => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
             const curWeek = window.getCsWeekDates(window.csRosterWeekOffset);
             const prevWeek = window.getCsWeekDates(window.csRosterWeekOffset - 1);
 
@@ -827,8 +754,6 @@
         };
 
 window.clearCurrentWeekCsRoster = () => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
-            if (!_requireScheduleAdmin('管理員驗證（清空整週客服更表）', () => window.clearCurrentWeekCsRoster())) return;
             const curWeek = window.getCsWeekDates(window.csRosterWeekOffset);
             const rangeText = `${curWeek[0].shortDate} ～ ${curWeek[6].shortDate}`;
             window.showConfirm('清空本週更表', `確定要清空【${rangeText}】整週的客服固定班次嗎？\n注意：這將會同步清除該週在 5日排班表中的對應班次。`, () => {
@@ -846,7 +771,6 @@ window.clearCurrentWeekCsRoster = () => {
                 window.syncActiveTodaySchedule();
                 safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
                 syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });
-                window.writeGalleryLog?.('清空本週客服更表', rangeText);
 
                 window.saveCsWeeklyRosterData();
                 window.refreshCsRosterViewOnly();
@@ -860,7 +784,7 @@ window.clearCurrentWeekCsRoster = () => {
         };
 
         window.openCsWeeklyRosterModal = () => {
-            if (!window.requireScheduleRoleAccess('cs', 'view')) return;
+            if (!window.canCurrentUserViewCsMap?.()) return;
             let modal = $('csWeeklyRosterModal');
             if (!modal) {
                 modal = document.createElement('div');
@@ -1132,7 +1056,6 @@ window.clearCurrentWeekCsRoster = () => {
         };
 
         window.downloadCsRosterTemplateCsv = () => {
-            if (!window.requireScheduleRoleAccess('cs', 'view')) return;
             const weekDays = window.getCsWeekDates(window.csRosterWeekOffset);
             const csList = (Array.isArray(csMembersStore) && csMembersStore.length) ? csMembersStore : teamMembers;
             const csvCell = (val) => {
@@ -1160,7 +1083,6 @@ window.clearCurrentWeekCsRoster = () => {
         };
 
         window.openCsRosterImportModal = () => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
             document.getElementById('csRosterImportModal')?.remove();
             window._csImportParsedCache = null;
 
@@ -1195,9 +1117,9 @@ window.clearCurrentWeekCsRoster = () => {
                     <textarea id="csImportTextarea" oninput="window.previewCsRosterImport()" placeholder="姓名,2026-12-07,2026-12-08,2026-12-09&#10;蔣開紅,早班,08:30-16:30,OFF&#10;何雪芬,中班,晚班,長班" class="w-full h-36 bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-[11px] font-mono font-bold text-slate-800 leading-relaxed focus:outline-none focus:border-emerald-500 resize-none"></textarea>
 
                     <div class="flex flex-wrap items-center gap-3 text-[11px] font-bold text-slate-600 shrink-0">
-                        <label class="inline-flex items-center gap-1 cursor-pointer select-none ${window.isAdminUnlocked?.() ? '' : 'opacity-50'}">
-                            <input type="checkbox" id="csImportAutoAddMembers" ${window.isAdminUnlocked?.() ? '' : 'disabled'} class="rounded text-emerald-600">
-                            <span>自動加入名單外的新成員（限管理員）</span>
+                        <label class="inline-flex items-center gap-1 cursor-pointer select-none">
+                            <input type="checkbox" id="csImportAutoAddMembers" checked class="rounded text-emerald-600">
+                            <span>自動加入名單外的新成員</span>
                         </label>
                         <label class="inline-flex items-center gap-1 cursor-pointer select-none">
                             <input type="checkbox" id="csImportOverwrite" checked class="rounded text-emerald-600">
@@ -1220,10 +1142,6 @@ window.clearCurrentWeekCsRoster = () => {
         };
 
         window.handleCsRosterImportFile = async (input) => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) {
-                if (input) input.value = '';
-                return;
-            }
             const file = input?.files?.[0];
             if (!file) return;
             try {
@@ -1282,14 +1200,13 @@ window.clearCurrentWeekCsRoster = () => {
         };
 
         window.confirmCsRosterImport = () => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
             const res = window._csImportParsedCache;
             if (!res || !res.ok) return window.showToast('⚠️ 尚未有可匯入的資料', true);
 
-            const autoAddMembers = !!window.isAdminUnlocked?.() && !!document.getElementById('csImportAutoAddMembers')?.checked;
+            const autoAddMembers = !!document.getElementById('csImportAutoAddMembers')?.checked;
             const overwrite = !!document.getElementById('csImportOverwrite')?.checked;
 
-            if (res.newPresets.length > 0 && window.isAdminUnlocked?.()) {
+            if (res.newPresets.length > 0) {
                 const presets = window.getCsShiftPresets();
                 res.newPresets.forEach(np => {
                     const cleanPreset = { ...np };
@@ -1322,11 +1239,8 @@ window.clearCurrentWeekCsRoster = () => {
                 }
             }
 
-            const allowedMemberSet = new Set(Array.isArray(csMembersStore) ? csMembersStore : []);
             let appliedCount = 0;
             res.entries.forEach(({ dateStr, memberName, shiftId }) => {
-                if (!window.isAdminUnlocked?.() && !allowedMemberSet.has(memberName)) return;
-                if (window.isProtectedFixedMemberBlocked(memberName, 'cs')) return;
                 if (!window.csWeeklyRosterStore[dateStr]) window.csWeeklyRosterStore[dateStr] = {};
                 if (!overwrite && window.csWeeklyRosterStore[dateStr][memberName]) return;
                 window.csWeeklyRosterStore[dateStr][memberName] = shiftId;
@@ -1382,10 +1296,6 @@ window.clearCurrentWeekCsRoster = () => {
         };
 
         window.applyCsRosterCell = (dateStr, memberName, cellEl) => {
-            if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
-            if (window.isProtectedFixedMemberBlocked(memberName, 'cs')) {
-                return window.showToast?.('🔒 固定保護人員班次僅限管理員修改', true);
-            }
             const brush = window.activeCsShiftBrush;
             if (!brush) return window.showToast('請先在上方選取要填入的班次畫筆！', true);
 
@@ -1419,10 +1329,6 @@ window.clearCurrentWeekCsRoster = () => {
         window.renderCsWeeklyRosterModal = () => {
             const modal = $('csWeeklyRosterModal');
             if (!modal) return;
-            if (!window.canCurrentUserViewScheduleRole('cs')) {
-                window.closeCsWeeklyRosterModal?.();
-                return;
-            }
 
             if (document.getElementById('csRosterModalCard') && !modal.classList.contains('hidden')) {
                 window.refreshCsRosterViewOnly();
@@ -1631,12 +1537,8 @@ window.clearCurrentWeekCsRoster = () => {
         };
 
         window.openPositionPriorityModal = () => {
-            const isClean = window.currentMapRole === 'clean';
-            if (!window.requireScheduleRoleAccess(isClean ? 'clean' : 'cs', 'edit')) return;
-            if (!window.isAdminUnlocked?.() && !window.canCurrentUserEditMembers?.()) {
-                return window.showToast?.('🔒 優先度看板僅限授權排班主管或管理員使用', true);
-            }
             window.currentPriorityRankIndex = 'ALL'; // 每次打開預設顯示全部三合一
+            const isClean = window.currentMapRole === 'clean';
             const modal = $('positionPriorityModal');
             if (!modal) return;
 
@@ -1658,11 +1560,6 @@ window.clearCurrentWeekCsRoster = () => {
 
         window.autoSyncPriorityMatrixFromPrefs = (shouldToast = true) => {
             const isClean = window.currentMapRole === 'clean';
-            if (!window.canCurrentUserEditScheduleRole(isClean ? 'clean' : 'cs')) return;
-            if (!window.isAdminUnlocked?.() && !window.canCurrentUserEditMembers?.()) {
-                if (shouldToast) window.showToast?.('🔒 優先度設定僅限授權主管或管理員修改', true);
-                return;
-            }
             const roleKey = isClean ? 'clean' : 'cs';
             const memberList = isClean ? cleanMembersStore : csMembersStore;
             
@@ -2010,11 +1907,6 @@ window.clearCurrentWeekCsRoster = () => {
         };
 
         window.savePositionPriorityMatrix = async () => {
-            const isClean = window.currentMapRole === 'clean';
-            if (!window.requireScheduleRoleAccess(isClean ? 'clean' : 'cs', 'edit')) return;
-            if (!window.isAdminUnlocked?.() && !window.canCurrentUserEditMembers?.()) {
-                return window.showToast?.('🔒 儲存優先度設定僅限授權主管或管理員', true);
-            }
             window.capturePriorityBoardDomState();
 
             safeSetLocal('work_cache_loc_priority', window.locPriorityMatrix);
@@ -2075,7 +1967,6 @@ if (currentUser && db) {
 
         window.setMobileSchedMode = (mode) => {
             const nextMode = mode === 'edit' ? 'edit' : 'view';
-            if (nextMode === 'edit' && !window.requireScheduleRoleAccess(null, 'edit')) return;
             if (window.mobileSchedMode === nextMode) return;
             window.mobileSchedMode = nextMode;
             if (nextMode === 'view') {
@@ -2278,10 +2169,6 @@ if (currentUser && db) {
             if (existing) { existing.remove(); return; }
             const dStr = window.SmartSchedUI?.getActiveDateStr?.() || getNowInputStrs().date;
             const isClean = window.currentMapRole === 'clean';
-            const roleKey = isClean ? 'clean' : 'cs';
-            const canEditThisRole = window.canCurrentUserEditScheduleRole(roleKey);
-            const canEditMembers = !!(window.isAdminUnlocked?.() || window.canCurrentUserEditMembers?.());
-            const canViewCs = window.canCurrentUserViewScheduleRole('cs');
             const isIdMode = window.nonLocalDisplayMode === 'id';
             const isStation = (window.scheduleViewLayout || 'station') === 'station';
             const isCards = isStation && window.SmartSchedUI?.subView === 'cards';
@@ -2302,15 +2189,15 @@ if (currentUser && db) {
                     <button type="button" onclick="${close} window.SmartSchedUI.toggleClassicSingleDayMode(${!isSingle});" class="px-2 py-1.5 rounded-lg text-[11px] font-black border bg-slate-50 text-slate-700 border-slate-200">${isSingle ? '看全部5日' : '只看單日'}</button>
                 </div>
                 <div class="border-t border-slate-100 pt-1 space-y-0.5">
-                    ${canEditThisRole ? `<button type="button" onclick="${close} window.saveGridSchedule();" class="w-full px-3 py-2 rounded-lg text-[12px] font-black text-emerald-700 hover:bg-emerald-50 text-left">儲存排班</button>` : ''}
-                    ${canEditThisRole ? `<button type="button" onclick="${close} window.SmartSched?.runLearnedAutoAssign('${dStr}');" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-indigo-700 hover:bg-indigo-50 text-left">AI 學習排班</button>` : ''}
+                    <button type="button" onclick="${close} window.saveGridSchedule();" class="w-full px-3 py-2 rounded-lg text-[12px] font-black text-emerald-700 hover:bg-emerald-50 text-left">儲存排班</button>
+                    <button type="button" onclick="${close} window.SmartSched?.runLearnedAutoAssign('${dStr}');" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-indigo-700 hover:bg-indigo-50 text-left">AI 學習排班</button>
                     <button type="button" onclick="event.stopPropagation(); ${close} window.toggleDayCardActionMenu('${dStr}', null);" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">排班工具／匯出</button>
-                    ${canEditMembers ? `<button type="button" onclick="${close} window.openMemberRosterModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">管理成員名單</button>` : ''}
+                    <button type="button" onclick="${close} window.openMemberRosterModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">管理成員名單</button>
                 </div>
                 <div class="border-t border-slate-100 pt-1 space-y-0.5">
-                    ${(!isClean && canViewCs) ? `<button type="button" onclick="${close} window.openCsWeeklyRosterModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">7日班次更表</button>` : ''}
-                    ${canEditMembers ? `<button type="button" onclick="${close} window.SchedLearning.openModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-indigo-700 hover:bg-indigo-50 text-left">數據學習洞察中心</button>` : ''}
-                    ${canEditMembers ? `<button type="button" onclick="${close} window.openPositionPriorityModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">優先度看板</button>` : ''}
+                    ${!isClean ? `<button type="button" onclick="${close} window.openCsWeeklyRosterModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">7日班次更表</button>` : ''}
+                    <button type="button" onclick="${close} window.SchedLearning.openModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-indigo-700 hover:bg-indigo-50 text-left">數據學習洞察中心</button>
+                    <button type="button" onclick="${close} window.openPositionPriorityModal();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 text-left">優先度看板</button>
                     <button type="button" onclick="${close} window.toggleNonLocalDisplayMode();" class="w-full px-3 py-2 rounded-lg text-[12px] font-bold text-slate-700 hover:bg-slate-100 flex items-center justify-between gap-2 text-left">
                         <span>外地人顯示編號</span>
                         <span class="w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${isIdMode ? 'bg-indigo-600 justify-end' : 'bg-slate-300 justify-start'}">
@@ -2324,17 +2211,6 @@ if (currentUser && db) {
         };
 
 window.openScheduleManager = () => {
-            if (!window.canCurrentUserViewScheduleRole('clean') && !window.canCurrentUserViewScheduleRole('cs')) {
-                window.showToast?.('🔒 此功能未開放權限', true);
-                return;
-            }
-            if (window.currentMapRole !== 'clean' && !window.canCurrentUserViewScheduleRole('cs')) {
-                if (typeof window.toggleMapRoleMode === 'function') {
-                    window.toggleMapRoleMode('clean');
-                } else {
-                    window.currentMapRole = 'clean';
-                }
-            }
             window.flushDeferredSync?.();
             if (window.isMobileSchedViewport()) {
                 window.mobileSchedMode = 'view';
@@ -2405,7 +2281,6 @@ window.openScheduleManager = () => {
         window.queueScheduleCellSync = (dateStr, locId, start, end, rawVal = '', forceRoleKey = null) => {
             if (!dateStr || !locId || !start || !end) return;
             const roleKey = forceRoleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
-            if (!window.canCurrentUserEditScheduleRole(roleKey)) return;
             const cellKey = `${dateStr}_${locId}_${start}_${end}`;
             const names = window.splitMemberNamesSafe ? window.splitMemberNamesSafe(rawVal || '') : String(rawVal || '').split('\n').map(s => s.trim()).filter(Boolean);
             window._schedPendingCellOps[roleKey].set(cellKey, {
@@ -2429,10 +2304,6 @@ window.openScheduleManager = () => {
 
         window.flushScheduleCellSync = async (targetRoleKey = null) => {
             const roleKey = targetRoleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
-            if (!window.canCurrentUserEditScheduleRole(roleKey)) {
-                window._schedPendingCellOps?.[roleKey]?.clear?.();
-                return false;
-            }
             const isClean = roleKey === 'clean';
             if (window._schedCellSyncTimers[roleKey]) {
                 clearTimeout(window._schedCellSyncTimers[roleKey]);
@@ -2527,7 +2398,6 @@ window.openScheduleManager = () => {
         };
 
         const _tryPatchRemoteCellsInPlace = (isClean, cellKeys = []) => {
-            if (!isClean && !window.canCurrentUserViewScheduleRole('cs')) return false;
             if (!Array.isArray(cellKeys) || !cellKeys.length) return false;
             const layout = window.scheduleViewLayout || 'station';
             if (layout === 'station' && window.SmartSchedUI?.subView === 'cards') return false;
@@ -2627,7 +2497,6 @@ window.openScheduleManager = () => {
 
         window.applyRemoteScheduleUpdate = (isClean, lastCellEdit = null) => {
             const roleKey = isClean ? 'clean' : 'cs';
-            if (!window.canCurrentUserViewScheduleRole(roleKey)) return;
             const isSelfEcho = !!(lastCellEdit && lastCellEdit.clientId && lastCellEdit.clientId === window._schedCollabClientId);
             const pendingMap = window._schedPendingCellOps[roleKey];
             const inFlightMap = window._schedInFlightCellOps[roleKey];
@@ -2696,8 +2565,6 @@ window.openScheduleManager = () => {
 
         window.removeTeamMember = (idx, skipConfirm = false) => {
             const isClean = window.currentMapRole === 'clean';
-            if (!window.requireScheduleRoleAccess(isClean ? 'clean' : 'cs', 'edit')) return;
-            if (!_requireScheduleAdmin('管理員驗證（移除成員）', () => window.removeTeamMember(idx, false))) return;
             const removedName = teamMembers[idx];
             if (!removedName) return;
 
@@ -2751,13 +2618,11 @@ window.openScheduleManager = () => {
                     if (typeof window.getUserAccessConfig === 'function' && typeof window.saveUserAccessConfig === 'function') {
                         const uCfg = window.getUserAccessConfig();
                         if (uCfg?.users && Object.prototype.hasOwnProperty.call(uCfg.users, removedName)) {
-                            const nextUsersMap = {};
+                            const nextPwdMap = {};
                             Object.keys(uCfg.users).forEach(k => {
-                                if (k !== removedName && uCfg.users[k]) {
-                                    nextUsersMap[k] = uCfg.users[k];
-                                }
+                                if (k !== removedName && uCfg.users[k]?.password) nextPwdMap[k] = uCfg.users[k].password;
                             });
-                            window.saveUserAccessConfig(nextUsersMap).catch(() => {});
+                            window.saveUserAccessConfig(nextPwdMap).catch(() => {});
                         }
                     }
                 }
@@ -2767,7 +2632,6 @@ window.openScheduleManager = () => {
                 }
 
                 window.syncActiveTodaySchedule();
-                window.writeGalleryLog?.('移除團隊成員', `${isClean ? '清潔' : '客服'}：${removedName}`);
 
                 document.querySelectorAll('.member-dynamic-marker').forEach(el => el.remove());
                 window.updateMapSimulation();
@@ -2775,7 +2639,11 @@ window.openScheduleManager = () => {
                 window.showToast(`已自名單移除 ${removedName}`);
             };
 
-            window.showConfirm('移除成員', `確定要將「${removedName}」從${isClean ? '清潔' : '客服'}成員名單中移除嗎？\n（該員過往的歷史排班紀錄將被完整保留）`, executeRemove);
+            if (skipConfirm) {
+                executeRemove();
+            } else {
+                window.showConfirm('移除成員', `確定要將「${removedName}」從${isClean ? '清潔' : '客服'}成員名單中移除嗎？\n（該員過往的歷史排班紀錄將被完整保留）`, executeRemove);
+            }
         };
 window.selectGridMember = (name) => {
             window.excelRestBrushActive = false;
@@ -2952,8 +2820,6 @@ window.renderCellLinesHtml = (rawText, locId, dateStr = '', start = '', end = ''
                 return;
             }
 
-            if (!window.requireScheduleRoleAccess(null, 'edit')) return;
-
             if (!activeGridMember) {
                 const clickedCanon = (lineEl?.dataset?.name || '').trim();
                 const hostCell = lineEl?.closest ? lineEl.closest('[data-matrix-cell="1"]') : null;
@@ -3024,10 +2890,6 @@ const subItems = Array.from(displayDiv.querySelectorAll('.sub-line-item'));
             if (activeGridMember === 'ERASER') {
                 if (currentLines[lineIdx]) {
                     const oldName = currentLines[lineIdx];
-                    if (window.isProtectedFixedMemberBlocked(oldName)) {
-                        window.showToast?.(`🔒 固定保護人員「${oldName}」班次僅限管理員修改`, true);
-                        return;
-                    }
                     currentLines[lineIdx] = '';
                     window.showToast(`🧹 已清除第 ${lineIdx + 1} 行「${oldName}」`);
                 } else {
@@ -3035,10 +2897,6 @@ const subItems = Array.from(displayDiv.querySelectorAll('.sub-line-item'));
                 }
             } else {
                 const targetCanonical = window.resolveMemberIdentity ? window.resolveMemberIdentity(activeGridMember) : activeGridMember;
-                if (window.isProtectedFixedMemberBlocked(targetCanonical)) {
-                    window.showToast?.(`🔒 固定保護人員「${targetCanonical}」班次僅限管理員修改`, true);
-                    return;
-                }
                 const resolve = (n) => n ? (window.resolveMemberIdentity ? window.resolveMemberIdentity(n) : n) : '';
 
                 const existingIndex = currentLines.findIndex(line => resolve(line) === targetCanonical);
@@ -3196,7 +3054,6 @@ if (window.syncLocTrackRows) {
         };
 
         window.toggleSplitHour = (dateStr, locId, hourStr) => {
-            if (!window.requireScheduleRoleAccess(null, 'edit')) return;
             const rolePrefix = window.currentMapRole === 'clean' ? 'clean_' : 'cs_';
             const [startH] = hourStr.split(':'), endH = String(parseInt(startH, 10) + 1).padStart(2, '0');
             const stateKey = `${rolePrefix}${dateStr}_${locId}_${hourStr}`, willBeSplit = !splitHoursState[stateKey];
@@ -3229,11 +3086,8 @@ if (window.syncLocTrackRows) {
 
 
         window.buildDayStationSummaryText = (targetDateStr) => {
-            const isClean = window.currentMapRole === 'clean';
-            if (!window.canCurrentUserViewScheduleRole(isClean ? 'clean' : 'cs')) {
-                return { ok: false, emptyMsg: '🔒 此功能未開放權限' };
-            }
             window.captureAll5DayDomValues();
+            const isClean = window.currentMapRole === 'clean';
             const slots = isClean
                 ? (window.getCleanScheduleSlots ? window.getCleanScheduleSlots() : [])
                 : Array.from({ length: 30 }, (_, i) => {
@@ -3393,12 +3247,9 @@ if (window.syncLocTrackRows) {
         window.exportDayStationSummaryText = (targetDateStr) => window.openSchedExportHub(targetDateStr, 'station', true);
 
         window.buildDayBreakScheduleText = (targetDateStr) => {
-            const isClean = window.currentMapRole === 'clean';
-            if (!window.canCurrentUserViewScheduleRole(isClean ? 'clean' : 'cs')) {
-                return { ok: false, emptyMsg: '🔒 此功能未開放權限' };
-            }
             window.captureAll5DayDomValues();
             const domVals = window._tempGridValues || {};
+            const isClean = window.currentMapRole === 'clean';
             const multiStore = isClean ? cleanMultiDaySchedules : csMultiDaySchedules;
             const daySchedules = multiStore[targetDateStr] || [];
 
@@ -3485,9 +3336,6 @@ if (window.syncLocTrackRows) {
 
 
         window.clearSingleDaySchedule = (targetDateStr) => {
-            const isCleanRoleCheck = window.currentMapRole === 'clean';
-            if (!window.requireScheduleRoleAccess(isCleanRoleCheck ? 'clean' : 'cs', 'edit')) return;
-            if (!_requireScheduleAdmin('管理員驗證（清空當日排班）', () => window.clearSingleDaySchedule(targetDateStr))) return;
             window.showConfirm('清空當日排班', `確定要清空【${targetDateStr}】當天的排班內容嗎？\n（其他日子不受影響）`, () => {
                 window.captureAll5DayDomValues();
                 window.ensureDateSeededInTempGrid(targetDateStr);
@@ -3523,7 +3371,6 @@ if (window.syncLocTrackRows) {
                     safeSetLocal('work_cache_member_schedules', csSchedulesStore);
                     syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });
                 }
-                window.writeGalleryLog?.('清空當日排班', `${isClean ? '清潔' : '客服'} ${targetDateStr}`);
 
                 window._hasUnsavedGridEdits = false;
                 window.renderScheduleManager(true);
@@ -3534,10 +3381,9 @@ if (window.syncLocTrackRows) {
 
 
 window.saveGridSchedule = async () => {
-    const isClean = window.currentMapRole === 'clean';
-    if (!window.requireScheduleRoleAccess(isClean ? 'clean' : 'cs', 'edit')) return false;
     window.captureAll5DayDomValues();
 
+    const isClean = window.currentMapRole === 'clean';
     const multiStore = isClean ? cleanMultiDaySchedules : csMultiDaySchedules;
     
     const locKeys = Array.from(new Set([
@@ -3697,7 +3543,7 @@ window.saveGridSchedule = async () => {
         window.showToast(`⚠️ 5日${isClean ? '清潔' : '客服'}排班已暫存本機（共 ${totalSavedSlots} 筆），恢復連線後將自動同步`, true);
     }
     window.SchedLearning?.learnAfterSave(isClean ? 'clean' : 'cs', fiveDays.map(d => d.dateStr));
-    window.updateMapSimulation?.();
+    window.closeScheduleManager();
 };
 
        window.closeScheduleManager = () => {
@@ -3713,16 +3559,11 @@ window.saveGridSchedule = async () => {
 
         window._csvImportTargetDate = '';
         window.triggerDayCSVImport = (dateStr) => {
-            if (!window.requireScheduleRoleAccess(null, 'edit')) return;
             window._csvImportTargetDate = dateStr;
             $('scheduleExcelImportInput')?.click();
         };
 
         window.importScheduleCSV = (event) => {
-            if (!window.requireScheduleRoleAccess(null, 'edit')) {
-                if (event?.target) event.target.value = '';
-                return;
-            }
             const file = event.target.files[0]; if (!file) return;
             const targetDateStr = window._csvImportTargetDate || getNowInputStrs().date;
             const reader = new FileReader();
@@ -3855,27 +3696,17 @@ if (validRows.length < 2) return window.showToast("匯入檔案內容格式不�
                         }
 
                         const multiStore = isClean ? cleanMultiDaySchedules : csMultiDaySchedules;
-                        const existingProtectedSlots = (!isClean && !window.isAdminUnlocked?.())
-                            ? (Array.isArray(multiStore[targetDateStr]) ? multiStore[targetDateStr].filter(s => s && window.isProtectedFixedMemberBlocked(s.name, 'cs')) : [])
-                            : [];
-                        const knownMemberSet = new Set(teamMembers.map(m => window.resolveMemberIdentity ? window.resolveMemberIdentity(m) : m));
-                        const filteredImportedRaw = importedRawDay.filter(s => {
-                            if (!s || !s.name) return false;
-                            if (!isClean && window.isProtectedFixedMemberBlocked(s.name, 'cs')) return false;
-                            if (!window.isAdminUnlocked?.() && !knownMemberSet.has(s.name)) return false;
-                            return true;
-                        });
-                        const mergedDay = [...existingProtectedSlots];
+                        const mergedDay = [];
                         const allLocIds = Array.from(new Set([
                             ...Object.keys(defaultMapPoints || {}),
                             ...Object.keys(defaultCleanMapPoints || {}),
                             ...Object.keys(mapData.points || {}),
-                            ...filteredImportedRaw.map(s => s.locationId)
+                            ...importedRawDay.map(s => s.locationId)
                         ]));
                         allLocIds.forEach(locId => {
-                            const uNames = Array.from(new Set(filteredImportedRaw.filter(s => s.locationId === locId).map(s => s.name)));
+                            const uNames = Array.from(new Set(importedRawDay.filter(s => s.locationId === locId).map(s => s.name)));
                             uNames.forEach(name => {
-                                const slots = filteredImportedRaw.filter(s => s.locationId === locId && s.name === name).sort((a, b) => a.start.localeCompare(b.start));
+                                const slots = importedRawDay.filter(s => s.locationId === locId && s.name === name).sort((a, b) => a.start.localeCompare(b.start));
                                 let cur = null;
                                 slots.forEach(s => {
                                     if (!cur) cur = { ...s };
@@ -3887,14 +3718,13 @@ if (validRows.length < 2) return window.showToast("匯入檔案內容格式不�
                         });
                         multiStore[targetDateStr] = mergedDay;
 
-                        if (window.isAdminUnlocked?.()) {
-                            const importedMemberSet = new Set(teamMembers.map(m => window.resolveMemberIdentity ? window.resolveMemberIdentity(m) : m));
-                            filteredImportedRaw.forEach(r => {
-                                if (isClean && csMembersStore.includes(r.name)) return;
-                                importedMemberSet.add(r.name);
-                            });
-                            teamMembers = Array.from(importedMemberSet);
-                        }
+                        const importedMemberSet = new Set(teamMembers.map(m => window.resolveMemberIdentity ? window.resolveMemberIdentity(m) : m));
+                        importedRawDay.forEach(r => {
+                            if (isClean && csMembersStore.includes(r.name)) return;
+                            importedMemberSet.add(r.name);
+                        });
+
+                        teamMembers = Array.from(importedMemberSet);
                         const todayStr = getNowInputStrs().date;
                         window.syncActiveTodaySchedule();
 
@@ -4235,8 +4065,6 @@ window.closeDayCardActionMenu = () => {
             const btn = e?.currentTarget;
             const rect = btn ? btn.getBoundingClientRect() : { bottom: 48, right: window.innerWidth - 16 };
             const isClean = window.currentMapRole === 'clean';
-            const canViewCs = window.canCurrentUserViewScheduleRole('cs');
-            const canEditMembers = !!(window.isAdminUnlocked?.() || window.canCurrentUserEditMembers?.());
             const isIdMode = window.nonLocalDisplayMode === 'id';
 
             const menu = document.createElement('div');
@@ -4247,12 +4075,11 @@ window.closeDayCardActionMenu = () => {
             menu.onclick = (ev) => ev.stopPropagation();
 
             menu.innerHTML = `
-                ${(!isClean && canViewCs) ? `
+                ${!isClean ? `
                 <button type="button" onclick="window.closeSchedMoreSettingsMenu(); window.openCsWeeklyRosterModal();"
                     class="w-full px-2.5 py-2 rounded-lg text-[11.5px] font-bold text-slate-700 hover:bg-slate-100 flex items-center gap-2 transition-colors text-left">
                     <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-indigo-600 shrink-0"></i><span>7日班次更表</span>
                 </button>` : ''}
-                ${canEditMembers ? `
                 <button type="button" onclick="window.closeSchedMoreSettingsMenu(); window.SchedLearning.openModal();"
                     class="w-full px-2.5 py-2 rounded-lg text-[11.5px] font-bold text-indigo-700 hover:bg-indigo-50 flex items-center gap-2 transition-colors text-left">
                     <i data-lucide="brain-circuit" class="w-3.5 h-3.5 text-indigo-600 shrink-0"></i><span>數據學習洞察中心</span>
@@ -4260,7 +4087,7 @@ window.closeDayCardActionMenu = () => {
                 <button type="button" onclick="window.closeSchedMoreSettingsMenu(); window.openPositionPriorityModal();"
                     class="w-full px-2.5 py-2 rounded-lg text-[11.5px] font-bold text-slate-700 hover:bg-slate-100 flex items-center gap-2 transition-colors text-left">
                     <i data-lucide="kanban" class="w-3.5 h-3.5 text-sky-600 shrink-0"></i><span>優先度看板</span>
-                </button>` : ''}
+                </button>
                 <button type="button" id="btnToggleNonLocalDisp" onclick="window.toggleNonLocalDisplayMode(); window.closeSchedMoreSettingsMenu();"
                     class="w-full px-2.5 py-2 rounded-lg text-[11.5px] font-bold text-slate-700 hover:bg-slate-100 flex items-center justify-between gap-3 transition-colors text-left border-t border-slate-100 pt-2">
                     <span class="flex items-center gap-2">
@@ -4282,9 +4109,6 @@ window.closeDayCardActionMenu = () => {
         };
 
         window.buildClean0630StationSummaryText = (targetDateStr) => {
-            if (!window.canCurrentUserViewScheduleRole('clean')) {
-                return { ok: false, emptyMsg: '🔒 此功能未開放權限' };
-            }
             window.captureAll5DayDomValues();
 
             const stationConfigs = [
@@ -4382,10 +4206,6 @@ window.closeDayCardActionMenu = () => {
             const modal = document.getElementById('schedExportHubModal');
             if (!modal) return;
             const isClean = window.currentMapRole === 'clean';
-            if (!window.canCurrentUserViewScheduleRole(isClean ? 'clean' : 'cs')) {
-                modal.remove();
-                return;
-            }
             const tabs = isClean
                 ? [
                     { id: 'station', label: '崗位摘要', icon: 'clipboard-list' },
@@ -4486,10 +4306,8 @@ window.closeDayCardActionMenu = () => {
         };
 
         window.openSchedExportHub = (dateStr = '', tab = '', autoCopy = false) => {
-            const isClean = window.currentMapRole === 'clean';
-            if (!window.requireScheduleRoleAccess(isClean ? 'clean' : 'cs', 'view')) return;
-            if (tab === 'cs_excel' && !window.requireScheduleRoleAccess('cs', 'view')) return;
             document.getElementById('schedExportHubModal')?.remove();
+            const isClean = window.currentMapRole === 'clean';
             window._schedExportHubState = {
                 dateStr: dateStr || getNowInputStrs().date,
                 tab: tab || (isClean ? 'station' : 'cs_excel'),
@@ -4605,8 +4423,6 @@ window.setScheduleViewLayout = (mode) => {
         };
 
         window.switchSchedRoleIos = (role) => {
-            if (role === 'cs' && !window.requireScheduleRoleAccess('cs', 'view')) return;
-            if (role === 'clean' && !window.requireScheduleRoleAccess('clean', 'view')) return;
             const curRole = window.currentMapRole === 'clean' ? 'clean' : 'cs';
             if (role === curRole) return;
 
@@ -4763,16 +4579,11 @@ window.handleExcelRightCellClick = (dStr, locId, startStr, endStr, forcedMode = 
                 window.toggleSplitHour(dStr, locId, startStr);
                 return;
             }
-            if (!window.requireScheduleRoleAccess(null, 'edit')) return;
 
             if (window.excelRestBrushActive) {
                 const targetPerson = cellEl?.dataset?.cellCanon || cellEl?.dataset?.trackCanon || '';
                 if (!targetPerson) {
                     if (forcedMode === null) window.showToast('👉 請點擊或拖曳「有排班人員」的那一列來抹休息！', true);
-                    return;
-                }
-                if (window.isProtectedFixedMemberBlocked(targetPerson)) {
-                    if (forcedMode === null) window.showToast?.(`🔒 固定保護人員「${targetPerson}」班次僅限管理員修改`, true);
                     return;
                 }
                 if (forcedMode === null) {
@@ -4873,15 +4684,6 @@ window.handleExcelRightCellClick = (dStr, locId, startStr, endStr, forcedMode = 
 
             const cellCanon = cellEl?.dataset?.cellCanon || '';
             const actualLoc = cellEl?.dataset?.actualLoc || locId;
-
-            if (canon !== 'ERASER' && window.isProtectedFixedMemberBlocked(canon)) {
-                if (forcedMode === null) window.showToast?.(`🔒 固定保護人員「${canon}」班次僅限管理員修改`, true);
-                return;
-            }
-            if (canon === 'ERASER' && cellCanon && window.isProtectedFixedMemberBlocked(cellCanon)) {
-                if (forcedMode === null) window.showToast?.(`🔒 固定保護人員「${cellCanon}」班次僅限管理員修改`, true);
-                return;
-            }
 
             targetIntervals.forEach(([s, e]) => {
                 const k = `${dStr}_${locId}_${s}_${e}`;
@@ -5527,13 +5329,6 @@ if (cell) {
         };
 
         window.renderScheduleManager = (skipDomCapture = false) => {
-            if (!window.canCurrentUserViewScheduleRole('clean') && !window.canCurrentUserViewScheduleRole('cs')) {
-                window.closeScheduleManager?.();
-                return;
-            }
-            if (window.currentMapRole !== 'clean' && !window.canCurrentUserViewScheduleRole('cs')) {
-                window.currentMapRole = 'clean';
-            }
             window.ensureScheduleScrollbarStyle();
             const list = $('scheduleManageList');
             if (!list) return;
@@ -6054,12 +5849,11 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
                     
                     <div id="schedMobileTopBar" class="hidden shrink-0 z-40 px-1.5 py-1 bg-[#f7f5f0] border-b border-[#d5cfc2] items-center justify-between gap-1 w-full flex-nowrap">
                         <div class="flex items-center gap-1 min-w-0">
-                            ${window.canCurrentUserViewScheduleRole('cs') ? `
                             <div id="schedMobileRoleSeg" class="ios-seg grid-cols-2 shrink-0" style="--seg-count: 2; --seg-idx: ${isCleanRole ? 1 : 0};">
                                 <div class="ios-seg-thumb" aria-hidden="true"></div>
                                 <button type="button" data-role-mode="cs" onclick="window.switchSchedRoleIos('cs')" class="ios-seg-btn ${!isCleanRole ? 'is-active' : ''}">客服</button>
                                 <button type="button" data-role-mode="clean" onclick="window.switchSchedRoleIos('clean')" class="ios-seg-btn ${isCleanRole ? 'is-active' : ''}">清潔</button>
-                            </div>` : `<span class="px-2.5 py-1 rounded-full bg-teal-600 text-white text-[11px] font-black shrink-0">清潔</span>`}
+                            </div>
                             <div class="inline-flex items-center rounded-full bg-white border border-slate-300 shadow-2xs shrink-0 overflow-hidden">
                                 <button type="button" onclick="window.stepMobileSchedDate(-1)" class="px-1.5 py-1 text-slate-600 active:bg-slate-100" title="前一日">
                                     <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
@@ -6094,12 +5888,11 @@ const leftPaneMode = ['station', 'excel'].includes(window.splitLeftPaneMode) ? w
                                 <i data-lucide="calendar-range" class="w-4 h-4 text-indigo-600"></i>
                                 <span>成員排班</span>
                             </div>
-                            ${window.canCurrentUserViewScheduleRole('cs') ? `
                             <div id="schedRoleIosSeg" class="ios-seg grid-cols-2 shrink-0" style="--seg-count: 2; --seg-idx: ${isCleanRole ? 1 : 0};">
                                 <div class="ios-seg-thumb" aria-hidden="true"></div>
                                 <button type="button" data-role-mode="cs" onclick="window.switchSchedRoleIos('cs')" class="ios-seg-btn !px-2.5 sm:!px-3 ${!isCleanRole ? 'is-active' : ''}">客服</button>
                                 <button type="button" data-role-mode="clean" onclick="window.switchSchedRoleIos('clean')" class="ios-seg-btn !px-2.5 sm:!px-3 ${isCleanRole ? 'is-active' : ''}">清潔</button>
-                            </div>` : `<span class="px-2.5 py-1 rounded-full bg-teal-600 text-white text-[11px] font-black shrink-0">清潔</span>`}
+                            </div>
 
                             <div class="h-4 w-[1px] bg-slate-300/80 hidden md:block"></div>
 
@@ -6277,8 +6070,6 @@ const getExcelActionForCell = (cellEl) => {
                 };
 
                 newScrollArea.addEventListener('mousedown', (e) => {
-                    if (window.isMobileSchedViewMode && window.isMobileSchedViewMode()) return;
-                    if (!window.canCurrentUserEditScheduleRole()) return;
                     const excelCell = e.target?.closest ? e.target.closest('td[data-excel-cell="1"]') : null;
                     if (excelCell && (window.excelRestBrushActive || (activeGridMember && activeGridMember !== 'SPLITTER'))) {
                         ps.isPainting = true;
