@@ -5422,11 +5422,15 @@
             setActiveDate(dStr) {
                 this.closePopover();
                 this.activeDateStr = dStr;
+                if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
+                    window.renderMemberRosterListsOnly?.();
+                    window.updateRosterHeaderButtonsUI?.();
+                }
                 const isStationCards = window.scheduleViewLayout === 'station' && this.subView === 'cards';
                 if (isStationCards || this.classicSingleDayMode) {
                     window.renderScheduleManager(false);
                 } else {
-                    this.refreshDrawerAndBanner();
+                    window.renderScheduleManager(false);
                     const card = document.getElementById(`sched-day-card-${dStr}`);
                     const scroller = document.getElementById('scheduleGridScrollArea');
                     if (card && scroller) {

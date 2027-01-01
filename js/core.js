@@ -5405,21 +5405,46 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
 
        
 
-        window.getCheckedDutyList = () => {
+        window.getScheduleActiveRosterDate = () => {
+            if (window.SmartSchedUI && typeof window.SmartSchedUI.getActiveDateStr === 'function') {
+                const d = window.SmartSchedUI.getActiveDateStr();
+                if (d) return d;
+            }
+            return typeof getNowInputStrs === 'function' ? getNowInputStrs().date : '';
+        };
+
+        window.getCheckedDutyList = (targetDateStr = '') => {
             const roleKey = window.currentMapRole === 'clean' ? 'clean' : 'cs';
             if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !== 'object') {
-                window.activeDutyMembersFilter = { cs: null, clean: null };
+                window.activeDutyMembersFilter = { cs: null, clean: null, byDate: { cs: {}, clean: {} } };
             }
             if (!Array.isArray(window.activeDutyMembersFilter[roleKey])) {
                 window.activeDutyMembersFilter[roleKey] = [...teamMembers];
+            }
+            const dStr = String(targetDateStr || window.getScheduleActiveRosterDate() || '').trim();
+            if (!dStr) return window.activeDutyMembersFilter[roleKey];
+            if (!window.activeDutyMembersFilter.byDate || typeof window.activeDutyMembersFilter.byDate !== 'object') {
+                window.activeDutyMembersFilter.byDate = { cs: {}, clean: {} };
+            }
+            if (!window.activeDutyMembersFilter.byDate[roleKey] || typeof window.activeDutyMembersFilter.byDate[roleKey] !== 'object') {
+                window.activeDutyMembersFilter.byDate[roleKey] = {};
+            }
+            if (!Array.isArray(window.activeDutyMembersFilter.byDate[roleKey][dStr])) {
+                window.activeDutyMembersFilter.byDate[roleKey][dStr] = [...window.activeDutyMembersFilter[roleKey]];
+                // 清理超過 30 天的舊日期紀錄，保持資料輕量
+                const keys = Object.keys(window.activeDutyMembersFilter.byDate[roleKey]).sort();
+                if (keys.length > 35) {
+                    keys.slice(0, keys.length - 35).forEach(oldK => delete window.activeDutyMembersFilter.byDate[roleKey][oldK]);
+                }
                 safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
             }
-            return window.activeDutyMembersFilter[roleKey];
+            return window.activeDutyMembersFilter.byDate[roleKey][dStr];
         };
 
         window.updateRosterHeaderButtonsUI = () => {
             const roleKey = window.currentMapRole === 'clean' ? 'clean' : 'cs';
-            const list = window.getCheckedDutyList();
+            const dStr = window.getScheduleActiveRosterDate ? window.getScheduleActiveRosterDate() : '';
+            const list = window.getCheckedDutyList(dStr);
             const validCheckedCount = teamMembers.filter(m => list.includes(m)).length;
             const hasChecked = validCheckedCount > 0;
             if (!window.rosterOnlyCheckedMode) window.rosterOnlyCheckedMode = { cs: true, clean: true };
@@ -5427,7 +5452,8 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
 
             const sumEl = $('rosterDutySummary');
             if (sumEl) {
-                sumEl.textContent = `已剔選：${validCheckedCount} / ${teamMembers.length} 人`;
+                const dateTag = dStr ? `${dStr.slice(5)} ` : '';
+                sumEl.textContent = `${dateTag}已剔選：${validCheckedCount} / ${teamMembers.length} 人`;
             }
 
             const btnCheckAll = $('btnToggleCheckAll');
