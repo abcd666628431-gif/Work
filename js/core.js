@@ -6790,49 +6790,68 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
 
             if (kind === 'shift' || kind === 'range') {
                 const m = val.match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
-                let sM = m ? toM(m[1]) : 390; // 06:30
-                let eM = m ? toM(m[2]) : 930; // 15:30
+                let sM = m ? toM(m[1]) : 360; // 06:00
+                let eM = m ? toM(m[2]) : 900; // 15:00
                 const rect = inputEl.getBoundingClientRect();
                 const adjustEnd = (e.clientX - rect.left) >= rect.width * 0.5;
-                const minStart = kind === 'shift' ? 360 : 0;
-                const maxEnd = kind === 'shift' ? 1380 : 1410;
+                const minStart = 360;  // 06:00
+                const maxEnd = 1320;   // 22:00
                 const minSpan = kind === 'shift' ? 60 : 30;
                 if (adjustEnd) {
                     eM = Math.max(sM + minSpan, Math.min(maxEnd, eM + dir * 30));
                 } else {
                     sM = Math.max(minStart, Math.min(eM - minSpan, sM + dir * 30));
                 }
-                inputEl.value = `${fromM(sM)}-${fromM(eM)}`;
+                const nextVal = `${fromM(sM)}-${fromM(eM)}`;
+                if (inputEl.value === nextVal) return;
+                inputEl.value = nextVal;
                 if (memberName) {
                     window._tempFixedShiftSlots = null;
                     window.calcAndSaveFixedShift?.(memberName, false);
                     clearTimeout(inputEl._wheelSaveTimer);
-                    inputEl._wheelSaveTimer = setTimeout(() => window.calcAndSaveFixedShift?.(memberName, true), 260);
+                    inputEl._wheelSaveTimer = setTimeout(() => {
+                        inputEl._wheelSaveTimer = null;
+                        window.calcAndSaveFixedShift?.(memberName, true);
+                    }, 900);
                 } else {
                     inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-                    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    clearTimeout(inputEl._wheelChangeTimer);
+                    inputEl._wheelChangeTimer = setTimeout(() => {
+                        inputEl._wheelChangeTimer = null;
+                        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    }, 900);
                 }
             } else if (kind === 'rest') {
                 const m = val.match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
+                let nextVal = inputEl.value;
                 if (m) {
                     let sM = toM(m[1]), eM = toM(m[2]);
                     const dur = Math.max(30, eM - sM);
-                    sM = Math.max(390, Math.min(1320 - dur, sM + dir * 30));
+                    sM = Math.max(360, Math.min(1320 - dur, sM + dir * 30));
                     eM = sM + dur;
-                    inputEl.value = `${fromM(sM)}-${fromM(eM)}`;
+                    nextVal = `${fromM(sM)}-${fromM(eM)}`;
                 } else {
                     const hm = val.match(/(\d+(?:\.\d+)?)/);
                     const curH = hm ? parseFloat(hm[1]) : 1;
                     const nextH = Math.max(0, Math.min(4, Math.round((curH + dir * 0.5) * 2) / 2));
-                    inputEl.value = `${nextH}h`;
+                    nextVal = `${nextH}h`;
                 }
+                if (inputEl.value === nextVal) return;
+                inputEl.value = nextVal;
                 if (memberName) {
                     window.calcAndSaveFixedRest?.(memberName, false);
                     clearTimeout(inputEl._wheelSaveTimer);
-                    inputEl._wheelSaveTimer = setTimeout(() => window.calcAndSaveFixedRest?.(memberName, true), 260);
+                    inputEl._wheelSaveTimer = setTimeout(() => {
+                        inputEl._wheelSaveTimer = null;
+                        window.calcAndSaveFixedRest?.(memberName, true);
+                    }, 900);
                 } else {
                     inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-                    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    clearTimeout(inputEl._wheelChangeTimer);
+                    inputEl._wheelChangeTimer = setTimeout(() => {
+                        inputEl._wheelChangeTimer = null;
+                        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    }, 900);
                 }
             }
         };
