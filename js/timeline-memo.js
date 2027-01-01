@@ -24,7 +24,7 @@
         };
 
         const _canManageWecomReminders = () => {
-            if (!window.isAdminUnlocked?.()) return false;
+            if (window.isAdminUnlocked?.()) return true;
             return typeof window.canCurrentUserUseSettingsMenu === 'function'
                 ? window.canCurrentUserUseSettingsMenu('wecomReminder') === true
                 : true;
@@ -32,7 +32,7 @@
 
         const _requireWecomAdmin = (silent = false) => {
             if (_canManageWecomReminders()) return true;
-            if (!silent) window.showToast?.('🔒 提醒管理與發送僅限管理員執行', true);
+            if (!silent) window.showToast?.('🔒 此功能未開放權限', true);
             return false;
         };
 
@@ -1808,18 +1808,43 @@ const prevScrollTop = bodyEl.scrollTop;
             return { schedules, config, signature };
         };
 
-        // 安全防護：清除舊版殘留於 localStorage 的 Worker 密鑰，改為僅存模組私有記憶體且限管理員存取
-        let _wecomWorkerSecretMem = '';
-        try { localStorage.removeItem('work_wecom_worker_secret'); } catch (_) {}
+        // 保存 Worker 密鑰於本機（僅具備提醒設定權限之裝置可讀取／寫入，避免重整網頁後自動同步 401 失效）
+        let _wecomWorkerSecretMem = (() => {
+            try { return String(localStorage.getItem('work_wecom_worker_secret') || '').trim(); } catch (_) { return ''; }
+        })();
 
         const _getWecomWorkerSecret = () => {
             if (!_canManageWecomReminders()) return '';
+            if (!_wecomWorkerSecretMem) {
+                try { _wecomWorkerSecretMem = String(localStorage.getItem('work_wecom_worker_secret') || '').trim(); } catch (_) {}
+            }
             return _wecomWorkerSecretMem;
         };
         window.setWecomWorkerSecret = (val) => {
             if (!_requireWecomAdmin()) return;
             _wecomWorkerSecretMem = String(val || '').trim();
-            try { localStorage.removeItem('work_wecom_worker_secret'); } catch (_) {}
+            try {
+                if (_wecomWorkerSecretMem) localStorage.setItem('work_wecom_worker_secret', _wecomWorkerSecretMem);
+                else localStorage.removeItem('work_wecom_worker_secret');
+            } catch (_) {}
+        };
+        const _updateWecomCloudSyncBadge = () => {
+            const el = document.getElementById('wecomCloudSyncBadge');
+            if (!el) return;
+            const st = window._cfReminderSyncStatus || null;
+            if (!st) {
+                const lastOk = (() => { try { return localStorage.getItem('work_cf_last_sync_ok_time') || ''; } catch (_) { return ''; } })();
+                el.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full border bg-slate-50 text-slate-500 border-slate-200 shrink-0';
+                el.textContent = lastOk ? `☁️ 上次同步 ${lastOk}` : '☁️ 待同步';
+                return;
+            }
+            if (st.ok) {
+                el.className = 'text-[10px] font-black px-2 py-0.5 rounded-full border bg-emerald-50 text-emerald-700 border-emerald-200 shrink-0';
+                el.textContent = `✅ 雲端已同步 ${st.time}`;
+            } else {
+                el.className = 'text-[10px] font-black px-2 py-0.5 rounded-full border bg-rose-50 text-rose-700 border-rose-200 shrink-0';
+                el.textContent = `⚠️ 同步失敗 (${st.reason || '請檢查密鑰'})`;
+            }
         };
         const _buildWecomWorkerHeaders = (withJson = true) => {
             const headers = withJson ? { 'Content-Type': 'application/json' } : {};
@@ -1867,12 +1892,23 @@ const prevScrollTop = bodyEl.scrollTop;
                 }
                 if (data?.ok) {
                     window._lastCfReminderSyncSig = snap.signature;
-                    try { localStorage.setItem('work_cf_last_sync_sig', snap.signature); } catch (_) {}
+                    const nowStr = window.getNow ? `${String(window.getNow().getHours()).padStart(2, '0')}:${String(window.getNow().getMinutes()).padStart(2, '0')}` : '';
+                    window._cfReminderSyncStatus = { ok: true, time: nowStr, reason: '' };
+                    try {
+                        localStorage.setItem('work_cf_last_sync_sig', snap.signature);
+                        if (nowStr) localStorage.setItem('work_cf_last_sync_ok_time', nowStr);
+                    } catch (_) {}
+                    _updateWecomCloudSyncBadge();
                     return true;
                 }
+                const errReason = res.status === 401 ? '密鑰不符' : (data?.error || `HTTP ${res.status}`);
+                window._cfReminderSyncStatus = { ok: false, time: '', reason: errReason };
+                _updateWecomCloudSyncBadge();
                 return false;
             } catch (err) {
                 console.warn('[WeCom] 自動同步提醒至 Cloudflare 略過：', err?.message || err);
+                window._cfReminderSyncStatus = { ok: false, time: '', reason: '網路異常' };
+                _updateWecomCloudSyncBadge();
                 return false;
             } finally {
                 window._cfReminderSyncInFlight = false;
@@ -3507,14 +3543,7 @@ const prevScrollTop = bodyEl.scrollTop;
                 window.showToast?.('🔒 此功能未開放權限', true);
                 return;
             }
-            if (typeof window.openAdminAuthModal !== 'function') {
-                window.showToast?.('🔒 無法驗證管理員身分', true);
-                return;
-            }
-            window.openAdminAuthModal({
-                title: '管理員驗證（提醒設定）',
-                onSuccess: () => _openWecomFormatModalUnlocked(initialTab)
-            });
+            _openWecomFormatModalUnlocked(initialTab);
         };
 
         const _openWecomFormatModalUnlocked = (initialTab = 'preview') => {
@@ -3570,7 +3599,10 @@ const prevScrollTop = bodyEl.scrollTop;
                                 <i data-lucide="bell-ring" class="w-4 h-4"></i>
                             </div>
                             <div class="min-w-0">
-                                <h3 class="text-sm font-black text-slate-800 leading-tight">提醒設定</h3>
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                    <h3 class="text-sm font-black text-slate-800 leading-tight">提醒設定</h3>
+                                    <span id="wecomCloudSyncBadge" class="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-slate-50 text-slate-500 border-slate-200 shrink-0">☁️ 檢查中</span>
+                                </div>
                                 <p class="text-[10.5px] font-bold text-slate-400 leading-tight mt-0.5">${window.esc(todayDateStr)} · 提前 10 分鐘自動推送</p>
                             </div>
                         </div>
@@ -3726,6 +3758,7 @@ const prevScrollTop = bodyEl.scrollTop;
             window.updateWecomCustomBadge();
             window.renderWecomCustomRemindersList();
             window.switchWecomModalTab(window._wecomModalActiveTab);
+            _updateWecomCloudSyncBadge();
             window.syncRemindersToCloudflare?.(false);
         };
 

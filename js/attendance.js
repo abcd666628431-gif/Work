@@ -899,17 +899,23 @@
             const ds = _attGetActiveDataset();
             if (!ds || !ds.employees[eIdx]) return;
             const emp = ds.employees[eIdx];
-            if (!confirm(`確定要刪除人員「${emp.name}」及本月打卡數據嗎？`)) return;
-            window.attPushUndoSnapshot();
-            ds.employees.splice(eIdx, 1);
-            if (ds.overrides && emp.id) {
-                Object.keys(ds.overrides).forEach(k => {
-                    if (k.startsWith(`${emp.id}_`)) delete ds.overrides[k];
-                });
+            const doDeleteEmp = () => {
+                window.attPushUndoSnapshot();
+                ds.employees.splice(eIdx, 1);
+                if (ds.overrides && emp.id) {
+                    Object.keys(ds.overrides).forEach(k => {
+                        if (k.startsWith(`${emp.id}_`)) delete ds.overrides[k];
+                    });
+                }
+                window.writeGalleryLog?.('刪除打卡人員', emp.name);
+                window.saveAttendanceStore(true);
+                window.renderAttendanceModal();
+            };
+            if (typeof window.showConfirm === 'function') {
+                window.showConfirm('刪除打卡人員', `確定要刪除人員「${emp.name}」及本月打卡數據嗎？`, doDeleteEmp);
+            } else {
+                doDeleteEmp();
             }
-            window.writeGalleryLog?.('刪除打卡人員', emp.name);
-            window.saveAttendanceStore(true);
-            window.renderAttendanceModal();
             window.showToast?.(`🗑️ 已刪除「${emp.name}」並同步雲端`);
         };
 
@@ -1054,20 +1060,26 @@
             const ds = _attGetActiveDataset();
             if (!ds || !ds.days[dIdx]) return;
             const hdr = _attFormatDayHeader(ds.days[dIdx], dIdx);
-            if (!confirm(`確定要取消「${hdr.short}${hdr.sub ? '（週' + hdr.sub + '）' : ''}」當天的全部打卡數據嗎？`)) return;
-            window.attPushUndoSnapshot();
-            ds.employees.forEach(emp => {
-                if (Array.isArray(emp.cells)) emp.cells[dIdx] = '';
-            });
-            if (ds.overrides) {
-                Object.keys(ds.overrides).forEach(k => {
-                    if (k.endsWith(`_${dIdx}`)) delete ds.overrides[k];
+            const doClearDay = () => {
+                window.attPushUndoSnapshot();
+                ds.employees.forEach(emp => {
+                    if (Array.isArray(emp.cells)) emp.cells[dIdx] = '';
                 });
+                if (ds.overrides) {
+                    Object.keys(ds.overrides).forEach(k => {
+                        if (k.endsWith(`_${dIdx}`)) delete ds.overrides[k];
+                    });
+                }
+                window.writeGalleryLog?.('清空單日打卡數據', hdr.short);
+                window.saveAttendanceStore(true);
+                window.renderAttendanceModal();
+                window.showToast?.(`🧹 已取消 ${hdr.short} 當日打卡數據並同步雲端`);
+            };
+            if (typeof window.showConfirm === 'function') {
+                window.showConfirm('清空單日打卡數據', `確定要取消「${hdr.short}${hdr.sub ? '（週' + hdr.sub + '）' : ''}」當天的全部打卡數據嗎？`, doClearDay);
+            } else {
+                doClearDay();
             }
-            window.writeGalleryLog?.('清空單日打卡數據', hdr.short);
-            window.saveAttendanceStore(true);
-            window.renderAttendanceModal();
-            window.showToast?.(`🧹 已取消 ${hdr.short} 當日打卡數據並同步雲端`);
         };
 
         window.closeAttendanceImportOptions = () => {
@@ -2168,15 +2180,21 @@
             }
             const mk = _attGetActiveMonthKey();
             if (!mk) return;
-            if (!confirm(`確定要刪除 ${mk} 的打卡出勤紀錄嗎？（將同步從雲端移除）`)) return;
-            delete window.attendanceStore.months[mk];
-            const remain = Object.keys(window.attendanceStore.months).sort().reverse();
-            window.attendanceStore.activeMonth = remain[0] || '';
-            window._attUI.selectedDayIdx = null;
-            window.writeGalleryLog?.('刪除整月打卡紀錄', mk);
-            window.saveAttendanceStore(true);
-            window.renderAttendanceModal();
-            window.showToast?.(`🗑️ 已刪除 ${mk} 打卡紀錄`);
+            const doDeleteMonth = () => {
+                delete window.attendanceStore.months[mk];
+                const remain = Object.keys(window.attendanceStore.months).sort().reverse();
+                window.attendanceStore.activeMonth = remain[0] || '';
+                window._attUI.selectedDayIdx = null;
+                window.writeGalleryLog?.('刪除整月打卡紀錄', mk);
+                window.saveAttendanceStore(true);
+                window.renderAttendanceModal();
+                window.showToast?.(`🗑️ 已刪除 ${mk} 打卡紀錄`);
+            };
+            if (typeof window.showConfirm === 'function') {
+                window.showConfirm('刪除整月打卡紀錄', `確定要刪除 ${mk} 的打卡出勤紀錄嗎？（將同步從雲端移除）`, doDeleteMonth);
+            } else {
+                doDeleteMonth();
+            }
         };
 
         window.attSetFilter = (key, val) => {

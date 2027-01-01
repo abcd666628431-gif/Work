@@ -25,6 +25,87 @@ window.ensureXlsxLoaded = () => {
             return window._xlsxLoadPromise;
         };
 
+        // 按需延遲載入大型功能模組（減少首頁載入約 1 MB 程式碼，點進該功能時再即時載入）
+        window._lazyModulePromises = window._lazyModulePromises || {};
+        window.ensureLazyModule = (relPath) => {
+            const key = String(relPath || '').trim();
+            if (!key) return Promise.resolve();
+            if (window._lazyModulePromises[key]) return window._lazyModulePromises[key];
+            const ver = window.APP_BUILD_VERSION ? `?v=${encodeURIComponent(window.APP_BUILD_VERSION)}` : '';
+            window._lazyModulePromises[key] = new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                s.src = `${key}${ver}`;
+                s.onload = () => resolve(true);
+                s.onerror = () => {
+                    delete window._lazyModulePromises[key];
+                    window.showToast?.('⚠️ 功能模組載入失敗，請檢查網路後重試', true);
+                    reject(new Error(`載入失敗: ${key}`));
+                };
+                document.head.appendChild(s);
+            });
+            return window._lazyModulePromises[key];
+        };
+
+        const _makeLazyStub = (modPath, fnName, afterLoad = null) => {
+            const stub = async (...args) => {
+                try {
+                    await window.ensureLazyModule(modPath);
+                    if (typeof afterLoad === 'function') afterLoad();
+                    if (typeof window[fnName] === 'function' && window[fnName] !== stub) {
+                        return window[fnName](...args);
+                    }
+                } catch (_) {}
+            };
+            stub._isLazyStub = true;
+            return stub;
+        };
+        if (typeof window.openAttendanceModal !== 'function') {
+            window.openAttendanceModal = _makeLazyStub('js/attendance.js', 'openAttendanceModal');
+        }
+        if (typeof window.openCleanerFlowModal !== 'function') {
+            window.openCleanerFlowModal = _makeLazyStub('js/cleaner-flow.js', 'openCleanerFlowModal', () => {
+                window.ensureCleanerFlowSubscribed?.();
+            });
+        }
+        if (typeof window.ensureHygienePageMounted !== 'function') {
+            window.ensureHygienePageMounted = _makeLazyStub('js/hygiene.js', 'ensureHygienePageMounted');
+        }
+        if (typeof window.renderHygienePage !== 'function') {
+            window.renderHygienePage = _makeLazyStub('js/hygiene.js', 'renderHygienePage', () => {
+                if (typeof window.ensureHygienePageMounted === 'function' && !window.ensureHygienePageMounted._isLazyStub) {
+                    window.ensureHygienePageMounted();
+                }
+            });
+        }
+        if (typeof window.ensureProcurementPageMounted !== 'function') {
+            window.ensureProcurementPageMounted = _makeLazyStub('js/procurement.js', 'ensureProcurementPageMounted');
+        }
+        if (typeof window.renderProcurementPage !== 'function') {
+            window.renderProcurementPage = _makeLazyStub('js/procurement.js', 'renderProcurementPage', () => {
+                if (typeof window.ensureProcurementPageMounted === 'function' && !window.ensureProcurementPageMounted._isLazyStub) {
+                    window.ensureProcurementPageMounted();
+                }
+            });
+        }
+        if (typeof window.crSwitchTab !== 'function') {
+            window.crSwitchTab = _makeLazyStub('js/cold-room.js', 'crSwitchTab');
+        }
+        if (typeof window.renderGallery !== 'function') {
+            window.renderGallery = _makeLazyStub('js/gallery.js', 'renderGallery');
+        }
+        if (typeof window.jumpToGalleryCategory !== 'function') {
+            window.jumpToGalleryCategory = _makeLazyStub('js/gallery.js', 'jumpToGalleryCategory');
+        }
+        if (typeof window.openFullscreenImg !== 'function') {
+            window.openFullscreenImg = _makeLazyStub('js/gallery.js', 'openFullscreenImg');
+        }
+        if (typeof window.openTrashModal !== 'function') {
+            window.openTrashModal = _makeLazyStub('js/gallery.js', 'openTrashModal');
+        }
+        if (typeof window.handleGalleryUpload !== 'function') {
+            window.handleGalleryUpload = _makeLazyStub('js/gallery.js', 'handleGalleryUpload');
+        }
+
         window.splitMemberNamesSafe = (text) => {
             if (!text) return [];
             return String(text)
@@ -185,10 +266,15 @@ const parts = [];
             });
 
             const fullHash = hashStr(parts.join('||'));
+            const legacyHwKeys = ['LN', 'DN', 'LR', 'DR'].map(m => {
+                const legacyParts = parts.slice();
+                legacyParts[3] = m;
+                return 'hw_' + hashStr(legacyParts.join('||'));
+            });
             let numSeed = 0;
             for (let i = 0; i < fullHash.length; i++) numSeed = (numSeed * 31 + fullHash.charCodeAt(i)) % 900;
             const fixedNum = 100 + numSeed;
-            return { hwKey: 'hw_' + fullHash, fixedDefaultName: `成員_${fixedNum}` };
+            return { hwKey: 'hw_' + fullHash, legacyHwKeys, fixedDefaultName: `成員_${fixedNum}` };
         };
 
         window._hwSigVerified = false;
@@ -210,7 +296,12 @@ const parts = [];
                     const fresh = window.computeDeviceHardwareSignature();
                     try { localStorage.setItem('work_cached_hw_sig', JSON.stringify(fresh)); } catch (e) {}
                     window.deviceHwKey = fresh.hwKey;
+                    window.legacyDeviceHwKeys = Array.isArray(fresh.legacyHwKeys) ? fresh.legacyHwKeys : [];
                     window._hwSigVerified = true;
+                    // 保留校正前的舊 clientDeviceId 供雲端身分自動認領與無縫搬遷（避免原本靠舊裝置碼綁定的同事掉回訪客）
+                    if (window.clientDeviceId && window.clientDeviceId !== fresh.hwKey && !window._prevClientDeviceId) {
+                        window._prevClientDeviceId = String(window.clientDeviceId);
+                    }
                     // 強制以真實硬體指紋校正 clientDeviceId（防止僅竄改 work_client_device_id / work_cid 繞過）
                     if (window.clientDeviceId !== fresh.hwKey) {
                         clientDeviceId = fresh.hwKey;
@@ -233,6 +324,7 @@ const parts = [];
             return initObj;
         })();
         window.deviceHwKey = _hwSig.hwKey;
+        window.legacyDeviceHwKeys = Array.isArray(_hwSig.legacyHwKeys) ? _hwSig.legacyHwKeys : [];
 
         // 安全防護：儲存配額標籤僅供診斷參考，不得信任未經驗證的本機快取、不得納入設備白名單，亦不得匿名直寫雲端身分表
         window.deviceStorageQuotaTag = '';
@@ -461,406 +553,8 @@ const parts = [];
             return cleanedMap;
         };
 
-        window.openDeviceIdentityListModal = () => {
-            window.openAdminAuthModal({
-                title: '管理員驗證（設備用戶名單）',
-                forcePrompt: true,
-                onSuccess: () => {
-                    window.pruneExpiredDeviceIdentities(null, true);
-                    document.getElementById('deviceIdentityListModal')?.remove();
-
-                    const wrapper = document.createElement('div');
-                    wrapper.id = 'deviceIdentityListModal';
-                    wrapper.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[10080] flex items-center justify-center p-3 sm:p-4';
-                    wrapper.onclick = (e) => { if (e.target === wrapper) wrapper.remove(); };
-                    document.body.appendChild(wrapper);
-
-                    window.renderDeviceIdentityListModal();
-                }
-            });
-        };
-
-        window.renderDeviceIdentityListModal = () => {
-            const wrapper = document.getElementById('deviceIdentityListModal');
-            if (!wrapper) return;
-            if (!window.isAdminUnlocked?.()) {
-                wrapper.remove();
-                return;
-            }
-
-            const nowMs = Date.now();
-            const rawMap = { ...(window._latestCloudDevicesMap || {}) };
-            if (window.deviceHwKey) {
-                rawMap[window.deviceHwKey] = {
-                    ...(rawMap[window.deviceHwKey] || {}),
-                    name: sysUserName,
-                    color: sysUserColor,
-                    hwKey: window.deviceHwKey,
-                    lastSeenAt: nowMs,
-                    updatedAt: rawMap[window.deviceHwKey]?.updatedAt || nowMs
-                };
-            }
-
-const grouped = new Map();
-            Object.entries(rawMap).forEach(([key, info]) => {
-                if (!info || typeof info !== 'object' || !info.name) return;
-                const groupKey = info.deviceId || key;
-                const existing = grouped.get(groupKey);
-                const infoLastSeen = Math.max(Number(info.lastSeenAt) || 0, Number(info.updatedAt) || 0);
-                const existLastSeen = existing ? existing.lastSeenAt : 0;
-
-                if (!existing || infoLastSeen >= existLastSeen) {
-                    grouped.set(groupKey, {
-                        groupKey,
-                        keys: existing ? [...new Set([...existing.keys, key])] : [key],
-                        name: info.name,
-                        color: info.color || '#38bdf8',
-                        hwKey: info.hwKey || key,
-                        lastSeenAt: Math.max(infoLastSeen, existLastSeen)
-                    });
-                } else {
-                    existing.keys.push(key);
-                }
-            });
-
-            const list = Array.from(grouped.values()).sort((a, b) => {
-                const aIsMe = (a.hwKey === window.deviceHwKey || a.keys.includes(window.clientDeviceId)) ? 1 : 0;
-                const bIsMe = (b.hwKey === window.deviceHwKey || b.keys.includes(window.clientDeviceId)) ? 1 : 0;
-                if (aIsMe !== bIsMe) return bIsMe - aIsMe;
-                return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
-            });
-
-            const fmtLastOnline = (ts, isMe) => {
-                if (isMe) return '<span class="text-emerald-600 font-black">● 剛剛在線</span>';
-                if (!ts) return '<span class="text-slate-400">尚無紀錄</span>';
-                const diffMins = Math.floor((nowMs - ts) / 60000);
-                if (diffMins < 3) return '<span class="text-emerald-600 font-black">● 剛剛在線</span>';
-                const d = new Date(ts);
-                const dateStr = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-                return `<span class="text-slate-500">最後上線: ${dateStr}</span>`;
-            };
-
-            const accessCfg = window.getUserAccessConfig ? window.getUserAccessConfig() : { users: {}, allowedDevices: {} };
-            const allowedDevMap = accessCfg.allowedDevices || {};
-            const rowsHtml = list.length ? list.map((item, idx) => {
-                const isMe = (item.hwKey === window.deviceHwKey || item.keys.includes(window.clientDeviceId));
-                const shortHw = String(item.hwKey).replace(/^hw_/, '').slice(0, 6);
-                const safeGroupKey = window.jsAttr ? window.jsAttr(item.groupKey) : item.groupKey.replace(/'/g, "\\'");
-                const allItemKeys = Array.from(new Set([item.groupKey, item.hwKey, ...(item.keys || [])].filter(Boolean)));
-                const devAllowed = allItemKeys.some(k => !!allowedDevMap[k]?.allowed);
-                const nameAllowed = !!accessCfg.users?.[item.name]?.canViewCsMap;
-                const safeKeysJs = window.jsAttr ? window.jsAttr(allItemKeys.join(',')) : allItemKeys.join(',');
-                const safeLabelJs = window.jsAttr ? window.jsAttr(item.name || '') : (item.name || '');
-
-                const safeItemColor = /^#[0-9a-fA-F]{3,8}$/.test(String(item.color || '').trim()) ? String(item.color).trim() : '#38bdf8';
-
-                return `
-                <div class="p-2.5 rounded-xl border ${isMe ? 'bg-sky-50/90 border-sky-300' : 'bg-[#fdfbf7] border-slate-200'} flex items-center justify-between gap-2 shadow-2xs">
-                    <div class="min-w-0 flex-1">
-                        <div class="flex items-center gap-1.5 mb-1">
-                            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${safeItemColor}"></span>
-                            <input id="dev-name-input-${idx}" type="text" value="${window.escAttr(item.name)}"
-                                onkeydown="if(event.key==='Enter') window.saveDeviceIdentityName('${safeGroupKey}', ${idx})"
-                                class="w-full max-w-[135px] px-2 py-1 text-xs font-black text-slate-800 bg-white border border-slate-300 rounded-lg focus:border-blue-500 focus:outline-none">
-                            ${isMe ? '<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 border border-sky-300 text-[9.5px] font-black shrink-0">本機</span>' : ''}
-                        </div>
-                        <div class="text-[10px] font-mono flex items-center gap-1.5 pl-4 flex-wrap">
-                            ${fmtLastOnline(item.lastSeenAt, isMe)}
-                            <span class="text-slate-300">|</span>
-                            <span class="text-slate-400">ID:${window.esc(shortHw)}</span>
-                            ${(!devAllowed && nameAllowed) ? '<span class="text-[9.5px] font-sans font-bold text-indigo-600">(已由姓名授權)</span>' : ''}
-                        </div>
-                    </div>
-
-                    <div class="flex items-center gap-1 shrink-0">
-                        <button type="button" onclick="window.toggleDeviceCsMapAccess('${safeKeysJs}', '${safeLabelJs}')"
-                            class="px-2 py-1.5 rounded-lg text-[10.5px] font-black border active:scale-95 transition-all cursor-pointer ${devAllowed ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-white text-slate-500 border-slate-300 hover:border-indigo-400 hover:text-indigo-600'}"
-                            title="直接以手機／電腦硬體特徵碼授權或取消此設備的客服地圖與排班權限">
-                            ${devAllowed ? '✓ 客服地圖' : '客服地圖'}
-                        </button>
-                        <button type="button" onclick="window.saveDeviceIdentityName('${safeGroupKey}', ${idx})"
-                            class="px-2 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300 rounded-lg text-[11px] font-black active:scale-95 transition-all">
-                            儲存
-                        </button>
-                        ${!isMe ? `
-                        <button type="button" onclick="window.deleteDeviceIdentityEntry('${safeGroupKey}')"
-                            class="p-1.5 bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200 rounded-lg transition-colors" title="刪除此設備紀錄">
-                            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-                        </button>` : ''}
-                    </div>
-                </div>`;
-            }).join('') : `<div class="text-center text-xs text-slate-400 py-8 font-bold">目前尚無雲端設備名單紀錄</div>`;
-
-            wrapper.innerHTML = `
-                <div class="bg-white rounded-2xl p-3.5 sm:p-4 w-full max-w-[400px] max-h-[88dvh] shadow-2xl border border-slate-200 flex flex-col animate-pop-in" onclick="event.stopPropagation()">
-                    <div class="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-100 shrink-0">
-                        <div class="flex items-center gap-1.5">
-                            <i data-lucide="users" class="w-4 h-4 text-amber-600"></i>
-                            <h3 class="font-black text-sm text-slate-800">設備用戶名單 (${list.length} 部設備)</h3>
-                        </div>
-                        <button type="button" onclick="document.getElementById('deviceIdentityListModal')?.remove()" class="text-slate-400 hover:text-slate-600 p-1">
-                            <i data-lucide="x" class="w-4 h-4"></i>
-                        </button>
-                    </div>
-
-                    <div class="text-[11px] text-slate-500 font-bold mb-2 shrink-0">
-                        可直接修改任何手機／電腦的顯示名稱，對方重整或連線即自動套用：
-                    </div>
-
-                    <div class="flex-1 overflow-y-auto space-y-2 pr-0.5">
-                        ${rowsHtml}
-                    </div>
-
-                    <div class="mt-3 pt-2.5 border-t border-slate-100 flex justify-end shrink-0">
-                        <button type="button" onclick="document.getElementById('deviceIdentityListModal')?.remove()"
-                            class="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-black active:scale-95">
-                            關閉
-                        </button>
-                    </div>
-                </div>`;
-
-            if (window.lucide) lucide.createIcons({ root: wrapper });
-        };
-
-        window.resolveLogUserDisplay = (log) => {
-            if (!log) return { user: '未知', color: '#38bdf8' };
-            const rawUser = String(log.user || '未知').trim();
-            const rawColor = log.color || '#38bdf8';
-            if (rawUser === '系統自動' || log.deviceId === 'system') {
-                return { user: rawUser, color: rawColor };
-            }
-
-            const devMap = window._latestCloudDevicesMap || {};
-            const devId = log.deviceId || '';
-
-            if (devId && devMap[devId] && devMap[devId].name) {
-                return { user: devMap[devId].name, color: devMap[devId].color || rawColor };
-            }
-
-            let bestMatch = null;
-            let bestTs = -1;
-Object.entries(devMap).forEach(([k, v]) => {
-                if (!v || typeof v !== 'object' || !v.name) return;
-                const isSameDev = Boolean(devId) && (k === devId || v.hwKey === devId || v.deviceId === devId || v.uid === devId);
-                const isOldNameMatch = !devId && Array.isArray(v.oldNames) && v.oldNames.includes(rawUser);
-                if (isSameDev || isOldNameMatch) {
-                    const ts = Math.max(Number(v.updatedAt) || 0, Number(v.lastSeenAt) || 0);
-                    if (ts >= bestTs) {
-                        bestTs = ts;
-                        bestMatch = v;
-                    }
-                }
-            });
-
-            if (bestMatch && bestMatch.name) {
-                return { user: bestMatch.name, color: bestMatch.color || rawColor };
-            }
-            return { user: rawUser, color: rawColor };
-        };
-
-        window.saveDeviceIdentityName = async (groupKey, idx) => {
-            if (!window.isAdminUnlocked?.()) {
-                window.showToast('🔒 需先通過管理員驗證才能修改設備名稱', true);
-                window.openAdminAuthModal?.({ title: '管理員驗證（修改設備名稱）' });
-                return;
-            }
-            const inputEl = document.getElementById(`dev-name-input-${idx}`);
-            const newName = (inputEl?.value || '').trim().replace(/[<>]/g, '');
-            if (!newName) return window.showToast('⚠️ 名稱不能為空', true);
-
-            const nowTs = Date.now();
-            const curMap = { ...(window._latestCloudDevicesMap || {}) };
-            const devPatch = {};
-            const relatedKeys = new Set([groupKey]);
-            const oldNames = new Set();
-            let matchedColor = '#38bdf8';
-
-            const isMe = (groupKey === window.deviceHwKey || groupKey === window.clientDeviceId);
-            if (isMe) {
-                if (sysUserName && sysUserName !== newName && sysUserName !== '系統自動') {
-                    oldNames.add(sysUserName);
-                }
-                if (window.deviceHwKey) relatedKeys.add(window.deviceHwKey);
-                if (window.clientDeviceId) relatedKeys.add(window.clientDeviceId);
-                if (window.deviceStorageQuotaTag) relatedKeys.add(window.deviceStorageQuotaTag);
-                if (currentUser?.uid) relatedKeys.add(currentUser.uid);
-                matchedColor = sysUserColor || matchedColor;
-            }
-
-            Object.entries(curMap).forEach(([k, v]) => {
-                if (v && (v.hwKey === groupKey || k === groupKey || (isMe && relatedKeys.has(k)))) {
-                    relatedKeys.add(k);
-                    if (v.hwKey) relatedKeys.add(v.hwKey);
-                    if (v.deviceId) relatedKeys.add(v.deviceId);
-                    if (v.uid) relatedKeys.add(v.uid);
-                    if (v.name && v.name !== newName && v.name !== '系統自動') {
-                        oldNames.add(v.name);
-                    }
-                    if (Array.isArray(v.oldNames)) {
-                        v.oldNames.forEach(on => { if (on && on !== newName) oldNames.add(on); });
-                    }
-                    matchedColor = v.color || matchedColor;
-                }
-            });
-
-            const oldNamesArr = Array.from(oldNames);
-
-            Object.entries(curMap).forEach(([k, v]) => {
-                if (v && (relatedKeys.has(k) || relatedKeys.has(v.hwKey))) {
-                    const mergedOld = Array.from(new Set([...(v.oldNames || []), ...oldNamesArr])).filter(n => n && n !== newName);
-                    devPatch[k] = {
-                        ...v,
-                        name: newName,
-                        color: v.color || matchedColor,
-                        oldNames: mergedOld,
-                        updatedAt: nowTs,
-                        renamedByListAt: nowTs
-                    };
-                }
-            });
-
-            if (!Object.keys(devPatch).length) {
-                devPatch[groupKey] = {
-                    name: newName,
-                    color: matchedColor,
-                    hwKey: groupKey,
-                    oldNames: oldNamesArr,
-                    updatedAt: nowTs,
-                    renamedByListAt: nowTs
-                };
-            }
-
-            window._latestCloudDevicesMap = { ...curMap, ...devPatch };
-
-            if (isMe) {
-                window._lastLocalIdentitySaveTs = nowTs;
-                window.persistMyIdentityEverywhere(newName, sysUserColor);
-            }
-
-            // 嚴格依裝置鍵比對日誌，不依同名舊名跨裝置誤改他人紀錄
-            const logsToUpdate = (galleryLogsStore || []).filter(l => {
-                if (!l || l.deviceId === 'system' || l.user === '系統自動') return false;
-                return !!(l.deviceId && relatedKeys.has(l.deviceId));
-            });
-
-            logsToUpdate.forEach(l => {
-                l.user = newName;
-                l.color = matchedColor;
-            });
-
-            window.renderDeviceIdentityListModal();
-            if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs();
-            if (typeof window.scheduleDashboardUpdate === 'function') window.scheduleDashboardUpdate();
-
-if (db && currentUser) {
-                try {
-                    await setDoc(cfgDoc('device_identities'), { devices: devPatch }, { merge: true });
-                } catch (e) {
-                    console.error('雲端設備名稱同步失敗:', e);
-                    window.showToast('⚠️ 雲端設備名單同步失敗，請檢查網路', true);
-                }
-
-                if (logsToUpdate.length > 0) {
-                    try {
-                        for (let i = 0; i < logsToUpdate.length; i += 450) {
-                            const chunk = logsToUpdate.slice(i, i + 450);
-                            const batch = writeBatch(db);
-                            chunk.forEach(l => {
-                                if (l.id) {
-                                    const ref = doc(db, 'artifacts', appId, 'public', 'data', 'gallery_logs', l.id);
-                                    batch.update(ref, { user: newName, color: matchedColor });
-                                }
-                            });
-                            await batch.commit();
-                        }
-} catch (e) {
-                        console.error('批次同步歷史日誌名稱失敗:', e);
-                        window.showToast(`⚠️ 部分歷史日誌名稱同步失敗（共 ${logsToUpdate.length} 筆）`, true);
-                    }
-                }
-            }
-
-            window.showToast(isMe ? `✅ 本機與操作日誌已同步更新為「${newName}」` : `✅ 已將該設備與操作日誌同步改為「${newName}」`);
-        };
-
-        window.deleteDeviceIdentityEntry = async (groupKey) => {
-            if (!window.isAdminUnlocked?.()) {
-                window.showToast('🔒 需先通過管理員驗證才能移除設備紀錄', true);
-                window.openAdminAuthModal?.({ title: '管理員驗證（移除設備紀錄）' });
-                return;
-            }
-            window.showConfirm('移除設備紀錄', '確定要從名單中移除這筆設備紀錄並同步撤銷其設備授權嗎？', async () => {
-                // 防止確認視窗開啟期間管理員驗證逾時（TOCTOU）
-                if (!window.isAdminUnlocked?.()) {
-                    window.showToast('🔒 管理員驗證已過期，請重新解鎖後再操作', true);
-                    return;
-                }
-                const curMap = { ...(window._latestCloudDevicesMap || {}) };
-                const cleanedMap = {};
-                const removedKeys = new Set([groupKey]);
-                const removedDocKeys = [];
-                Object.entries(curMap).forEach(([k, v]) => {
-                    if (!v || v.hwKey === groupKey || v.deviceId === groupKey || k === groupKey) {
-                        removedKeys.add(k);
-                        removedDocKeys.push(k);
-                        if (v?.hwKey) removedKeys.add(v.hwKey);
-                        if (v?.deviceId) removedKeys.add(v.deviceId);
-                        if (v?.uid) removedKeys.add(v.uid);
-                        return;
-                    }
-                    cleanedMap[k] = v;
-                });
-
-                const detachedId = 'removed_' + Date.now();
-                (galleryLogsStore || []).forEach(l => {
-                    if (l.deviceId && removedKeys.has(l.deviceId)) l.deviceId = detachedId;
-                });
-
-                window._latestCloudDevicesMap = cleanedMap;
-                if (db && currentUser) {
-                    try {
-                        if (removedDocKeys.length > 0 && typeof deleteField === 'function') {
-                            const delDevices = {};
-                            removedDocKeys.forEach(dk => { delDevices[dk] = deleteField(); });
-                            await setDoc(cfgDoc('device_identities'), { devices: delDevices }, { merge: true });
-                        } else {
-                            await setDoc(cfgDoc('device_identities'), { devices: cleanedMap });
-                        }
-                    } catch (e) {
-                        console.error('移除雲端設備紀錄失敗:', e);
-                        window.showToast('⚠️ 移除雲端設備紀錄失敗', true);
-                    }
-                }
-                // 同步撤銷 user_access_passwords.allowedDevices 內對應的所有裝置鍵，防止舊設備保留白名單權限
-                try {
-                    const curSaved = getLocal('work_cache_user_access_passwords', null);
-                    if (curSaved && curSaved.allowedDevices && typeof curSaved.allowedDevices === 'object') {
-                        const nextAllowed = { ...curSaved.allowedDevices };
-                        let revokedAny = false;
-                        removedKeys.forEach(rk => {
-                            if (Object.prototype.hasOwnProperty.call(nextAllowed, rk)) {
-                                delete nextAllowed[rk];
-                                revokedAny = true;
-                            }
-                        });
-                        if (revokedAny) {
-                            const nextAccessPayload = {
-                                ...curSaved,
-                                allowedDevices: nextAllowed,
-                                updatedAt: Date.now()
-                            };
-                            safeSetLocal('work_cache_user_access_passwords', nextAccessPayload);
-                            await syncConfig('user_access_passwords', nextAccessPayload, false);
-                        }
-                    }
-                } catch (e) {
-                    console.warn('撤銷設備白名單同步失敗:', e);
-                }
-                window.showToast('🗑️ 已移除該設備紀錄並撤銷設備授權');
-                window.renderDeviceIdentityListModal();
-                if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs();
-            });
-        };
+        window.openDeviceIdentityListModal = _makeLazyStub('js/core-logs.js', 'openDeviceIdentityListModal');
+        window.openLogsModal = _makeLazyStub('js/core-logs.js', 'openLogsModal');
 const LOG_KEEP_MS = 5 * 24 * 60 * 60 * 1000;
         let galleryLogsStore = (() => {
             try {
@@ -913,7 +607,7 @@ const LOG_KEEP_MS = 5 * 24 * 60 * 60 * 1000;
             } else {
                 window.expandedLogGroups.add(groupId);
             }
-            window.renderGalleryLogs();
+            window.renderGalleryLogs?.();
         };
 
         window._pendingGalleryLogs = [];
@@ -1023,465 +717,6 @@ const _saveLogQueue = () => {
             } finally {
                 clearTimeout(timer);
             }
-        };
-
-        window.openLogsModal = () => {
-            if (!window.isAdminUnlocked?.() && !window.canCurrentUserUseSettingsMenu?.('logs')) {
-                window.showToast?.('🔒 此功能未開放權限', true);
-                return;
-            }
-            window.ensureGalleryLogsSubscribed?.();
-            // 僅管理員才觸發雲端過期日誌刪除，一般用戶僅整理本機顯示
-            window.saveAndPruneLogs5Days(galleryLogsStore, !!window.isAdminUnlocked?.());
-            const userSpan = $('currentLogUserDisplay');
-            const userBtn = userSpan?.closest('button');
-            const existingListBtn = document.getElementById('btnOpenDeviceIdentityList');
-            if (window.isAdminUnlocked?.()) {
-                if (userBtn && userBtn.parentElement && !existingListBtn) {
-                    const listBtn = document.createElement('button');
-                    listBtn.id = 'btnOpenDeviceIdentityList';
-                    listBtn.type = 'button';
-                    listBtn.onclick = () => window.openDeviceIdentityListModal();
-                    listBtn.className = 'px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-[11px] font-black flex items-center gap-1 shadow-2xs active:scale-95 transition-all';
-                    listBtn.title = '查看與修改所有設備綁定的用戶名單';
-                    listBtn.innerHTML = '<i data-lucide="users" class="w-3.5 h-3.5 text-amber-600"></i><span>名單</span>';
-                    userBtn.insertAdjacentElement('afterend', listBtn);
-                }
-            } else if (existingListBtn) {
-                existingListBtn.remove();
-            }
-
-            window.renderGalleryLogs();
-            $('galleryLogsModal')?.classList.replace('hidden', 'flex');
-            if (window.lucide) lucide.createIcons({ root: $('galleryLogsModal') });
-        };
-        window.closeLogsModal = () => $('galleryLogsModal')?.classList.replace('flex', 'hidden');
-
-        const _hkLogTimeFmt = (typeof Intl !== 'undefined' && Intl.DateTimeFormat)
-            ? new Intl.DateTimeFormat('en-GB', {
-                timeZone: 'Asia/Hong_Kong', month: '2-digit', day: '2-digit',
-                hour: '2-digit', minute: '2-digit', hour12: false
-            })
-            : null;
-
-        window.formatLogTime = (ts) => {
-            try {
-                if (!_hkLogTimeFmt) throw new Error('no Intl');
-                const parts = _hkLogTimeFmt.formatToParts(new Date(ts));
-                const get = (t) => (parts.find(p => p.type === t) || {}).value || '';
-                return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
-            } catch (e) {
-                const d = new Date(ts);
-                return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-            }
-        };
-
-        window.expandedLogDates = window.expandedLogDates || new Set();
-        window.toggleLogDateSection = (dateKey, event) => {
-            if (event) {
-                event.preventDefault();
-                event.stopPropagation();
-            }
-            if (window.expandedLogDates.has(dateKey)) {
-                window.expandedLogDates.delete(dateKey);
-            } else {
-                window.expandedLogDates.add(dateKey);
-            }
-            window.renderGalleryLogs();
-        };
-
-window.getClearLogAction = (action) => {
-            const map = {
-                '取消剔檔': '取消剔檔',
-                '剔檔標記': '標記剔檔',
-                '清空剔檔': '清空當日巡查紀錄',
-                '導出巡查報表': '匯出巡查與溫度表',
-
-                '記錄溫度': '記錄溫度',
-                '取消溫度': '取消溫度',
-
-                '發布圖片': '發布照片',
-                '修改圖片': '修改照片/改名',
-                '旋轉圖片': '旋轉照片',
-                '移至垃圾桶': '移除照片',
-                '批次移至垃圾桶': '批次移除照片',
-                '還原圖片': '還原照片',
-                '還原整日': '還原整日',
-                '全部還原': '還原全部照片',
-                '永久清空': '永久清空垃圾桶照片',
-'每日歸檔': '系統跨日歸檔',
-
-                '導出圖片': '導出圖片',
-                '導出報表': '匯出提早收工',
-                '導出系統備份': '導出系統備份',
-
-                '雪房存入': '雪房存入',
-                '雪房取出': '雪房取出',
-                '導出雪房表': '匯出雪房記錄'
-            };
-            return map[action] || action || '其他操作';
-        };
-
-window.getLogBadgeStyle = (action) => {
-            const act = String(action || '').trim();
-            const dangerActions = new Set(['清空剔檔', '移至垃圾桶', '批次移至垃圾桶', '永久清空', '取消剔檔', '取消溫度']);
-            if (dangerActions.has(act)) {
-                return 'bg-red-100 text-red-700 border-red-300 font-black';
-            }
-            if (act.includes('導出') || act.includes('匯出')) {
-                return 'bg-amber-100 text-amber-800 border-amber-300 font-black';
-            }
-            if (act.includes('上傳') || act.includes('發布') || act.includes('存入')) {
-                return 'bg-emerald-100 text-emerald-700 border-emerald-300 font-black';
-            }
-            if (act.includes('還原')) {
-                return 'bg-blue-100 text-blue-700 border-blue-300 font-bold';
-            }
-            if (act.includes('修改') || act.includes('旋轉') || act.includes('改名')) {
-                return 'bg-purple-100 text-purple-700 border-purple-300 font-bold';
-            }
-            if (act.includes('取出')) {
-                return 'bg-orange-100 text-orange-800 border-orange-300 font-bold';
-            }
-            if (act.includes('溫度')) {
-                return 'bg-cyan-100 text-cyan-800 border-cyan-300 font-bold';
-            }
-            if (act.includes('剔檔')) {
-                return 'bg-teal-100 text-teal-800 border-teal-300 font-bold';
-            }
-            return 'bg-slate-100 text-slate-700 border-slate-300 font-bold';
-        };
-
-window.mergePatrolAndTempLogs = (items, windowMs = 30 * 60 * 1000) => {
-            const patrolGroups = new Map();
-            const tempGroups = new Map();
-            const others = [];
-            const sorted = [...(items || [])].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-
-            sorted.forEach(log => {
-                const ts = Number(log.timestamp) || Date.now();
-                const dateKey = window.formatDateStrHK ? window.formatDateStrHK(ts) : '';
-
-                if (log.action === '剔檔標記' || log.action === '取消剔檔') {
-                    const slotMatch = String(log.detail || '').match(/時段:\s*([^\s·]+)/);
-                    const slotLabel = slotMatch ? slotMatch[1] : '未指定時段';
-                    const key = `${dateKey}__${log.user}__patrol__${slotLabel}`;
-                    if (!patrolGroups.has(key)) patrolGroups.set(key, []);
-                    const list = patrolGroups.get(key);
-                    const matched = list.find(agg => {
-                        const newSpan = Math.max(agg.latestTs, ts) - Math.min(agg.oldestTs, ts);
-                        return newSpan <= windowMs;
-                    });
-                    if (matched) {
-                        matched.count += 1;
-                        if (ts > matched.latestTs) matched.latestTs = ts;
-                        if (ts < matched.oldestTs) matched.oldestTs = ts;
-                        matched.timestamp = matched.latestTs;
-                    } else {
-                        list.push({
-                            ...log,
-                            action: '剔檔標記',
-                            targetName: slotLabel,
-                            count: 1,
-                            latestTs: ts,
-                            oldestTs: ts,
-                            timestamp: ts
-                        });
-                    }
-                } else if (log.action === '記錄溫度' || log.action === '取消溫度') {
-                    const slotMatch = String(log.detail || '').match(/時段:\s*([^\s·]+)/);
-                    const slotLabel = slotMatch ? slotMatch[1] : '未指定時段';
-                    const key = `${dateKey}__${log.user}__temp__${slotLabel}`;
-                    if (!tempGroups.has(key)) tempGroups.set(key, []);
-                    const list = tempGroups.get(key);
-                    const matched = list.find(agg => {
-                        const newSpan = Math.max(agg.latestTs, ts) - Math.min(agg.oldestTs, ts);
-                        return newSpan <= windowMs;
-                    });
-                    if (matched) {
-                        matched.count += 1;
-                        if (ts > matched.latestTs) matched.latestTs = ts;
-                        if (ts < matched.oldestTs) matched.oldestTs = ts;
-                        matched.timestamp = matched.latestTs;
-                    } else {
-                        list.push({
-                            ...log,
-                            action: '記錄溫度',
-                            targetName: slotLabel,
-                            count: 1,
-                            latestTs: ts,
-                            oldestTs: ts,
-                            timestamp: ts
-                        });
-                    }
-                } else {
-                    others.push(log);
-                }
-            });
-
-            const mergedPatrol = [];
-            patrolGroups.forEach(list => {
-                list.forEach(agg => mergedPatrol.push({ ...agg, detail: `共剔了 ${agg.count} 次` }));
-            });
-
-            const mergedTemp = [];
-            tempGroups.forEach(list => {
-                list.forEach(agg => mergedTemp.push({ ...agg, detail: `共記錄 ${agg.count} 次` }));
-            });
-
-            return [...mergedPatrol, ...mergedTemp, ...others].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-        };
-
-        window.renderGalleryLogs = () => {
-            const container = $('galleryLogsList');
-            const userTag = $('currentLogUserDisplay');
-            if (userTag) {
-                userTag.innerText = sysUserName;
-                userTag.style.color = sysUserColor;
-            }
-            if (!container) return;
-            if (!window.isAdminUnlocked?.() && !window.canCurrentUserUseSettingsMenu?.('logs')) {
-                container.innerHTML = '';
-                return;
-            }
-            // 同步更新名單按鈕顯示狀態（僅已解鎖管理員顯示）
-            const listBtn = document.getElementById('btnOpenDeviceIdentityList');
-            if (!window.isAdminUnlocked?.() && listBtn) {
-                listBtn.remove();
-            } else if (window.isAdminUnlocked?.() && !listBtn) {
-                const userBtn = userTag?.closest('button');
-                if (userBtn && userBtn.parentElement) {
-                    const btn = document.createElement('button');
-                    btn.id = 'btnOpenDeviceIdentityList';
-                    btn.type = 'button';
-                    btn.onclick = () => window.openDeviceIdentityListModal();
-                    btn.className = 'px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-[11px] font-black flex items-center gap-1 shadow-2xs active:scale-95 transition-all';
-                    btn.title = '查看與修改所有設備綁定的用戶名單';
-                    btn.innerHTML = '<i data-lucide="users" class="w-3.5 h-3.5 text-amber-600"></i><span>名單</span>';
-                    userBtn.insertAdjacentElement('afterend', btn);
-                    if (window.lucide) lucide.createIcons({ root: btn });
-                }
-            }
-
-            if (!galleryLogsStore.length) {
-                container.innerHTML = `
-                    <div class="flex flex-col items-center justify-center py-16 text-slate-400">
-                        <i data-lucide="scroll-text" class="w-10 h-10 mb-2 opacity-30"></i>
-                        <span class="text-xs font-bold tracking-widest text-center">尚無任何操作記錄</span>
-                    </div>`;
-                if (window.lucide) lucide.createIcons({ root: container });
-                return;
-            }
-
-const sortedLogs = [...galleryLogsStore].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-            const weekNames = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
-            const isAdminUser = window.isAdminUnlocked ? window.isAdminUnlocked() : false;
-
-            const logsSig = JSON.stringify({
-                isAdminUser,
-                expDates: Array.from(window.expandedLogDates || []).sort(),
-                expGrps: Array.from(window.expandedLogGroups || []).sort(),
-                devSig: window._lastDevicesIdentSig || '',
-                items: sortedLogs.map(l => `${l.id || ''}_${l.timestamp || 0}_${l.user || ''}_${l.action || ''}`)
-            });
-            if (window._lastLogsRenderSig === logsSig && container.children.length > 0) return;
-            window._lastLogsRenderSig = logsSig;
-
-            const dayBuckets = new Map();
-sortedLogs.forEach(log => {
-                const ts = log.timestamp || Date.now();
-                const dateKey = window.formatDateStrHK(ts);
-                const [yP, mP, dP] = dateKey.split('-').map(Number);
-                const hkNoon = new Date(Date.UTC(yP, (mP || 1) - 1, dP || 1, 4, 0, 0));
-                const weekDay = weekNames[hkNoon.getUTCDay()];
-                if (!dayBuckets.has(dateKey)) {
-                    dayBuckets.set(dateKey, { dateKey, weekDay, rawLogs: [], groups: [] });
-                }
-                dayBuckets.get(dateKey).rawLogs.push(log);
-            });
-
-            const TWENTY_MINS = 20 * 60 * 1000;
-            const THIRTY_MINS = 30 * 60 * 1000;
-            dayBuckets.forEach(bucket => {
-                const resolvedLogs = bucket.rawLogs.map(log => {
-                    const resolved = window.resolveLogUserDisplay ? window.resolveLogUserDisplay(log) : { user: log.user || '未知', color: log.color || '#38bdf8' };
-                    return { ...log, user: resolved.user || '未知', color: resolved.color || '#38bdf8' };
-                });
-
-                const preMergedLogs = window.mergePatrolAndTempLogs(resolvedLogs, THIRTY_MINS);
-                const userBuckets = new Map();
-
-                preMergedLogs.forEach(displayLog => {
-                    const uName = displayLog.user;
-                    const itemLatest = displayLog.latestTs || displayLog.timestamp;
-                    const itemOldest = displayLog.oldestTs || displayLog.timestamp;
-
-                    if (!userBuckets.has(uName)) {
-                        userBuckets.set(uName, []);
-                    }
-                    const groupsForUser = userBuckets.get(uName);
-                    let matchedGrp = groupsForUser.find(g => {
-                        const nearLatest = Math.abs(g.latestTs - itemLatest) <= TWENTY_MINS;
-                        const nearOldest = Math.abs(g.oldestTs - itemOldest) <= TWENTY_MINS;
-                        const newSpan = Math.max(g.latestTs, itemLatest) - Math.min(g.oldestTs, itemOldest);
-                        return (nearLatest || nearOldest) && newSpan <= THIRTY_MINS;
-                    });
-
-                    if (matchedGrp) {
-                        matchedGrp.items.push(displayLog);
-                        if (itemLatest > matchedGrp.latestTs) matchedGrp.latestTs = itemLatest;
-                        if (itemOldest < matchedGrp.oldestTs) matchedGrp.oldestTs = itemOldest;
-                    } else {
-                        groupsForUser.push({
-                            user: uName,
-                            color: displayLog.color || '#38bdf8',
-                            latestTs: itemLatest,
-                            oldestTs: itemOldest,
-                            items: [displayLog]
-                        });
-                    }
-                });
-
-                const allGroups = [];
-                let grpSeq = 0;
-                userBuckets.forEach(groups => {
-                    groups.forEach(g => {
-                        g.id = `grp_${bucket.dateKey.replace(/[^0-9]/g, '')}_${grpSeq++}_${g.latestTs}_${g.oldestTs}`;
-                        allGroups.push(g);
-                    });
-                });
-                allGroups.sort((a, b) => b.latestTs - a.latestTs);
-                bucket.groups = allGroups;
-            });
-
-const logGridCols = 'grid grid-cols-[26px_30px_54px_54px_minmax(0,1fr)] items-stretch divide-x divide-slate-200/80';
-
-            const prevScrollTop = container.scrollTop;
-            container.innerHTML = Array.from(dayBuckets.values()).map(bucket => {
-                const isDayCollapsed = !window.expandedLogDates.has(bucket.dateKey);
-
-                const groupsHtml = bucket.groups.map(group => {
-                    if (group.items.length === 1) {
-                        const log = group.items[0];
-                        const actionBadge = window.getLogBadgeStyle(log.action);
-                        const clearAction = window.getClearLogAction(log.action);
-                        const [logDate, logTime] = (window.formatLogTime(log.timestamp) || '').split(' ');
-                        const safeU = window.jsAttr(log.user || '未知');
-                        const safeC = /^#[0-9a-fA-F]{3,8}$/.test(String(log.color || '').trim()) ? String(log.color).trim() : '#38bdf8';
-                        const safeGrpId = window.jsAttr(group.id);
-                        const userClickAttr = isAdminUser ? `onclick="event.stopPropagation(); window.openEditOtherUserModal('${safeU}', '${safeC}', '${safeGrpId}')" title="點擊修改或清除此用戶名稱"` : '';
-                        const userCursorCls = isAdminUser ? 'cursor-pointer underline decoration-dotted hover:opacity-80' : '';
-
-                        return `
-                        <div class="${logGridCols} bg-white hover:bg-slate-50/80 transition-colors">
-                            <span class="py-1 flex items-center justify-center font-mono text-[8px] font-bold text-slate-400 tracking-tighter">${logDate || ''}</span>
-                            <span class="py-1 flex items-center justify-center font-mono text-[8px] font-bold text-slate-600 tracking-tighter">${logTime || ''}</span>
-                            <div class="py-1 px-0.5 flex items-center justify-center min-w-0">
-                                <span ${userClickAttr} class="font-black text-[9.5px] text-center truncate ${userCursorCls}" style="color: ${safeC}" title="${window.esc(log.user || '未知')}">${window.esc(log.user || '未知')}</span>
-                            </div>
-                            <div class="py-1 px-[2px] flex items-center justify-center min-w-0">
-                                <span class="w-full font-black text-[8px] px-[1px] py-0.5 rounded border text-center truncate leading-tight ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
-                            </div>
-<div class="py-1 px-1.5 min-w-0 flex items-center text-left text-[9.5px] [overflow-wrap:anywhere]" style="line-height:1.15">
-                                <div class="min-w-0">
-                                    <span class="font-black text-[10px] text-slate-800">${window.esc(log.targetName || '無標題')}</span>
-                                    ${log.detail ? `<span class="text-slate-500 font-medium text-[9px] ml-1">${window.esc(log.detail)}</span>` : ''}
-                                </div>
-                            </div>
-                        </div>`;
-                    }
-
-                    const isExpanded = window.expandedLogGroups.has(group.id);
-                    const startFull = window.formatLogTime(group.oldestTs);
-                    const endFull = window.formatLogTime(group.latestTs);
-                    const startTime = startFull.split(' ')[1] || '';
-                    const endTime = endFull.split(' ')[1] || '';
-                    const datePrefix = endFull.split(' ')[0] || '';
-                    const timeCellHtml = (startTime === endTime)
-                        ? `<span>${endTime}</span>`
-                        : `<span class="block leading-tight">${startTime}</span><span class="block leading-none text-[7px] text-slate-400">~${endTime}</span>`;
-
-                    const safeGrpU = window.jsAttr(group.user || '未知');
-                    const safeGrpC = /^#[0-9a-fA-F]{3,8}$/.test(String(group.color || '').trim()) ? String(group.color).trim() : '#38bdf8';
-                    const safeGrpId = window.jsAttr(group.id);
-                    const grpUserClickAttr = isAdminUser ? `onclick="event.stopPropagation(); window.openEditOtherUserModal('${safeGrpU}', '${safeGrpC}', '${safeGrpId}')" title="點擊修改或清除此用戶名稱"` : '';
-                    const grpUserCursorCls = isAdminUser ? 'cursor-pointer underline decoration-dotted hover:opacity-80' : '';
-                    const previewActions = Array.from(new Set(group.items.map(it => window.getClearLogAction(it.action)))).slice(0, 2).join('、');
-
-const detailsHtml = group.items.map((log, idx) => {
-                        const actionBadge = window.getLogBadgeStyle(log.action);
-                        const clearAction = window.getClearLogAction(log.action);
-                        const [, tPart] = (window.formatLogTime(log.timestamp) || '').split(' ');
-                        const branchChar = idx === group.items.length - 1 ? '└' : '├';
-                        return `
-                        <div class="${logGridCols} bg-slate-100/90 hover:bg-blue-50/70 transition-colors">
-                            <span class="py-0.5 flex items-center justify-center font-mono text-[9.5px] font-black text-blue-400 leading-none select-none">${branchChar}</span>
-                            <span class="py-0.5 flex items-center justify-center font-mono text-[8.5px] font-bold text-slate-600 tracking-tighter">${tPart || ''}</span>
-                            <div class="py-0.5 px-0.5 flex items-center justify-center min-w-0">
-                                <span class="font-bold text-[9.5px] text-center truncate opacity-60" style="color: ${safeGrpC}">${window.esc(group.user || '未知')}</span>
-                            </div>
-                            <div class="py-0.5 px-[2px] flex items-center justify-center min-w-0">
-                                <span class="w-full font-bold text-[8px] px-[1px] py-[1px] rounded border text-center truncate leading-none ${actionBadge}" title="${window.esc(clearAction)}">${window.esc(clearAction)}</span>
-                            </div>
-<div class="py-0.5 px-1.5 min-w-0 flex items-center text-left text-[9.5px] leading-[1.15]">
-                                <span class="font-black text-slate-800">${window.esc(log.targetName || '無標題')}</span>
-                                ${log.detail ? `<span class="text-slate-500 font-medium text-[9px] ml-1">${window.esc(log.detail)}</span>` : ''}
-                            </div>
-                        </div>`;
-                    }).join('');
-
-                    return `
-                    <div class="${isExpanded ? 'bg-blue-50/40 border-l-[2px] border-l-blue-500' : 'bg-white'}">
-                        <div onclick="window.toggleLogGroup('${safeGrpId}', event)" class="${logGridCols} cursor-pointer transition-colors select-none ${isExpanded ? 'bg-blue-100/80 hover:bg-blue-100' : 'hover:bg-slate-50 active:bg-slate-100'}">
-                            <span class="py-1 flex items-center justify-center font-mono text-[8px] font-bold ${isExpanded ? 'text-blue-700' : 'text-slate-400'} tracking-tighter">${datePrefix}</span>
-                            <span class="py-1 flex flex-col items-center justify-center font-mono text-[8px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-600'} tracking-tighter">${timeCellHtml}</span>
-                            <div class="py-1 px-0.5 flex items-center justify-center min-w-0">
-                                <span ${grpUserClickAttr} class="font-black text-[9.5px] text-center truncate ${grpUserCursorCls}" style="color: ${safeGrpC}" title="${window.esc(group.user || '未知')}">${window.esc(group.user || '未知')}</span>
-                            </div>
-                            <div class="py-1 px-[2px] flex items-center justify-center min-w-0">
-                                <span class="w-full text-[8px] font-black px-[1px] py-0.5 rounded border text-center truncate leading-tight ${isExpanded ? 'bg-blue-600 text-white border-blue-600 shadow-2xs' : 'bg-blue-50 text-blue-700 border-blue-200'}">合併${group.items.length}筆</span>
-                            </div>
-                            <div class="py-1 px-1.5 min-w-0 flex items-center justify-between gap-1">
-                                <span class="text-[9.5px] font-bold ${isExpanded ? 'text-blue-900' : 'text-slate-500'} truncate min-w-0 flex-1">${window.esc(previewActions || '點擊查看明細')}</span>
-                                <span class="inline-flex items-center text-[9px] font-black shrink-0 whitespace-nowrap ${isExpanded ? 'bg-blue-600 text-white px-1 py-0.5 rounded-md shadow-2xs' : 'text-blue-600'}">
-                                    <span>${isExpanded ? '收合' : '展開'}</span>
-                                    <i data-lucide="${isExpanded ? 'chevron-up' : 'chevron-down'}" class="w-3 h-3"></i>
-                                </span>
-                            </div>
-                        </div>
-                        ${isExpanded ? `<div class="border-t border-blue-200 divide-y divide-slate-200/90">${detailsHtml}</div>` : ''}
-                    </div>`;
-                }).join('');
-
-                return `
-                <div class="mb-1.5 bg-slate-100/70 p-1 rounded-xl border border-slate-200/80">
-                    <button type="button" onclick="window.toggleLogDateSection('${bucket.dateKey}', event)" class="w-full flex items-center justify-between px-1 py-0.5 text-left select-none hover:bg-slate-200/50 rounded-lg transition-colors">
-                        <div class="text-[11px] font-black text-blue-700 flex items-center space-x-1">
-                            <i data-lucide="calendar" class="w-3.5 h-3.5 text-blue-600"></i>
-                            <span>${bucket.dateKey} (${bucket.weekDay})</span>
-                            <span class="text-[9.5px] font-bold text-slate-500 bg-white px-1.5 py-0.2 rounded-full border border-slate-200/80">${bucket.rawLogs.length} 筆</span>
-                        </div>
-                        <div class="flex items-center space-x-0.5 text-[10px] font-bold text-slate-500">
-                            <span>${isDayCollapsed ? '展開' : '收合'}</span>
-                            <i data-lucide="${isDayCollapsed ? 'chevron-down' : 'chevron-up'}" class="w-3.5 h-3.5"></i>
-                        </div>
-                    </button>
-                    ${!isDayCollapsed ? `
-                    <div class="mt-1 rounded-lg border border-slate-200/90 bg-white overflow-hidden shadow-2xs w-full">
-                        <div class="${logGridCols} text-[8.5px] font-black text-slate-500 bg-slate-100 border-b border-slate-200 select-none">
-                            <span class="py-1 flex items-center justify-center">日期</span>
-                            <span class="py-1 flex items-center justify-center">時間</span>
-                            <span class="py-1 flex items-center justify-center">人名</span>
-                            <span class="py-1 flex items-center justify-center">操作</span>
-                            <span class="py-1 px-1.5 flex items-center text-left">操作內容</span>
-                        </div>
-                        <div class="divide-y divide-slate-200/70">${groupsHtml}</div>
-                    </div>` : ''}
-                </div>`;
-            }).join('');
-
-            if (window.lucide) lucide.createIcons({ root: container });
-            if (prevScrollTop > 0) container.scrollTop = prevScrollTop;
         };
 
         window._editingTargetLogUser = null;
@@ -1617,7 +852,7 @@ if (!isEditingOtherUser) {
             }
 
             window.closeUserNameModal();
-            window.renderGalleryLogs();
+            window.renderGalleryLogs?.();
             window.showToast(
                 isEditingOtherUser
                     ? `🎲 已將「${oldName}」清除並重置為隨機「${randomName}」！`
@@ -1710,7 +945,7 @@ window.saveUserName = async () => {
             }
 
             window.closeUserNameModal();
-            window.renderGalleryLogs();
+            window.renderGalleryLogs?.();
             if (document.getElementById('deviceIdentityListModal')) {
                 window.renderDeviceIdentityListModal?.();
             }
@@ -2050,7 +1285,7 @@ const expiredIds = new Set(expired.map(it => String(it.id)));
         const cfgDoc = (key) => doc(db, 'artifacts', appId, 'public', 'data', 'config', key);
         // 禁止寫入未簽章本機重試佇列的高敏感設定鍵
         const _NO_OFFLINE_QUEUE_KEYS = new Set(['admin_auth', 'user_access_passwords', 'tab_visibility', 'wecom_notify_config']);
-        const _ADMIN_ONLY_CONFIG_KEYS = new Set(['user_access_passwords', 'tab_visibility', 'wecom_notify_config', 'gallery_categories']);
+        const _ADMIN_ONLY_CONFIG_KEYS = new Set(['user_access_passwords', 'tab_visibility', 'gallery_categories']);
         const _CS_CONFIG_KEYS = new Set(['team_members', 'member_schedules', 'cs_weekly_roster', 'duty_checks']);
         const _MAP_CONFIG_KEYS = new Set(['clean_team_members', 'clean_member_schedules', 'member_profiles', 'member_avatars', 'member_avatars_meta', 'duty_filter', 'loc_priority', 'schedule_learning_model']);
 
@@ -2062,6 +1297,9 @@ const expiredIds = new Set(expired.map(it => String(it.id)));
             const isAdmin = !!window.isAdminUnlocked?.();
             if (_ADMIN_ONLY_CONFIG_KEYS.has(k)) {
                 return isAdmin;
+            }
+            if (k === 'wecom_notify_config') {
+                return isAdmin || (typeof window.canCurrentUserUseSettingsMenu === 'function' && window.canCurrentUserUseSettingsMenu('wecomReminder') === true);
             }
             if (k === 'device_identities') {
                 return isAdmin;
@@ -2711,7 +1949,7 @@ window.safeSetLocal = safeSetLocal;
             document.getElementById('adminAuthModal')?.remove();
             window.showToast('✅ 管理員密碼已設定');
             window.applyUserTabVisibilityPolicy?.();
-            if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs();
+            if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs?.();
             // 安全防護：不將明文管理員密碼傳遞給外部回呼函式
             if (typeof cb === 'function') cb();
         };
@@ -2854,7 +2092,7 @@ window.safeSetLocal = safeSetLocal;
             document.getElementById('adminAuthModal')?.remove();
             window.showToast(typeof cb === 'function' ? '✅ 驗證通過' : '✅ 已解鎖（15 分鐘）');
             window.applyUserTabVisibilityPolicy?.();
-            if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs();
+            if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs?.();
             if (typeof cb === 'function') cb(pwd);
         };
         window.lockAdminMode = () => {
@@ -2863,7 +2101,7 @@ window.safeSetLocal = safeSetLocal;
             window.applyUserTabVisibilityPolicy?.();
             window.applyCsMapAccessPolicy?.();
             window.showToast('🔒 已鎖定管理員模式');
-            if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs();
+            if (typeof window.renderGalleryLogs === 'function') window.renderGalleryLogs?.();
         };
 
         // === 用戶管理（僅存高疊代加鹽雜湊，全面移除可逆編碼與明文欄位讀取） ===
@@ -3035,11 +2273,14 @@ window.safeSetLocal = safeSetLocal;
                 : `✅ 已授權 ${nameTag} 使用客服地圖與排班${synced ? '' : '（雲端未同步）'}`);
         };
 
-        // 安全防護：移出可偽造的 deviceStorageQuotaTag，且於指紋尚未即時核實前不以未驗快取授權
+        // 安全防護：移出可偽造的 deviceStorageQuotaTag，且於指紋尚未即時核實前不以未驗快取授權；納入由真實硬體算出的舊版指紋供無縫相容
         window.getCurrentDeviceKeys = () => {
             const keys = [];
             if (window._hwSigVerified && window.deviceHwKey) keys.push(String(window.deviceHwKey));
             if (window._hwSigVerified && window.clientDeviceId) keys.push(String(window.clientDeviceId));
+            if (window._hwSigVerified && Array.isArray(window.legacyDeviceHwKeys)) {
+                window.legacyDeviceHwKeys.forEach(k => { if (k) keys.push(String(k)); });
+            }
             if (currentUser?.uid) keys.push(String(currentUser.uid));
             return Array.from(new Set(keys.filter(Boolean)));
         };
@@ -3061,8 +2302,11 @@ window.safeSetLocal = safeSetLocal;
             const cloudCandidates = devKeys.map(k => cloudMap[k]).filter(c => c && typeof c === 'object' && c.name);
             if (cloudCandidates.length > 0) {
                 cloudCandidates.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
-                const cloudName = String(cloudCandidates[0].name || '').trim();
-                if (cloudName && !/^成員_\d{3}$/.test(cloudName)) return cloudName;
+                const realMatch = cloudCandidates.find(c => {
+                    const n = String(c.name || '').trim();
+                    return n && !/^成員_\d{3}$/.test(n);
+                });
+                if (realMatch) return String(realMatch.name).trim();
                 return '';
             }
             // 安全防護：在線且雲端設備名單已載入時，絕不退回信任未簽章的本機 sysUserName（防止竄改 localStorage/Cookie 冒名）
@@ -5370,7 +4614,7 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
                 window.openMemberProfilePopup(name, window._currentPopupLocation);
             }
             if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
-                window.renderMemberRosterListsOnly();
+                window.renderMemberRosterListsOnly?.();
             }
             if ($('scheduleManageModal')?.classList.contains('flex')) {
                 const scrollArea = document.getElementById('scheduleGridScrollArea');
@@ -5498,7 +4742,7 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
                 if (chk) chk.checked = isNowChecked;
                 cardEl.className = `px-1.5 py-1.5 rounded-xl border transition-all ${isNowChecked ? 'bg-white border-slate-200 shadow-2xs' : 'bg-slate-100/70 border-slate-200 opacity-50'} flex items-center justify-between gap-1`;
             } else {
-                window.renderMemberRosterListsOnly();
+                window.renderMemberRosterListsOnly?.();
             }
             window.updateRosterHeaderButtonsUI();
             if ($('scheduleManageModal')?.classList.contains('flex')) {
@@ -5519,7 +4763,7 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
             window.activeDutyMembersFilter[roleKey] = [];
             safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
             syncConfig('duty_filter', { filter: window.activeDutyMembersFilter });
-            window.renderMemberRosterListsOnly();
+            window.renderMemberRosterListsOnly?.();
             window.updateRosterHeaderButtonsUI();
             if (window.lucide) lucide.createIcons({ root: modal });
             if ($('scheduleManageModal')?.classList.contains('flex')) {
@@ -5537,7 +4781,7 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
 
             window.dutyFilterModeEnabled = { cs: true, clean: true };
             window.updateRosterHeaderButtonsUI();
-            window.renderMemberRosterListsOnly();
+            window.renderMemberRosterListsOnly?.();
             window.showToast(nextOnlyChecked ? '🎯 僅顯示有剔選的人員' : '👁️ 已切換為顯示全部人員');
         };
 
@@ -5608,7 +4852,7 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
             }
             window.saveMemberProfile(name, { gender, ...(staffId ? { id: staffId } : {}) });
             if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
-                window.renderMemberRosterListsOnly();
+                window.renderMemberRosterListsOnly?.();
                 window.updateRosterHeaderButtonsUI();
             }
             if ($('scheduleManageModal')?.classList.contains('flex')) window.renderScheduleManager();
@@ -5669,7 +4913,7 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
                     }
                 }
                 if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
-                    window.renderMemberRosterListsOnly();
+                    window.renderMemberRosterListsOnly?.();
                     window.updateRosterHeaderButtonsUI();
                 }
             });
@@ -5719,518 +4963,8 @@ const hasNewAvatar = !!(profileData && typeof profileData.avatar === 'string' &&
             }));
         };
 
-        window.openBatchFutureScheduleModal = (defaultDate = '') => {
-            if (!window.canCurrentUserEditMembers?.('clean')) {
-                window.showToast('🔒 目前為唯讀檢視模式，無法使用批次排程', true);
-                return;
-            }
-            let modal = document.getElementById('batchFutureScheduleModal');
-            const isFirstOpen = !modal || modal.classList.contains('hidden');
-            if (!modal) {
-                modal = document.createElement('div');
-                modal.id = 'batchFutureScheduleModal';
-                modal.className = 'fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[10030] flex items-center justify-center p-3 sm:p-4';
-                modal.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
-                document.body.appendChild(modal);
-            }
-
-            const todayStr = (typeof getTodayDateStr === 'function') ? getTodayDateStr() : new Date().toISOString().slice(0, 10);
-            const targetDate = defaultDate || todayStr;
-
-            modal.innerHTML = `
-                <div class="bg-white rounded-2xl p-3.5 sm:p-4 shadow-2xl border border-slate-200 w-full max-w-[420px] max-h-[92dvh] flex flex-col ${isFirstOpen ? 'animate-pop-in' : ''} relative select-none" onclick="event.stopPropagation()">
-                    <div class="flex items-center justify-between pb-2 border-b border-slate-100 shrink-0">
-                        <div class="flex items-center gap-1.5 min-w-0">
-                            <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
-                            <h3 class="font-black text-sm text-slate-800">批次匯入清潔特定排程</h3>
-                        </div>
-                        <button type="button" onclick="document.getElementById('batchFutureScheduleModal').classList.add('hidden')" class="text-slate-400 hover:text-slate-600 p-1">
-                            <i data-lucide="x" class="w-4 h-4"></i>
-                        </button>
-                    </div>
-
-                    <div class="flex items-center justify-between gap-2 py-2 shrink-0">
-                        <span class="text-xs font-bold text-slate-600">套用指定日期：</span>
-                        <input type="date" id="batchTargetDateInput" value="${targetDate}" class="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-center focus:outline-none focus:border-amber-500">
-                    </div>
-
-                    <div class="text-[11px] font-bold text-slate-500 mb-1 shrink-0">
-                        請在下方直接貼上工號、上下班時段與休息時數：
-                    </div>
-
-                    <textarea id="batchScheduleTextarea" placeholder="EH0041&#10;06:30-22:00&#10;4H&#10;&#10;EH0047&#10;06:30-15:30&#10;1H..." class="w-full h-48 bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs font-mono font-bold text-slate-800 leading-relaxed focus:outline-none focus:border-amber-500 resize-none scrollbar-hide"></textarea>
-
-                    <div id="batchParsePreviewBox" class="mt-2 p-2 bg-amber-50/70 border border-amber-200 rounded-xl text-[10.5px] max-h-24 overflow-y-auto scrollbar-hide hidden"></div>
-
-                    <div class="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 shrink-0">
-                        <button type="button" onclick="window.previewBatchScheduleAction()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold active:scale-95 transition-all">
-                            預覽解析
-                        </button>
-                        <div class="flex items-center gap-1.5">
-                            <button type="button" onclick="document.getElementById('batchFutureScheduleModal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold">
-                                取消
-                            </button>
-                            <button type="button" onclick="window.applyBatchScheduleAction()" class="px-4 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-black shadow-xs active:scale-95 transition-all flex items-center gap-1">
-                                <i data-lucide="check" class="w-3.5 h-3.5"></i>
-                                <span>確認代入排程</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            `;
-
-            modal.classList.remove('hidden');
-            modal.classList.add('flex');
-            if (window.lucide) lucide.createIcons({ root: modal });
-        };
-
-        window.previewBatchScheduleAction = () => {
-            const text = document.getElementById('batchScheduleTextarea')?.value || '';
-            const parsed = window.parseBatchScheduleText(text);
-            const box = document.getElementById('batchParsePreviewBox');
-            if (!box) return;
-
-            if (!parsed.length) {
-                box.classList.remove('hidden');
-                box.innerHTML = `<span class="text-rose-600 font-bold">⚠️ 無法辨識出有效排程，請確認格式（工號、時間如 06:30-15:30、時數如 1H）。</span>`;
-                return;
-            }
-
-            box.classList.remove('hidden');
-            box.innerHTML = `
-                <div class="font-black text-amber-900 mb-1">已成功解析 ${parsed.length} 位人員排程：</div>
-                <div class="space-y-0.5">
-                    ${parsed.map(p => `
-                        <div class="flex justify-between border-b border-amber-200/50 pb-0.5">
-                            <span class="font-mono font-bold text-slate-800">${window.esc(p.rawId)}</span>
-                            <span class="font-mono text-slate-600">${window.esc(p.shiftTime)}</span>
-                            <span class="font-mono font-black text-emerald-700">休 ${window.esc(p.restHours)}</span>
-                        </div>
-                    `).join('')}
-                </div>
-            `;
-        };
-
-        window.applyBatchScheduleAction = () => {
-            if (!window.canCurrentUserEditMembers?.('clean')) {
-                window.showToast('🔒 目前為唯讀檢視模式，無法寫入批次排程', true);
-                return;
-            }
-            const text = document.getElementById('batchScheduleTextarea')?.value || '';
-            const targetDate = document.getElementById('batchTargetDateInput')?.value || '';
-            if (!targetDate) return window.showToast('⚠️ 請選擇指定日期！', true);
-
-            const parsed = window.parseBatchScheduleText(text);
-            if (!parsed.length) return window.showToast('⚠️ 未輸入任何可解析的排程內容！', true);
-
-            let updatedCount = 0;
-
-            parsed.forEach(item => {
-                const canonical = window.resolveMemberIdentity ? window.resolveMemberIdentity(item.rawId) : item.rawId;
-                const prof = window.getMemberProfile(canonical);
-                const schedules = Array.isArray(prof.futureSchedules) ? [...prof.futureSchedules] : [];
-
-                const filtered = schedules.filter(sc => sc.date !== targetDate);
-                filtered.push({
-                    date: targetDate,
-                    shiftTime: item.shiftTime,
-                    restDurationNum: item.restDurationNum,
-                    restHours: item.restHours
-                });
-
-                filtered.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
-
-                const profileUpdates = { futureSchedules: filtered };
-                if (window.isStaffIdFormat(item.rawId) && (!prof.id || prof.id.trim() === '')) {
-                    profileUpdates.id = item.rawId.toUpperCase();
-                }
-
-                window.saveMemberProfile(canonical, profileUpdates, true, true);
-
-                if (!cleanMembersStore.includes(canonical)) {
-                    cleanMembersStore.push(canonical);
-                }
-
-                if (!window.activeDutyMembersFilter || typeof window.activeDutyMembersFilter !== 'object') {
-                    window.activeDutyMembersFilter = { cs: [...csMembersStore], clean: [...cleanMembersStore] };
-                }
-                if (!Array.isArray(window.activeDutyMembersFilter.clean)) {
-                    window.activeDutyMembersFilter.clean = [...cleanMembersStore];
-                }
-                if (!window.activeDutyMembersFilter.clean.includes(canonical)) {
-                    window.activeDutyMembersFilter.clean.push(canonical);
-                }
-
-                updatedCount++;
-            });
-
-            safeSetLocal('work_cache_member_profiles', memberProfilesStore);
-            safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
-            safeSetLocal('work_cache_clean_members', cleanMembersStore);
-            const cloudSlimBatchProfiles = window.shrinkDataForLocalStorage('work_cache_member_profiles', memberProfilesStore);
-            syncConfig('member_profiles', { profiles: cloudSlimBatchProfiles });
-            syncConfig('clean_team_members', { members: cleanMembersStore });
-            syncConfig('duty_filter', { filter: window.activeDutyMembersFilter });
-            if (window.currentMapRole === 'clean') {
-                teamMembers = [...cleanMembersStore];
-            }
-
-            document.getElementById('batchFutureScheduleModal')?.classList.add('hidden');
-
-            if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
-                window.renderMemberRosterListsOnly();
-                window.updateRosterHeaderButtonsUI();
-            }
-            if ($('scheduleManageModal')?.classList.contains('flex')) {
-                window.renderScheduleManager();
-            }
-
-            window.showToast(`✅ 已成功為 ${updatedCount} 位清潔同仁代入【${targetDate}】特定排程！`);
-        };
-
-
-        window.openMemberRosterModal = () => {
-            const eff = window.getEffectiveTabVisibilityForCurrentUser ? window.getEffectiveTabVisibilityForCurrentUser() : null;
-            if (!window.isAdminUnlocked?.() && (!eff || eff.map !== true)) {
-                window.showToast('🔒 此功能未開放權限', true);
-                return;
-            }
-            if (!window.canCurrentUserViewCsMap?.() && window.currentMapRole !== 'clean') {
-                window.toggleMapRoleMode?.('clean', true);
-            }
-            const scrollArea = document.getElementById('scheduleGridScrollArea');
-            if (scrollArea) {
-                window._lastSchedScrollTop = scrollArea.scrollTop;
-            }
-
-            let modal = $('memberRosterModal');
-            if (!modal) {
-                modal = document.createElement('div');
-                modal.id = 'memberRosterModal';
-                modal.className = 'fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[280] hidden flex-col items-center justify-center p-1 sm:p-4';
-                document.body.appendChild(modal);
-            }
-            modal.onclick = null;
-            window.renderMemberRosterModal();
-            modal.classList.remove('hidden');
-            modal.classList.add('flex');
-        };
-
-        window.closeMemberRosterModal = () => {
-            const modal = $('memberRosterModal');
-            if (modal) {
-                modal.classList.add('hidden');
-                modal.classList.remove('flex');
-            }
-
-            if ($('scheduleManageModal')?.classList.contains('flex')) {
-                const scrollArea = document.getElementById('scheduleGridScrollArea');
-                const savedScrollTop = (scrollArea && scrollArea.scrollTop > 0) 
-                    ? scrollArea.scrollTop 
-                    : window._lastSchedScrollTop;
-
-                if (scrollArea) {
-                    scrollArea.style.scrollBehavior = 'auto'; // 關閉平滑滾動，避免回滾動畫
-                }
-
-                window.renderScheduleManager();
-
-                const newScrollArea = document.getElementById('scheduleGridScrollArea');
-                if (newScrollArea && savedScrollTop !== undefined) {
-                    newScrollArea.scrollTop = savedScrollTop; // 同步立即賦值，肉眼完全看不到跳頂
-                }
-            }
-        };
-
-        window._rosterSearchQuery = '';
-        window._rosterSearchDebounceTimer = null;
-
-        window.filterMemberRosterSearch = (val) => {
-            window._rosterSearchQuery = (val || '').trim().toLowerCase();
-            clearTimeout(window._rosterSearchDebounceTimer);
-            window._rosterSearchDebounceTimer = setTimeout(() => {
-                window._rosterSearchDebounceTimer = null;
-                window.renderMemberRosterListsOnly();
-            }, 150);
-        };
-
-        window.getCleanAttendanceStats = () => {
-            const todayStr = (typeof getNowInputStrs === 'function') ? getNowInputStrs().date : new Date().toISOString().slice(0, 10);
-            const allDates = new Set();
-            const memberDates = new Map();
-            const addDateFor = (rawName, dStr) => {
-                if (!rawName || !dStr) return;
-                const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(rawName) : String(rawName).trim();
-                if (!canon || canon === '休') return;
-                if (!memberDates.has(canon)) memberDates.set(canon, new Set());
-                memberDates.get(canon).add(dStr);
-            };
-
-            const multiStore = cleanMultiDaySchedules || {};
-            Object.keys(multiStore).forEach(dStr => {
-                if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return;
-                const list = Array.isArray(multiStore[dStr]) ? multiStore[dStr] : [];
-                const dayNames = new Set();
-                list.forEach(item => {
-                    if (!item || !item.name || !item.locationId || !item.start || !item.end) return;
-                    if (item.locationId === 'pt_7') return;
-                    const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(item.name) : String(item.name).trim();
-                    if (canon && canon !== '休') dayNames.add(canon);
-                });
-                if (dayNames.size > 0) {
-                    allDates.add(dStr);
-                    dayNames.forEach(canon => addDateFor(canon, dStr));
-                }
-            });
-
-            const cutoff90 = window.isUsingRealClockForPrune?.() ? window.getCloudRetentionCutoffDateStr(CLOUD_HISTORY_KEEP_DAYS) : '';
-            const cleanSet = new Set(Array.isArray(cleanMembersStore) ? cleanMembersStore : []);
-            Object.entries(memberProfilesStore || {}).forEach(([rawKey, prof]) => {
-                if (!prof || !Array.isArray(prof.futureSchedules) || !prof.futureSchedules.length) return;
-                const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(rawKey) : rawKey;
-                if (cleanSet.size > 0 && !cleanSet.has(canon)) return;
-                prof.futureSchedules.forEach(sc => {
-                    const dStr = sc?.date;
-                    const st = String(sc?.shiftTime || '').trim();
-                    if (!dStr || !/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return;
-                    if (cutoff90 && dStr < cutoff90) return;
-                    if (dStr > todayStr && !allDates.has(dStr)) return;
-                    if (!st || /^(休|OFF|放假|例假)$/i.test(st)) return;
-                    allDates.add(dStr);
-                    addDateFor(canon, dStr);
-                });
-            });
-
-            const totalDays = allDates.size;
-            const byMember = {};
-            memberDates.forEach((dSet, canon) => {
-                const days = dSet.size;
-                byMember[canon] = {
-                    days,
-                    totalDays,
-                    rate: totalDays > 0 ? Math.round((days / totalDays) * 100) : 0
-                };
-            });
-            return { totalDays, byMember };
-        };
-
-        window.renderMemberRosterListsOnly = () => {
-            const isClean = window.currentMapRole === 'clean';
-            const roleKey = isClean ? 'clean' : 'cs';
-            const isOnlyChecked = window.rosterOnlyCheckedMode?.[roleKey] !== false;
-            const activeFilterList = window.getCheckedDutyList();
-            const q = window._rosterSearchQuery || '';
-            const cleanAttStats = isClean ? window.getCleanAttendanceStats() : { totalDays: 0, byMember: {} };
-            const origOrderMap = new Map();
-            teamMembers.forEach((m, idx) => origOrderMap.set(m, idx));
-            const getCleanAtt = (name) => {
-                const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(name) : name;
-                return cleanAttStats.byMember[canon] || { days: 0, totalDays: cleanAttStats.totalDays, rate: 0 };
-            };
-
-            const maleMembers = [];
-            const femaleMembers = [];
-            teamMembers.forEach(m => {
-                if (isOnlyChecked && !activeFilterList.includes(m)) return;
-                const prof = window.getMemberProfile(m);
-                const staffIdStr = (prof.id || '').trim().toLowerCase();
-                if (q && !m.toLowerCase().includes(q) && !staffIdStr.includes(q)) return;
-
-                if (prof.gender === '男') maleMembers.push(m);
-                else femaleMembers.push(m);
-            });
-
-            const sortRosterMembers = (arr) => arr.sort((a, b) => {
-                const resDiff = (window.getMemberProfile(b).isResident ? 1 : 0) - (window.getMemberProfile(a).isResident ? 1 : 0);
-                if (resDiff !== 0) return resDiff;
-                if (isClean) {
-                    const attDiff = getCleanAtt(b).days - getCleanAtt(a).days;
-                    if (attDiff !== 0) return attDiff;
-                }
-                return (origOrderMap.get(a) ?? 0) - (origOrderMap.get(b) ?? 0);
-            });
-            sortRosterMembers(maleMembers);
-            sortRosterMembers(femaleMembers);
-
-            const renderMemberCard = (name) => {
-                const prof = window.getMemberProfile(name);
-                const col = window.getMemberColorClass(name);
-                const safeName = window.jsAttr(name);
-                const isChecked = activeFilterList.includes(name);
-                const staffIdStr = (prof.id || '').trim();
-                const displayTitle = staffIdStr && staffIdStr.toUpperCase() !== name.toUpperCase()
-                    ? `${window.esc(name)}-<span class="font-mono text-[10.5px] text-slate-600">${window.esc(staffIdStr)}</span>`
-                    : `${window.esc(name)}`;
-
-                const isCleanRole = window.currentMapRole === 'clean';
-                const avatarHtml = isCleanRole
-                    ? window.buildCleanAvatarBadgeHtml(prof, { sizeCls: 'w-7 h-7', haloInset: '-inset-[2px]' })
-                    : (prof.avatar
-                        ? `<img src="${window.escAttr(window.sanitizeSafeImgSrc ? window.sanitizeSafeImgSrc(prof.avatar) : prof.avatar)}" class="w-7 h-7 rounded-full object-cover border border-slate-300 shrink-0 shadow-2xs bg-[#fdfbf7]">`
-                        : `<div class="w-7 h-7 rounded-full ${col.bg} ${col.border} border flex items-center justify-center shrink-0 shadow-2xs"><i data-lucide="user" class="w-3.5 h-3.5 text-slate-700"></i></div>`);
-
-                const cardOpacityCls = isChecked
-                    ? 'bg-white border-slate-200 shadow-2xs'
-                    : 'bg-slate-100/70 border-slate-200 opacity-50';
-
-                const resType = prof.residency || '本地';
-                const isResident = !!prof.isResident;
-                const attInfo = isCleanRole ? getCleanAtt(name) : null;
-                const attBadgeCls = !attInfo ? ''
-                    : attInfo.rate >= 80 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : attInfo.rate >= 50 ? 'bg-sky-50 text-sky-700 border-sky-200'
-                    : attInfo.rate > 0 ? 'bg-slate-100 text-slate-600 border-slate-200'
-                    : 'bg-slate-50 text-slate-400 border-slate-200';
-                const attBadgeHtml = (isCleanRole && cleanAttStats.totalDays > 0)
-                    ? `<span class="px-1 py-0.5 rounded-md text-[9.5px] font-mono font-black border shrink-0 ${attBadgeCls}" title="歷史出勤：${attInfo.days}/${attInfo.totalDays} 天（${attInfo.rate}%）">${attInfo.rate}%</span>`
-                    : '';
-                const canEditRoster = !!window.canCurrentUserEditMembers?.();
-                const isAdminUser = !!window.isAdminUnlocked?.();
-                const residentBtnHtml = canEditRoster
-                    ? `<button type="button" onclick="window.setMemberResident('${safeName}', null, event)" class="w-5 h-5 rounded-md flex items-center justify-center text-sm leading-none transition-all active:scale-90 shrink-0 ${isResident ? 'text-amber-500 hover:bg-amber-50' : 'text-slate-300 hover:text-amber-400 hover:bg-slate-100'}" title="${isCleanRole ? '點擊切換常駐（常駐置頂並依出勤率由高至低排序）' : '點擊切換常駐（常駐人員自動置頂）'}">${isResident ? '★' : '☆'}</button>`
-                    : (isResident ? '<span class="w-5 h-5 flex items-center justify-center text-sm text-amber-500 shrink-0" title="常駐">★</span>' : '');
-                const residencyBtnHtml = isCleanRole
-                    ? (canEditRoster
-                        ? `<button type="button" onclick="window.setMemberResidency('${safeName}', null, event)" class="px-1 py-0.5 rounded-md text-[9.5px] font-black border transition-all active:scale-95 shrink-0 ${resType === '外地' ? 'bg-amber-500 text-white border-amber-600 shadow-2xs' : 'bg-teal-50 text-teal-700 border-teal-300 hover:bg-teal-100'}" title="點擊切換：本地人 / 外地人">${resType}人</button>`
-                        : `<span class="px-1 py-0.5 rounded-md text-[9.5px] font-black border shrink-0 ${resType === '外地' ? 'bg-amber-500 text-white border-amber-600' : 'bg-teal-50 text-teal-700 border-teal-300'}">${resType}人</span>`)
-                    : '';
-
-                return `
-                <div class="px-1.5 py-1.5 rounded-xl border transition-all ${cardOpacityCls} flex items-center justify-between gap-1">
-                    <div class="flex items-center gap-1.5 min-w-0 flex-1 ${canEditRoster ? 'cursor-pointer' : 'cursor-default'} select-none" ${canEditRoster ? `onclick="window.toggleDutyMemberActive('${safeName}', this.parentElement)" title="點擊勾選/取消當日出勤"` : ''}>
-                        <input type="checkbox" ${isChecked ? 'checked' : ''} ${canEditRoster ? '' : 'disabled'} class="w-3.5 h-3.5 rounded text-emerald-600 pointer-events-none shrink-0">
-                        ${avatarHtml}
-                        <span class="font-black text-[11.5px] text-slate-900 ${col.bg} px-1.5 py-0.5 rounded-md border ${col.border} truncate">${displayTitle}</span>
-                    </div>
-                    <div class="flex items-center gap-0.5 shrink-0">
-                        ${attBadgeHtml}
-                        ${residentBtnHtml}
-                        ${residencyBtnHtml}
-                        <button type="button" onclick="window.openMemberProfilePopup('${safeName}', '人員名單設定')" class="p-1 rounded-lg bg-slate-50 hover:bg-blue-50 text-blue-600 border border-slate-200/80 active:scale-95 transition-all" title="${canEditRoster ? '修改名稱、編號、性別、頭像與優先級' : '檢視成員資料'}"><i data-lucide="${canEditRoster ? 'edit-3' : 'eye'}" class="w-3.5 h-3.5"></i></button>
-                        ${isAdminUser ? `<button type="button" onclick="window.deleteMemberByName('${safeName}')" class="p-1 rounded-lg bg-slate-50 hover:bg-red-50 text-slate-400 hover:text-red-500 border border-slate-200/80 active:scale-95 transition-all" title="刪除成員（需管理員）"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : ''}
-                    </div>
-                </div>`;
-            };
-
-            const maleListEl = $('rosterMaleList');
-            const femaleListEl = $('rosterFemaleList');
-            if ($('rosterMaleCount'))$('rosterMaleCount').textContent = maleMembers.length;
-            if ($('rosterFemaleCount'))$('rosterFemaleCount').textContent = femaleMembers.length;
-
-            if (maleListEl) {
-                const nextMaleHtml = maleMembers.length ? maleMembers.map(m => renderMemberCard(m)).join('') : '<div class="text-center py-8 text-xs font-bold text-slate-400">無相符男性成員</div>';
-                if (maleListEl._renderSig !== nextMaleHtml) {
-                    const prevMaleScroll = maleListEl.scrollTop;
-                    maleListEl._renderSig = nextMaleHtml;
-                    maleListEl.innerHTML = nextMaleHtml;
-                    if (prevMaleScroll > 0) maleListEl.scrollTop = prevMaleScroll;
-                    if (window.lucide) lucide.createIcons({ root: maleListEl });
-                }
-            }
-            if (femaleListEl) {
-                const nextFemaleHtml = femaleMembers.length ? femaleMembers.map(m => renderMemberCard(m)).join('') : '<div class="text-center py-8 text-xs font-bold text-slate-400">無相符女性成員</div>';
-                if (femaleListEl._renderSig !== nextFemaleHtml) {
-                    const prevFemaleScroll = femaleListEl.scrollTop;
-                    femaleListEl._renderSig = nextFemaleHtml;
-                    femaleListEl.innerHTML = nextFemaleHtml;
-                    if (prevFemaleScroll > 0) femaleListEl.scrollTop = prevFemaleScroll;
-                    if (window.lucide) lucide.createIcons({ root: femaleListEl });
-                }
-            }
-        };
-
-        window.renderMemberRosterModal = () => {
-            const modal = $('memberRosterModal');
-            if (!modal) return;
-            const canViewCs = !!window.canCurrentUserViewCsMap?.();
-            const canEditRoster = !!window.canCurrentUserEditMembers?.();
-            if (!canViewCs && window.currentMapRole !== 'clean') {
-                window.toggleMapRoleMode?.('clean', true);
-            }
-            const isClean = window.currentMapRole === 'clean';
-            const isFirstOpen = !modal.firstElementChild || modal.classList.contains('hidden');
-
-            modal.innerHTML = `
-                <div class="bg-[#fdfbf7] rounded-2xl w-full max-w-[760px] h-[94dvh] sm:h-[82dvh] max-h-[96dvh] sm:max-h-[85dvh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden ${isFirstOpen ? 'animate-pop-in' : ''}" onclick="event.stopPropagation()">
-                    <header class="px-3 sm:px-3.5 py-2 sm:py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                        <div class="flex items-center gap-1.5 min-w-0">
-                            <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                                <i data-lucide="users" class="w-4 h-4"></i>
-                            </div>
-                            <h3 class="font-black text-sm text-slate-800 flex items-center gap-1.5 flex-wrap">
-                                人員名單
-                                ${canViewCs ? `
-                                <div class="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
-                                    <button type="button" onclick="if(window.currentMapRole!=='cs'){window.toggleMapRoleMode('cs');window.renderMemberRosterModal();}" class="px-2 py-0.5 rounded-md text-[11px] font-black transition-all ${!isClean ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-500 hover:text-slate-700'}">客服</button>
-                                    <button type="button" onclick="if(window.currentMapRole!=='clean'){window.toggleMapRoleMode('clean');window.renderMemberRosterModal();}" class="px-2 py-0.5 rounded-md text-[11px] font-black transition-all ${isClean ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-500 hover:text-slate-700'}">清潔</button>
-                                </div>` : `<span class="text-[11px] font-black px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">清潔</span>`}
-                                <span id="rosterDutySummary" class="text-[11px] font-bold px-2 py-0.2 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"></span>
-                            </h3>
-                        </div>
-
-                        <div class="flex items-center gap-1.5 flex-wrap">
-                            ${canEditRoster ? `<button type="button" id="btnToggleCheckAll" onclick="window.toggleAllDutyMembers()" class="px-2.5 py-1 rounded-lg text-xs font-black active:scale-95 transition-all"></button>` : ''}
-                            <button type="button" id="btnToggleFilterMode" onclick="window.toggleDutyDisplayFilterMode()" class="px-2.5 py-1 rounded-lg text-xs font-black active:scale-95 transition-all"></button>
-
-${(isClean && canEditRoster) ? `
-                            <button type="button" onclick="window.openBatchFutureScheduleModal()" class="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-xs font-black active:scale-95 transition-all flex items-center gap-1 shadow-2xs" title="批次貼上清潔工號、上下班時間與休息時數">
-                                <i data-lucide="clipboard-paste" class="w-3.5 h-3.5 text-amber-600"></i>
-                                <span>批次排程</span>
-                            </button>` : ''}
-
-                            <button type="button" onclick="window.closeMemberRosterModal()" class="p-1 text-slate-400 hover:text-slate-600 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
-                        </div>
-                    </header>
-
-                    <div class="px-3.5 py-2 bg-white border-b border-slate-200 shrink-0">
-                        <div class="relative flex items-center w-48">
-                            <i data-lucide="search" class="absolute left-3 w-4 h-4 text-slate-400"></i>
-<input type="text" id="rosterSearchInput" value="${window.escAttr(window._rosterSearchQuery || '')}" oninput="window.filterMemberRosterSearch(this.value)" placeholder="搜尋姓名或編號..." class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-8 py-1.5 text-xs font-bold text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none">
-                            <button type="button" onclick="document.getElementById('rosterSearchInput').value=''; window.filterMemberRosterSearch('');" class="absolute right-2 text-slate-400 hover:text-slate-600 p-1">
-                                <i data-lucide="x" class="w-3.5 h-3.5"></i>
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="flex-1 overflow-y-auto p-2.5 sm:p-3 min-h-0">
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch min-h-full">
-                            <div class="bg-blue-50/40 border-2 border-blue-200/80 rounded-2xl p-2.5 flex flex-col h-full">
-                                <div class="flex items-center justify-between pb-2 mb-2 border-b border-blue-200/60 shrink-0">
-                                    <div class="flex items-center gap-1.5">
-                                        <span class="bg-blue-600 text-white text-xs font-black px-2 py-0.5 rounded-md shadow-2xs">男</span>
-                                        <span class="text-xs font-black text-blue-950">男性成員 (<span id="rosterMaleCount">0</span>人)</span>
-                                    </div>
-                                    ${canEditRoster ? `<button type="button" onclick="window.addTeamMemberWithGender('男')" class="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold flex items-center shadow-2xs active:scale-95"><i data-lucide="plus" class="w-3 h-3 mr-0.5"></i>新增男員</button>` : ''}
-                                </div>
-                                <div id="rosterMaleList" class="space-y-2 flex-1"></div>
-                            </div>
-
-                            <div class="bg-rose-50/40 border-2 border-rose-200/80 rounded-2xl p-2.5 flex flex-col h-full">
-                                <div class="flex items-center justify-between pb-2 mb-2 border-b border-rose-200/60 shrink-0">
-                                    <div class="flex items-center gap-1.5">
-                                        <span class="bg-rose-500 text-white text-xs font-black px-2 py-0.5 rounded-md shadow-2xs">女</span>
-                                        <span class="text-xs font-black text-rose-950">女性成員 (<span id="rosterFemaleCount">0</span>人)</span>
-                                    </div>
-                                    ${canEditRoster ? `<button type="button" onclick="window.addTeamMemberWithGender('女')" class="px-2 py-1 bg-rose-500 hover:bg-rose-600 text-white rounded-lg text-[11px] font-bold flex items-center shadow-2xs active:scale-95"><i data-lucide="plus" class="w-3 h-3 mr-0.5"></i>新增女員</button>` : ''}
-                                </div>
-                                <div id="rosterFemaleList" class="space-y-2 flex-1"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <footer class="px-3 sm:px-4 py-2 sm:py-2.5 bg-white border-t border-slate-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
-                        <span class="text-[11px] font-bold text-slate-500">${canEditRoster ? '💡 點擊鉛筆圖示可設定性別、員工編號與排班優先級' : '🔒 目前為唯讀檢視模式'}</span>
-                        <button type="button" onclick="window.closeMemberRosterModal()" class="px-4 sm:px-5 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-black shadow-sm active:scale-95 ml-auto">
-                            完成並返回排班
-                        </button>
-                    </footer>
-                </div>
-            `;
-            window.renderMemberRosterListsOnly();
-            window.updateRosterHeaderButtonsUI();
-            if (window.lucide) lucide.createIcons({ root: modal });
-        };
-
+        window.openBatchFutureScheduleModal = _makeLazyStub('js/core-members.js', 'openBatchFutureScheduleModal');
+        window.openMemberRosterModal = _makeLazyStub('js/core-members.js', 'openMemberRosterModal');
         window.refreshScheduleOverlapHighlights = () => {
             const modal = $('scheduleManageModal');
             if (!modal || modal.classList.contains('hidden')) return;
@@ -6685,7 +5419,7 @@ csMembersStore = csMembersStore.filter(m => m !== canonical);
                 window.openMemberProfilePopup(canonical, window._currentPopupLocation);
             }
             if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
-                window.renderMemberRosterListsOnly();
+                window.renderMemberRosterListsOnly?.();
                 window.updateRosterHeaderButtonsUI();
             }
             if ($('scheduleManageModal')?.classList.contains('flex')) {
@@ -7908,7 +6642,7 @@ window.toggleSettingsMenu = (e) => {
             }
             if (currentPatrolDate === patrolToday) safeSetLocal('work_last_active_patrol_date', patrolToday);
 
-            window.autoCleanupGalleryToTrash();
+            window.autoCleanupGalleryToTrash?.();
         }
 
 
@@ -8265,7 +6999,16 @@ function setupPureRealtimeSync() {
 
                 // 安全防護：僅允許更新本機既有的雲端名稱或預設編號，禁止匿名端以本機竄改之任意員工名稱自報覆寫雲端
                 const cloudMap = window._latestCloudDevicesMap || {};
-                const existingCloud = cloudMap[window.deviceHwKey] || cloudMap[window.clientDeviceId] || null;
+                const legacyMatches = (window.legacyDeviceHwKeys || []).map(k => cloudMap[k]).filter(Boolean);
+                const allExisting = [
+                    cloudMap[window.deviceHwKey],
+                    cloudMap[window.clientDeviceId],
+                    ...legacyMatches,
+                    window._prevClientDeviceId ? cloudMap[window._prevClientDeviceId] : null,
+                    currentUser ? cloudMap[currentUser.uid] : null
+                ].filter(Boolean);
+                allExisting.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+                const existingCloud = allExisting.find(c => c.name && !/^成員_\d{3}$/.test(String(c.name).trim())) || allExisting[0] || null;
                 const safeOnlineName = (existingCloud && existingCloud.name)
                     ? String(existingCloud.name).trim()
                     : (window.isAdminUnlocked?.() ? sysUserName : (_hwSig?.fixedDefaultName || '成員_000'));
@@ -8290,23 +7033,31 @@ function setupPureRealtimeSync() {
             window._tryCloudAutoClaimIdentity = () => {
                 if (!window._hwSigVerified) return;
                 const devices = window._latestCloudDevicesMap || {};
+                const legacyCandidates = (window.legacyDeviceHwKeys || []).map(k => devices[k]);
                 const candidates = [
                     devices[window.deviceHwKey],
                     devices[window.clientDeviceId],
+                    ...legacyCandidates,
+                    window._prevClientDeviceId ? devices[window._prevClientDeviceId] : null,
                     currentUser ? devices[currentUser.uid] : null
                 ].filter(Boolean);
 
                 candidates.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
 
-                const matched = candidates.find(c => c.name && !/^成員_\d{3}$/.test(c.name)) || candidates[0];
-                if (matched && matched.name && !/^成員_\d{3}$/.test(matched.name)) {
+                const matched = candidates.find(c => c.name && !/^成員_\d{3}$/.test(String(c.name).trim())) || candidates[0];
+                let needMigrateToStableKey = false;
+                if (matched && matched.name && !/^成員_\d{3}$/.test(String(matched.name).trim())) {
                     const isRemoteAdminRenamed = (Number(matched.renamedByListAt) || 0) > (window._lastLocalIdentitySaveTs || 0);
                     if (/^成員_\d{3}$/.test(sysUserName) || (isRemoteAdminRenamed && matched.name !== sysUserName) || matched.name !== sysUserName) {
                         window._lastLocalIdentitySaveTs = Number(matched.renamedByListAt) || Date.now();
                         _applyIdentityInternal(matched.name, matched.color || sysUserColor, null, { _fromCloudClaim: true });
                     }
+                    const currentStableRec = devices[window.deviceHwKey];
+                    if (!currentStableRec || !currentStableRec.name || /^成員_\d{3}$/.test(String(currentStableRec.name).trim()) || currentStableRec.name !== matched.name) {
+                        needMigrateToStableKey = true;
+                    }
                 }
-                window.pingDeviceLastOnline(false);
+                window.pingDeviceLastOnline(needMigrateToStableKey);
             };
 
             onSnapshot(cfgDoc('device_identities'), (snap) => {
@@ -8619,15 +7370,20 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                 }
             });
 
-            bindSync('cleaner_workflow', 'work_cache_cleaner_workflow', d => {
-                if (d && Array.isArray(d.tasks)) {
-                    const nextData = { tasks: d.tasks, logs: d.logs || {}, moves: d.moves || {} };
-                    const same = JSON.stringify(nextData) === JSON.stringify(window.cleanerFlowData || {});
-                    window.cleanerFlowData = nextData;
-                    safeSetLocal('work_cache_cleaner_workflow', window.cleanerFlowData);
-                    if (!same && document.getElementById('cleanerFlowModal')) window.renderCleanerFlowModal();
-                }
-            });
+            window._cleanerFlowSubscribed = false;
+            window.ensureCleanerFlowSubscribed = () => {
+                if (window._cleanerFlowSubscribed || !currentUser || !db) return;
+                window._cleanerFlowSubscribed = true;
+                bindSync('cleaner_workflow', 'work_cache_cleaner_workflow', d => {
+                    if (d && Array.isArray(d.tasks)) {
+                        const nextData = { tasks: d.tasks, logs: d.logs || {}, moves: d.moves || {} };
+                        const same = JSON.stringify(nextData) === JSON.stringify(window.cleanerFlowData || {});
+                        window.cleanerFlowData = nextData;
+                        safeSetLocal('work_cache_cleaner_workflow', window.cleanerFlowData);
+                        if (!same && document.getElementById('cleanerFlowModal')) window.renderCleanerFlowModal?.();
+                    }
+                });
+            };
 
             bindSync('team_members', 'work_cache_team_members', d => {
                 if (!window.isAdminUnlocked?.() && !window.canCurrentUserViewCsMap?.()) return;
@@ -8658,6 +7414,9 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                     window.syncActiveTodaySchedule();
                     if (!$('mapPage')?.classList.contains('hidden')) window.updateMapSimulation();
                     if ($('scheduleManageModal')?.classList.contains('flex')) {
+                        if (window._hasUnsavedGridEdits) {
+                            window._remoteScheduleUpdatedWhileEditing = { role: 'cs', by: d.lastCellEdit?.user || '其他同事', at: Date.now() };
+                        }
                         if (typeof window.applyRemoteScheduleUpdate === 'function') {
                             window.applyRemoteScheduleUpdate(false, d.lastCellEdit || null);
                         } else {
@@ -8724,6 +7483,9 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                     window.syncActiveTodaySchedule();
                     if (!$('mapPage')?.classList.contains('hidden')) window.updateMapSimulation();
                     if ($('scheduleManageModal')?.classList.contains('flex')) {
+                        if (window._hasUnsavedGridEdits) {
+                            window._remoteScheduleUpdatedWhileEditing = { role: 'clean', by: d.lastCellEdit?.user || '其他同事', at: Date.now() };
+                        }
                         if (typeof window.applyRemoteScheduleUpdate === 'function') {
                             window.applyRemoteScheduleUpdate(true, d.lastCellEdit || null);
                         } else {
@@ -8877,7 +7639,7 @@ bindSync('future_memos', 'work_cache_future_memos', d => {
                     safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
                     if (same) return;
                     if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
-                        window.renderMemberRosterListsOnly();
+                        window.renderMemberRosterListsOnly?.();
                         window.updateRosterHeaderButtonsUI();
                     }
                     if ($('scheduleManageModal')?.classList.contains('flex')) {
@@ -8956,7 +7718,7 @@ if (changedKeys.length > 0) {
                     safeSetLocal('work_cache_duty_filter_mode', window.dutyFilterModeEnabled);
                     if (same) return;
                     if ($('memberRosterModal') && !$('memberRosterModal').classList.contains('hidden')) {
-                        window.renderMemberRosterListsOnly();
+                        window.renderMemberRosterListsOnly?.();
                         window.updateRosterHeaderButtonsUI();
                     }
                     if ($('scheduleManageModal')?.classList.contains('flex')) {
@@ -9248,7 +8010,7 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
                 }
                 if (!$('coldRoomPage')?.classList.contains('hidden')) {
             if (typeof window.crUpdateCountdownsOnly === 'function') window.crUpdateCountdownsOnly();
-            else window.crRenderList();
+            else window.crRenderList?.();
         }
                 window.scheduleDashboardUpdate?.();
 
@@ -9458,7 +8220,7 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
                         }
                         if ((Number(window.timeOffset) || 0) === 0 && !isFastForwarding) {
                             window._lastAutoArchiveRunTs = 0;
-                            window.autoCleanupGalleryToTrash();
+                            window.autoCleanupGalleryToTrash?.();
                         }
                     }
                     if (_galleryChanged || syncStatusFlipped) {
@@ -9467,7 +8229,7 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
                         if (_galleryChanged) {
                             window.autoSyncClosedStallsToPatrol(true);
                             if ($('galleryTrashModal') && !$('galleryTrashModal').classList.contains('hidden')) {
-                                window.renderTrashList();
+                                window.renderTrashList?.();
                             }
                         }
                     }
@@ -9536,7 +8298,7 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
 
                         window.saveAndPruneLogs5Days(list, false);
                         if ($('galleryLogsModal') && !$('galleryLogsModal').classList.contains('hidden')) {
-                            window.renderGalleryLogs();
+                            window.renderGalleryLogs?.();
                         }
                         window.scheduleDashboardUpdate?.();
                     }, err => {
@@ -9559,347 +8321,9 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
 
 }
 
-        window.openDataBackupModal = () => {
-            if (!window.canCurrentUserUseSettingsMenu?.('dataBackup')) {
-                window.showToast?.('🔒 此功能未開放權限', true);
-                return;
-            }
-            document.getElementById('dataBackupModal')?.remove();
-            const modalHtml = `
-            <div id="dataBackupModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[10120] flex items-center justify-center p-4" onclick="if(event.target===this)this.remove()">
-                <div class="bg-white rounded-2xl w-full max-w-[320px] shadow-2xl border border-slate-200 overflow-hidden animate-pop-in" onclick="event.stopPropagation()">
-                    <header class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-                        <h3 class="font-black text-sm text-slate-800 flex items-center gap-1.5">
-                            <i data-lucide="hard-drive" class="w-4 h-4 text-blue-600"></i>
-                            <span>資料備份與還原</span>
-                        </h3>
-                        <button type="button" onclick="document.getElementById('dataBackupModal')?.remove()" class="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center cursor-pointer">✕</button>
-                    </header>
-                    <div class="p-3.5 space-y-2.5">
-                        <button type="button" onclick="document.getElementById('dataBackupModal')?.remove(); window.exportData();" class="w-full flex items-center gap-3 p-3 rounded-xl bg-blue-50 hover:bg-blue-100/80 border border-blue-200 text-left transition-colors active:scale-98 cursor-pointer">
-                            <span class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-                                <i data-lucide="download" class="w-4 h-4"></i>
-                            </span>
-                            <div class="min-w-0">
-                                <div class="text-xs font-black text-blue-900">導出資料備份</div>
-                                <div class="text-[10.5px] font-bold text-blue-700/80 mt-0.5">下載完整 JSON 備份檔到本機</div>
-                            </div>
-                        </button>
-                        <button type="button" onclick="document.getElementById('dataBackupModal')?.remove(); document.getElementById('importInput')?.click();" class="w-full flex items-center gap-3 p-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-left transition-colors active:scale-98 cursor-pointer">
-                            <span class="w-9 h-9 rounded-xl bg-slate-700 text-white flex items-center justify-center shrink-0">
-                                <i data-lucide="upload" class="w-4 h-4"></i>
-                            </span>
-                            <div class="min-w-0">
-                                <div class="text-xs font-black text-slate-800">導入資料 (JSON)</div>
-                                <div class="text-[10.5px] font-bold text-slate-500 mt-0.5">選擇備份檔還原系統資料</div>
-                            </div>
-                        </button>
-                    </div>
-                </div>
-            </div>`;
-            document.body.insertAdjacentHTML('beforeend', modalHtml);
-            if (window.safeCreateIcons) window.safeCreateIcons({ root: document.getElementById('dataBackupModal') || undefined });
-            else if (window.lucide) lucide.createIcons({ root: document.getElementById('dataBackupModal') || undefined });
-        };
-
-        window.exportData = async () => {
-            if (!window.isAdminUnlocked?.() && !window.canCurrentUserUseSettingsMenu?.('dataBackup')) {
-                window.showToast?.('🔒 此功能未開放權限', true);
-                return;
-            }
-            if (!window.isAdminUnlocked?.()) {
-                window.showToast?.('🔒 導出完整系統備份需先通過管理員驗證', true);
-                window.openAdminAuthModal?.({
-                    title: '管理員驗證（導出系統備份）',
-                    forcePrompt: true,
-                    onSuccess: () => window.exportData()
-                });
-                return;
-            }
-            try {
-                const slimProfiles = window.shrinkDataForLocalStorage('work_cache_member_profiles', memberProfilesStore);
-                // 排除敏感密鑰欄位，僅備份必要營運資料
-                const rawWc = getLocal('work_cache_wecom_notify_config', null);
-                const safeWc = (rawWc && typeof rawWc === 'object') ? (() => {
-                    const copy = { ...rawWc };
-                    delete copy.workerSecret;
-                    delete copy.apiSecret;
-                    return copy;
-                })() : null;
-                const blob = new Blob([JSON.stringify({
-                    version: "7.0",
-                    exportDate: new Date().toISOString(),
-                    dailyScheduleData,
-                    taskCompletionState,
-                    futureMemos,
-                    galleryCategories,
-                    galleryItems,
-                    tabVisibilityState,
-                    tabOrderList,
-                    crRecords,
-                    crItemTypes,
-                    crStallList: typeof crStallList !== 'undefined' ? crStallList : [],
-                    patrolHistoryStore,
-                    patrolTempRecords,
-                    hygieneRecordsStore: typeof hygieneRecordsStore !== 'undefined' ? hygieneRecordsStore : {},
-                    stallList: window.stallList,
-                    csMembersStore,
-                    cleanMembersStore,
-                    csMultiDaySchedules,
-                    cleanMultiDaySchedules,
-                    csWeeklyRosterStore: window.csWeeklyRosterStore || {},
-                    csShiftPresets: window.csShiftPresets || [],
-                    memberProfilesStore: slimProfiles,
-                    activeDutyMembersFilter: window.activeDutyMembersFilter || {},
-                    locPriorityMatrix: window.locPriorityMatrix || {},
-                    cleanerFlowData: window.cleanerFlowData || { tasks: [], logs: {}, moves: {} },
-                    procurementRecords: Array.isArray(window.procurementRecords) ? window.procurementRecords : [],
-                    wecomNotifyConfig: safeWc,
-                    schedLearningModel: window.schedLearningModel || null,
-                    meetingReports: window.getAllLocalMeetingReports ? window.getAllLocalMeetingReports() : {}
-                }, null, 2)], { type: 'application/json' });
-                const blobUrl = URL.createObjectURL(blob);
-                const a = document.createElement('a'); a.href = blobUrl; a.download = `工作記錄本_備份_${window.formatDateStrHK()}.json`; a.click();
-                setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
-                
-                window.writeGalleryLog('導出系統備份', 'JSON 檔案', '完整系統數據備份匯出');
-                window.showToast("導出成功！"); $('settingsDropdown')?.classList.add('hidden');
-            } catch(e) { window.showToast("導出失敗", true); }
-        };
-
-        const _sanitizeJsonObject = (val, depth = 0) => {
-            if (depth > 20 || val === null || typeof val !== 'object') return val;
-            if (Array.isArray(val)) return val.map(v => _sanitizeJsonObject(v, depth + 1));
-            const out = {};
-            for (const k of Object.keys(val)) {
-                if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-                out[k] = _sanitizeJsonObject(val[k], depth + 1);
-            }
-            return out;
-        };
-
-        window.importData = (event) => {
-            const f = event.target.files[0]; if (!f) return;
-            if (!window.isAdminUnlocked?.() && !window.canCurrentUserUseSettingsMenu?.('dataBackup')) {
-                event.target.value = '';
-                window.showToast('🔒 此功能未開放權限', true);
-                return;
-            }
-            if (!window.isAdminUnlocked?.()) {
-                event.target.value = '';
-                window.showToast('🔒 導入系統備份需先通過管理員驗證', true);
-                window.openAdminAuthModal?.({ title: '管理員驗證（導入系統備份）', forcePrompt: true });
-                return;
-            }
-            if (f.size > 25 * 1024 * 1024) {
-                event.target.value = '';
-                window.showToast('⚠️ 備份檔案過大（上限 25MB）', true);
-                return;
-            }
-            const reader = new FileReader();
-            reader.onload = async (e) => {
-                let imp = null;
-                try {
-                    imp = _sanitizeJsonObject(JSON.parse(e.target.result));
-                    if (!imp || typeof imp !== 'object' || Array.isArray(imp) || (!imp.dailyScheduleData && !imp.galleryItems && !imp.patrolHistoryStore && !imp.crRecords && !imp.tabVisibilityState && !imp.csMultiDaySchedules && !imp.cleanMultiDaySchedules && !imp.futureMemos && !imp.procurementRecords)) {
-                        throw new Error('備份檔格式不正確或不是本系統的備份');
-                    }
-                } catch (parseErr) {
-                    window.showToast("導入失敗：檔案格式不正確", true);
-                    event.target.value = '';
-                    return;
-                }
-                event.target.value = '';
-                const backupDateTxt = imp.exportDate ? String(imp.exportDate).slice(0, 10) : '未知日期';
-                window.showConfirm(
-                    '確認導入系統備份',
-                    `即將導入【${backupDateTxt}】的備份檔案，這會覆蓋目前的本機與雲端資料，確定要繼續嗎？`,
-                    async () => {
-                        if (!window.isAdminUnlocked?.()) {
-                            window.showToast('🔒 管理員驗證已過期，已取消導入', true);
-                            return;
-                        }
-                        try {
-                            if (Array.isArray(imp.dailyScheduleData)) dailyScheduleData = imp.dailyScheduleData;
-                            if (imp.taskCompletionState && typeof imp.taskCompletionState === 'object' && !Array.isArray(imp.taskCompletionState)) taskCompletionState = imp.taskCompletionState;
-                            if (Array.isArray(imp.futureMemos)) {
-                                futureMemos = imp.futureMemos;
-                                safeSetLocal('work_cache_future_memos', futureMemos);
-                                syncConfig('future_memos', { memos: futureMemos });
-                            }
-                            if (Array.isArray(imp.galleryItems)) {
-                                galleryItems = imp.galleryItems;
-                                const withSrc = imp.galleryItems.filter(it => it && it.id && it.src);
-                                if (withSrc.length > 0) window.enqueueGalleryUploads?.(withSrc);
-                            }
-                            if (imp.tabVisibilityState && typeof imp.tabVisibilityState === 'object' && !Array.isArray(imp.tabVisibilityState)) {
-                                const cleanTabVis = { ...defaultTabVisibility };
-                                Object.keys(defaultTabVisibility).forEach(k => {
-                                    if (typeof imp.tabVisibilityState[k] === 'boolean') cleanTabVis[k] = imp.tabVisibilityState[k];
-                                });
-                                tabVisibilityState = cleanTabVis;
-                            }
-                            if (Array.isArray(imp.tabOrderList)) {
-                                const validOrder = imp.tabOrderList.filter(k => typeof k === 'string' && !!tabMetadataMap[k]);
-                                defaultTabOrder.forEach(k => { if (!validOrder.includes(k)) validOrder.push(k); });
-                                tabOrderList = validOrder;
-                                safeSetLocal('work_tab_order_ids', tabOrderList);
-                            }
-                            if (Array.isArray(imp.crRecords)) crRecords = imp.crRecords;
-                            if (Array.isArray(imp.crItemTypes)) crItemTypes = imp.crItemTypes;
-                            if (Array.isArray(imp.crStallList) && imp.crStallList.length) {
-                                crStallList = imp.crStallList;
-                                safeSetLocal('coldRoomStalls', crStallList);
-                            }
-                            if (imp.patrolHistoryStore && typeof imp.patrolHistoryStore === 'object') {
-                                patrolHistoryStore = imp.patrolHistoryStore;
-                                patrolState = patrolHistoryStore[currentPatrolDate] || {};
-                                safeSetLocal('work_cache_patrol_history', patrolHistoryStore);
-                                safeSetLocal('work_cache_patrol_records', patrolState);
-                                Object.keys(patrolHistoryStore).forEach(dKey => {
-                                    Object.keys(patrolHistoryStore[dKey] || {}).forEach(sKey => {
-                                        const rec = patrolHistoryStore[dKey][sKey] || {};
-                                        PATROL_TIME_SLOTS.forEach(slot => {
-                                            if (rec[slot] || rec[`${slot}_locked`] || rec[`${slot}_reason`]) window.enqueuePatrolSync(dKey, sKey, slot);
-                                        });
-                                    });
-                                });
-                                window.resumePatrolUploadQueue(false);
-                            }
-                            if (imp.patrolTempRecords && typeof imp.patrolTempRecords === 'object') {
-                                patrolTempRecords = imp.patrolTempRecords;
-                                safeSetLocal('work_cache_patrol_temp_records', patrolTempRecords);
-                                syncConfig('patrol_temp_records', { records: patrolTempRecords }, true);
-                            }
-                            if (imp.hygieneRecordsStore && typeof imp.hygieneRecordsStore === 'object' && typeof hygieneRecordsStore !== 'undefined') {
-                                hygieneRecordsStore = imp.hygieneRecordsStore;
-                                safeSetLocal('work_cache_hygiene_records', hygieneRecordsStore);
-                                syncConfig('hygiene_records', { records: hygieneRecordsStore }, true);
-                            }
-                            if (Array.isArray(imp.stallList)) { window.stallList = window.normalizeStallList(imp.stallList); saveStallDatabase(true); }
-                            if (Array.isArray(imp.csMembersStore)) {
-                                csMembersStore = imp.csMembersStore;
-                                safeSetLocal('work_cache_team_members', csMembersStore);
-                                syncConfig('team_members', { members: csMembersStore });
-                            }
-                            if (Array.isArray(imp.cleanMembersStore)) {
-                                cleanMembersStore = imp.cleanMembersStore;
-                                safeSetLocal('work_cache_clean_members', cleanMembersStore);
-                                syncConfig('clean_team_members', { members: cleanMembersStore });
-                            }
-                            teamMembers = window.currentMapRole === 'clean' ? [...cleanMembersStore] : [...csMembersStore];
-                            const todayStr = getNowInputStrs().date;
-                            if (imp.csMultiDaySchedules && typeof imp.csMultiDaySchedules === 'object') {
-                                csMultiDaySchedules = imp.csMultiDaySchedules;
-                                safeSetLocal('work_cache_cs_multiday_schedules', csMultiDaySchedules);
-                                window.syncActiveTodaySchedule();
-                                syncConfig('member_schedules', { schedules: csSchedulesStore, multiDay: csMultiDaySchedules, date: todayStr });
-                            }
-                            if (imp.cleanMultiDaySchedules && typeof imp.cleanMultiDaySchedules === 'object') {
-                                cleanMultiDaySchedules = imp.cleanMultiDaySchedules;
-                                safeSetLocal('work_cache_clean_multiday_schedules', cleanMultiDaySchedules);
-                                window.syncActiveTodaySchedule();
-                                syncConfig('clean_member_schedules', { schedules: cleanSchedulesStore, multiDay: cleanMultiDaySchedules, date: todayStr });
-                            }
-                            if (imp.csWeeklyRosterStore && typeof imp.csWeeklyRosterStore === 'object') {
-                                window.csWeeklyRosterStore = imp.csWeeklyRosterStore;
-                                if (Array.isArray(imp.csShiftPresets) && imp.csShiftPresets.length) {
-                                    window.csShiftPresets = imp.csShiftPresets;
-                                    safeSetLocal('work_cache_cs_shift_presets', window.csShiftPresets);
-                                }
-                                safeSetLocal('work_cache_cs_weekly_roster', window.csWeeklyRosterStore);
-                                syncConfig('cs_weekly_roster', { roster: window.csWeeklyRosterStore, presets: window.csShiftPresets || [] });
-                            }
-                            if (imp.memberProfilesStore && typeof imp.memberProfilesStore === 'object') {
-                                const mergedProfiles = { ...imp.memberProfilesStore };
-                                Object.keys(mergedProfiles).forEach(k => {
-                                    if (memberProfilesStore[k]?.avatar && !mergedProfiles[k].avatar) {
-                                        mergedProfiles[k] = { ...mergedProfiles[k], avatar: memberProfilesStore[k].avatar };
-                                    }
-                                });
-                                memberProfilesStore = mergedProfiles;
-                                safeSetLocal('work_cache_member_profiles', memberProfilesStore);
-                                syncConfig('member_profiles', { profiles: window.shrinkDataForLocalStorage('work_cache_member_profiles', memberProfilesStore) });
-                            }
-                            if (imp.activeDutyMembersFilter && typeof imp.activeDutyMembersFilter === 'object') {
-                                window.activeDutyMembersFilter = imp.activeDutyMembersFilter;
-                                safeSetLocal('work_cache_duty_filter', window.activeDutyMembersFilter);
-                                syncConfig('duty_filter', { filter: window.activeDutyMembersFilter });
-                            }
-                            if (imp.locPriorityMatrix && typeof imp.locPriorityMatrix === 'object') {
-                                window.locPriorityMatrix = imp.locPriorityMatrix;
-                                safeSetLocal('work_cache_loc_priority', window.locPriorityMatrix);
-                                syncConfig('loc_priority', { matrix: window.locPriorityMatrix });
-                            }
-                            if (imp.cleanerFlowData && typeof imp.cleanerFlowData === 'object' && Array.isArray(imp.cleanerFlowData.tasks)) {
-                                window.cleanerFlowData = { tasks: imp.cleanerFlowData.tasks, logs: imp.cleanerFlowData.logs || {}, moves: imp.cleanerFlowData.moves || {} };
-                                safeSetLocal('work_cache_cleaner_workflow', window.cleanerFlowData);
-                                syncConfig('cleaner_workflow', window.cleanerFlowData);
-                            }
-                            if (Array.isArray(imp.procurementRecords)) {
-                                window.procurementRecords = imp.procurementRecords;
-                                safeSetLocal('work_cache_procurement_records', window.procurementRecords);
-                                syncConfig('procurement_records', { records: window.procurementRecords, updatedAt: Date.now() });
-                                if ($('procurementPage') && !$('procurementPage').classList.contains('hidden')) window.renderProcurementPage?.();
-                            }
-                            if (imp.wecomNotifyConfig && typeof imp.wecomNotifyConfig === 'object' && typeof window.saveWecomNotifyConfig === 'function') {
-                                window.saveWecomNotifyConfig(imp.wecomNotifyConfig);
-                            }
-                            if (imp.schedLearningModel && typeof imp.schedLearningModel === 'object') {
-                                window.schedLearningModel = imp.schedLearningModel;
-                                safeSetLocal('work_cache_schedule_learning_model', window.schedLearningModel);
-                                syncConfig('schedule_learning_model', { model: window.schedLearningModel });
-                            }
-                            if (imp.meetingReports && typeof imp.meetingReports === 'object' && !Array.isArray(imp.meetingReports)) {
-                                const idx = getLocal('market_reports_index', []);
-                                const cleanReports = {};
-                                Object.keys(imp.meetingReports).forEach(dk => {
-                                    if (/^\d{4}-\d{2}-\d{2}$/.test(dk) && imp.meetingReports[dk]?.data && typeof imp.meetingReports[dk].data === 'object') {
-                                        cleanReports[dk] = imp.meetingReports[dk];
-                                        safeSetLocal('market_report_' + dk, imp.meetingReports[dk]);
-                                        if (!idx.includes(dk)) idx.push(dk);
-                                    }
-                                });
-                                idx.sort((a, b) => b.localeCompare(a));
-                                safeSetLocal('market_reports_index', idx);
-                                if (Object.keys(cleanReports).length > 0) {
-                                    syncConfig('meeting_report_data', { reports: cleanReports }, true);
-                                }
-                            }
-
-                            galleryCategories = window.sanitizeGalleryCategories(Array.isArray(imp.galleryCategories) ? imp.galleryCategories : galleryCategories);
-                            
-                            safeSetLocal('work_cache_schedule', dailyScheduleData);
-                            safeSetLocal('work_cache_task_states', taskCompletionState);
-                            safeSetLocal('work_cache_gallery_categories', galleryCategories);
-                            await saveGalleryItemsSafe(galleryItems);
-                            safeSetLocal('work_cache_tab_visibility', tabVisibilityState);
-                            safeSetLocal('coldRoomRecords', crRecords);
-                            safeSetLocal('coldRoomTypes', crItemTypes);
-                            syncConfig('schedule', { tasks: dailyScheduleData });
-                            syncConfig('task_states', { states: taskCompletionState });
-                            syncConfig('gallery_categories', { categories: galleryCategories });
-                            syncConfig('tab_visibility', { visibility: tabVisibilityState, order: tabOrderList });
-                            syncConfig('coldRoom', { records: crRecords, types: crItemTypes, stalls: typeof crStallList !== 'undefined' ? crStallList : [] });
-                            window.applyTabVisibility();
-                            window.showToast("導入成功！");
-                            window.checkColdRoomOverdueAlerts();
-                            window.checkMemoAlerts();
-                            if (!$('closingPage')?.classList.contains('hidden')) window.searchStall();
-                            if (!$('dashboardPage')?.classList.contains('hidden')) window.renderDashboard?.();
-                            window.refreshMyDutyIfOpen?.();
-                            $('settingsDropdown')?.classList.add('hidden');
-                        } catch (err) {
-                            console.error('導入系統備份失敗:', err);
-                            window.showToast("導入失敗", true);
-                        }
-                    }
-                );
-            };
-            reader.readAsText(f);
-        };
-
-
+        window.openDataBackupModal = _makeLazyStub('js/core-backup.js', 'openDataBackupModal');
+        window.exportData = _makeLazyStub('js/core-backup.js', 'exportData');
+        window.importData = _makeLazyStub('js/core-backup.js', 'importData');
 window.switchTab = (tab) => {
             const pages = {
                 dashboard: 'dashboardPage',
@@ -9934,8 +8358,8 @@ window.switchTab = (tab) => {
                 window._deferredSyncFlushed = true;
                 window.flushDeferredSync?.();
             }
-            window.ensureHygienePageMounted?.();
-            window.ensureProcurementPageMounted?.();
+            if (tab === 'hygiene') window.ensureHygienePageMounted?.();
+            if (tab === 'procurement') window.ensureProcurementPageMounted?.();
 
             const actCls = "flex-1 py-1.5 px-1 text-xs rounded-md bg-white text-blue-600 shadow-sm border border-[#d6d0c4] font-semibold transition-all uppercase tracking-wider text-center whitespace-nowrap";
             const inactCls = "flex-1 py-1.5 px-1 text-xs text-slate-500 hover:text-slate-700 transition-all uppercase tracking-wider text-center whitespace-nowrap";
@@ -10112,7 +8536,7 @@ window._dyJumpTimeBuf = '';
             }
             if (!isFastTick && !$('coldRoomPage')?.classList.contains('hidden')) {
                 if (typeof window.crUpdateCountdownsOnly === 'function') window.crUpdateCountdownsOnly();
-                else window.crRenderList();
+                else window.crRenderList?.();
             }
             if (!$('memoPage')?.classList.contains('hidden')) window.updateMemoCountdowns();
             if (!isFastTick && !$('closingPage')?.classList.contains('hidden')) window.searchStall();
@@ -10244,7 +8668,7 @@ window.syncVisibleTimeViews = (force = false) => {
         if (!$('memoPage')?.classList.contains('hidden')) window.updateMemoCountdowns();
         if (!$('coldRoomPage')?.classList.contains('hidden')) {
             if (typeof window.crUpdateCountdownsOnly === 'function') window.crUpdateCountdownsOnly();
-            else window.crRenderList();
+            else window.crRenderList?.();
         }
         if (!$('closingPage')?.classList.contains('hidden')) window.searchStall();
         if (!$('dashboardPage')?.classList.contains('hidden')) window.updateDashboardMemoCountdowns?.();

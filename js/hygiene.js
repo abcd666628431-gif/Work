@@ -346,24 +346,30 @@ window.clearCurrentHygieneDay = (e) => {
                 }
                 return;
             }
-            if (!confirm(`確定要清除【${dateKey}】全部衛生巡查紀錄嗎？\n此操作會同步到雲端，且無法復原。`)) return;
-            const { stalls } = window.getHygieneDayStalls(dateKey);
-            const nowTs = Date.now();
-            const clearedDay = { _meta: { staff: '', ts: nowTs } };
-            stalls.forEach(sId => {
-                clearedDay[sId] = { opt1: '', opt2: '', opt3: '', remark: '', notified: false, checked: false, checkVal: '', ts: nowTs };
-            });
-            hygieneRecordsStore[dateKey] = clearedDay;
-            safeSetLocal('work_cache_hygiene_records', hygieneRecordsStore);
-            if (currentUser && db) {
-                setDoc(cfgDoc('hygiene_records'), {
-                    records: { [dateKey]: clearedDay }
-                }, { merge: true }).catch(() => {});
+            const doClearHygiene = () => {
+                const { stalls } = window.getHygieneDayStalls(dateKey);
+                const nowTs = Date.now();
+                const clearedDay = { _meta: { staff: '', ts: nowTs } };
+                stalls.forEach(sId => {
+                    clearedDay[sId] = { opt1: '', opt2: '', opt3: '', remark: '', notified: false, checked: false, checkVal: '', ts: nowTs };
+                });
+                hygieneRecordsStore[dateKey] = clearedDay;
+                safeSetLocal('work_cache_hygiene_records', hygieneRecordsStore);
+                if (currentUser && db) {
+                    setDoc(cfgDoc('hygiene_records'), {
+                        records: { [dateKey]: clearedDay }
+                    }, { merge: true }).catch(() => {});
+                }
+                window.writeGalleryLog?.('清空衛生巡查', dateKey, '清空當日全部衛生紀錄');
+                window.hygieneCalOpen = false;
+                window.renderHygienePage();
+                window.showToast(`🗑️ 已清除 ${dateKey} 的衛生紀錄`);
+            };
+            if (typeof window.showConfirm === 'function') {
+                window.showConfirm('清除衛生巡查紀錄', `確定要清除【${dateKey}】全部衛生巡查紀錄嗎？\n此操作會同步到雲端，且無法復原。`, doClearHygiene);
+            } else {
+                doClearHygiene();
             }
-            window.writeGalleryLog?.('清空衛生巡查', dateKey, '清空當日全部衛生紀錄');
-            window.hygieneCalOpen = false;
-            window.renderHygienePage();
-            window.showToast(`🗑️ 已清除 ${dateKey} 的衛生紀錄`);
         };
 
         window.buildHygieneCalendarHtml = () => {

@@ -1295,32 +1295,36 @@ window.clearTodayPatrolData = (e) => {
         }
         return;
     }
-    const ok = confirm(`確定要清除【${targetDate}】全部剔檔記錄？\n此操作會同步到雲端，且無法復原。`);
-    if (!ok) return;
+    const doClearPatrol = () => {
+        const clearTs = Date.now();
 
-    const clearTs = Date.now();
+        if (!window._patrolPendingQueue) window._patrolPendingQueue = {};
+        window._patrolPendingQueue[targetDate] = {
+            _CLEAR_ALL_DAY_: { ts: clearTs }
+        };
+        safeSetLocal('work_pending_patrol_queue', window._patrolPendingQueue);
 
-    if (!window._patrolPendingQueue) window._patrolPendingQueue = {};
-    window._patrolPendingQueue[targetDate] = {
-        _CLEAR_ALL_DAY_: { ts: clearTs }
+        delete patrolHistoryStore[targetDate];
+        patrolState = {};
+        patrolFocusIndex = 0;
+        Object.keys(window._tempWarnFlags || {}).forEach(k => {
+            if (k.startsWith(`${targetDate}_`)) delete window._tempWarnFlags[k];
+        });
+        safeSetLocal('work_cache_patrol_history', patrolHistoryStore);
+
+        window.resumePatrolUploadQueue(false);
+
+        $('patrolCalendarPopover')?.classList.add('hidden');
+        window.updatePatrolDateInputUI();
+        window.renderPatrol();
+        window.writeGalleryLog('清空剔檔', targetDate, '清空該日全部巡查紀錄');
+        window.showToast(`已清除 ${targetDate} 全部剔檔記錄`);
     };
-    safeSetLocal('work_pending_patrol_queue', window._patrolPendingQueue);
-
-    delete patrolHistoryStore[targetDate];
-    patrolState = {};
-    patrolFocusIndex = 0;
-    Object.keys(window._tempWarnFlags || {}).forEach(k => {
-        if (k.startsWith(`${targetDate}_`)) delete window._tempWarnFlags[k];
-    });
-safeSetLocal('work_cache_patrol_history', patrolHistoryStore);
-
-    window.resumePatrolUploadQueue(false);
-
-    $('patrolCalendarPopover')?.classList.add('hidden');
-    window.updatePatrolDateInputUI();
-    window.renderPatrol();
-    window.writeGalleryLog('清空剔檔', targetDate, '清空該日全部巡查紀錄');
-    window.showToast(`已清除 ${targetDate} 全部剔檔記錄`);
+    if (typeof window.showConfirm === 'function') {
+        window.showConfirm('清除全部剔檔記錄', `確定要清除【${targetDate}】全部剔檔記錄？\n此操作會同步到雲端，且無法復原。`, doClearPatrol);
+    } else {
+        doClearPatrol();
+    }
 };
         window.patrolJumpToToday = (e) => {
     if (e) e.stopPropagation();

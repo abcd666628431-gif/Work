@@ -1142,12 +1142,14 @@ if (!isCleanRole) {
             window._mapRouteBackdropBound = true;
             document.addEventListener('click', (e) => {
                 if (!window._mapRoutePinned) return;
-                if (e.target && e.target.closest && (e.target.closest('#mapRouteVizOverlay') || e.target.closest('[data-map-person]') || e.target.closest('[data-staff-row]'))) {
+                if (e.target && e.target.closest && e.target.closest('#mapRouteFloatingCard')) {
                     return;
                 }
-                if (e.target && e.target.closest && (e.target.closest('#mapCsLayer') || e.target.closest('#mapCleanLayer'))) {
-                    e.stopPropagation();
+                if (e.target && e.target.closest && (e.target.closest('[data-map-person]') || e.target.closest('[data-staff-row]'))) {
+                    return;
                 }
+                e.preventDefault();
+                e.stopPropagation();
                 window.hideMapMemberRoute(true);
             }, true);
         }
