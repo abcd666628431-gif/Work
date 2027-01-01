@@ -420,7 +420,7 @@ window.openScheduleManager = async () => {
                 window.renderScheduleManager();
             } catch (err) {
                 console.error("排班表渲染出錯：", err);
-                window.showToast("⚠️ 排班資料載入異常，已重設顯示", true);
+                window.showToast(`⚠️ 排班表渲染出錯：${err?.message || '資料異常'}`, true);
             }
             const modal = $('scheduleManageModal');
             if (modal) {

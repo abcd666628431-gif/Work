@@ -1,13 +1,16 @@
         const DEFAULT_CR_STALL_IDS = ['R-067', 'R-013', 'R-014', 'R-073', 'R-006'];
         const getDefaultCrStalls = () => DEFAULT_CR_STALL_IDS.map(id => ({ id, name: window.getStallOwnerName(id) || '' }));
         const DEFAULT_CR_STALLS = getDefaultCrStalls();
-        let crStallList = getLocal('coldRoomStalls', DEFAULT_CR_STALLS);
+        var crStallList = (Array.isArray(window.crStallList) && window.crStallList.length) ? window.crStallList : getLocal('coldRoomStalls', DEFAULT_CR_STALLS);
         if (!Array.isArray(crStallList) || !crStallList.length) crStallList = getDefaultCrStalls();
         window.getCrStallList = () => {
             const base = (Array.isArray(crStallList) && crStallList.length) ? crStallList : getDefaultCrStalls();
             return base.map(s => ({ id: s.id, name: window.getStallOwnerName(s.id) || s.name || '' }));
         };
-        let crRecords = [], crItemTypes = ['海鮮', '肉類', '蔬果', '包裝冰', '其他'], crCurrentSelectedType = '', crCurrentTab = 'active';
+        var crRecords = (Array.isArray(window.crRecords) && window.crRecords.length) ? window.crRecords : getLocal('coldRoomRecords', []);
+        var crItemTypes = (Array.isArray(window.crItemTypes) && window.crItemTypes.length) ? window.crItemTypes : ['海鮮', '肉類', '蔬果', '包裝冰', '其他'];
+        var crCurrentSelectedType = '';
+        var crCurrentTab = window.crCurrentTab || 'active';
         const CR_TIME_LIMIT_MS = 24 * 60 * 60 * 1000;
         window.isCrItemUnlimited = (typeStr) => {
             const t = String(typeStr || '');

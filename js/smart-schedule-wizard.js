@@ -2146,7 +2146,5 @@ Object.assign(window.SmartSched, {
 
             confirmAiAssign() {
                 this.applyAiWizardSchedule();
-            },
-
-            _dayHealthCache: new Map()
+            }
 });

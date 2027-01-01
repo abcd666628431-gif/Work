@@ -2,8 +2,8 @@
         const HYGIENE_OPT2_LIST = ['牆身', '枱面', '地面'];
         const HYGIENE_OPT3_LIST = ['青苔', '污跡', '箱子'];
 
-        let hygieneRecordsStore = getLocal('work_cache_hygiene_records', {});
-        let currentHygieneDate = getTodayDateStr();
+        var hygieneRecordsStore = (window.hygieneRecordsStore && Object.keys(window.hygieneRecordsStore).length) ? window.hygieneRecordsStore : getLocal('work_cache_hygiene_records', {});
+        var currentHygieneDate = window.currentHygieneDate || getTodayDateStr();
         window._lastHygieneStaff = '';
 
         window.ensureHygienePageMounted = () => {

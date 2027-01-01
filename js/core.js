@@ -25,7 +25,14 @@ window.ensureXlsxLoaded = () => {
             return window._xlsxLoadPromise;
         };
 
-        // 按需延遲載入大型功能模組（減少首頁載入約 1 MB 程式碼，點進該功能時再即時載入）
+        // 按需延遲載入大型功能模組（減少首頁載入約 1.6 MB 程式碼，點進該功能時再即時載入）
+        // 預先以 var 宣告供雲端即時同步共用之狀態變數，確保在雪房／衛生模組尚未載入前絕不拋出 ReferenceError
+        var crRecords = [];
+        var crItemTypes = ['海鮮', '肉類', '蔬果', '包裝冰', '其他'];
+        var crStallList = [];
+        var crCurrentTab = 'active';
+        var hygieneRecordsStore = {};
+        var currentHygieneDate = '';
         window._lazyModulePromises = window._lazyModulePromises || {};
         window.ensureLazyModule = (relPath) => {
             const key = String(relPath || '').trim();
@@ -72,8 +79,14 @@ window.ensureXlsxLoaded = () => {
         }
         if (typeof window.renderHygienePage !== 'function') {
             window.renderHygienePage = _makeLazyStub('js/hygiene.js', 'renderHygienePage', () => {
+                window.ensureHygieneSubscribed?.();
                 if (typeof window.ensureHygienePageMounted === 'function' && !window.ensureHygienePageMounted._isLazyStub) {
                     window.ensureHygienePageMounted();
+                }
+                const hp = $('hygienePage');
+                if (hp && localStorage.getItem('activeTab') === 'hygiene') {
+                    hp.classList.remove('hidden');
+                    hp.classList.add('flex');
                 }
             });
         }
@@ -82,8 +95,14 @@ window.ensureXlsxLoaded = () => {
         }
         if (typeof window.renderProcurementPage !== 'function') {
             window.renderProcurementPage = _makeLazyStub('js/procurement.js', 'renderProcurementPage', () => {
+                window.ensureProcurementSubscribed?.();
                 if (typeof window.ensureProcurementPageMounted === 'function' && !window.ensureProcurementPageMounted._isLazyStub) {
                     window.ensureProcurementPageMounted();
+                }
+                const pp = $('procurementPage');
+                if (pp && localStorage.getItem('activeTab') === 'procurement') {
+                    pp.classList.remove('hidden');
+                    pp.classList.add('flex');
                 }
             });
         }
@@ -104,6 +123,57 @@ window.ensureXlsxLoaded = () => {
         }
         if (typeof window.handleGalleryUpload !== 'function') {
             window.handleGalleryUpload = _makeLazyStub('js/gallery.js', 'handleGalleryUpload');
+        }
+        if (typeof window.resumeBatchUploadQueue !== 'function') {
+            window.resumeBatchUploadQueue = _makeLazyStub('js/gallery.js', 'resumeBatchUploadQueue');
+        }
+        if (typeof window.getGalleryImgVer !== 'function') {
+            window.getGalleryImgVer = (item) => String(item?.imgVer || item?.updatedAt || item?.timestamp || '1');
+        }
+        // 儀表板「最近操作日誌」共用格式化小工具（常駐於核心，確保未點開操作日誌前儀表板也能正常渲染）
+        if (typeof window.resolveLogUserDisplay !== 'function') {
+            window.resolveLogUserDisplay = (log) => {
+                if (!log) return { user: '未知', color: '#38bdf8' };
+                const rawUser = String(log.user || '未知').trim();
+                const rawColor = log.color || '#38bdf8';
+                if (rawUser === '系統自動' || log.deviceId === 'system') return { user: rawUser, color: rawColor };
+                const devMap = window._latestCloudDevicesMap || {};
+                const devId = log.deviceId || '';
+                if (devId && devMap[devId] && devMap[devId].name) {
+                    return { user: devMap[devId].name, color: devMap[devId].color || rawColor };
+                }
+                let bestMatch = null, bestTs = -1;
+                Object.entries(devMap).forEach(([k, v]) => {
+                    if (!v || typeof v !== 'object' || !v.name) return;
+                    const isSameDev = Boolean(devId) && (k === devId || v.hwKey === devId || v.deviceId === devId || v.uid === devId);
+                    const isOldNameMatch = !devId && Array.isArray(v.oldNames) && v.oldNames.includes(rawUser);
+                    if (isSameDev || isOldNameMatch) {
+                        const ts = Math.max(Number(v.updatedAt) || 0, Number(v.lastSeenAt) || 0);
+                        if (ts >= bestTs) { bestTs = ts; bestMatch = v; }
+                    }
+                });
+                return (bestMatch && bestMatch.name) ? { user: bestMatch.name, color: bestMatch.color || rawColor } : { user: rawUser, color: rawColor };
+            };
+        }
+        if (typeof window.formatLogTime !== 'function') {
+            window.formatLogTime = (ts) => {
+                const d = new Date(ts);
+                return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+            };
+        }
+        if (typeof window.getClearLogAction !== 'function') {
+            window.getClearLogAction = (action) => action || '其他操作';
+        }
+        if (typeof window.getLogBadgeStyle !== 'function') {
+            window.getLogBadgeStyle = (action) => {
+                const act = String(action || '').trim();
+                if (['清空剔檔', '移至垃圾桶', '批次移至垃圾桶', '永久清空', '取消剔檔', '取消溫度'].includes(act)) return 'bg-red-100 text-red-700 border-red-300 font-black';
+                if (act.includes('導出') || act.includes('匯出')) return 'bg-amber-100 text-amber-800 border-amber-300 font-black';
+                if (act.includes('上傳') || act.includes('發布') || act.includes('存入')) return 'bg-emerald-100 text-emerald-700 border-emerald-300 font-black';
+                if (act.includes('還原')) return 'bg-blue-100 text-blue-700 border-blue-300 font-bold';
+                if (act.includes('修改') || act.includes('旋轉') || act.includes('改名')) return 'bg-purple-100 text-purple-700 border-purple-300 font-bold';
+                return 'bg-slate-100 text-slate-700 border-slate-300 font-bold';
+            };
         }
 
         window.splitMemberNamesSafe = (text) => {
@@ -7113,17 +7183,17 @@ window._bindSyncFpMap = window._bindSyncFpMap || {};
                 }
                 if (window._deferredSyncFlushing) return;
                 window._deferredSyncFlushing = true;
-                // 分批錯峰啟動非首屏即時監聽（每次 4 條），避免開機 1.5 秒瞬間建立 30+ 條快照造成主執行緒凍結
+                // 分批錯峰啟動非首屏即時監聽（每次 6 條、快速接續），兼顧流暢度與秒級連線同步
                 const pumpNextBatch = () => {
-                    const BATCH_SIZE = 4;
+                    const BATCH_SIZE = 6;
                     let ran = 0;
                     while (ran < BATCH_SIZE && window._deferredSyncQueue.length) {
                         ran++;
                         try { window._deferredSyncQueue.shift()(); } catch (e) { console.error(e); }
                     }
                     if (window._deferredSyncQueue.length) {
-                        if ('requestIdleCallback' in window) requestIdleCallback(pumpNextBatch, { timeout: 220 });
-                        else setTimeout(pumpNextBatch, 90);
+                        if ('requestIdleCallback' in window) requestIdleCallback(pumpNextBatch, { timeout: 80 });
+                        else setTimeout(pumpNextBatch, 30);
                     } else {
                         window._deferredSyncFlushing = false;
                         window._deferredSyncFlushed = true;
@@ -7131,7 +7201,23 @@ window._bindSyncFpMap = window._bindSyncFpMap || {};
                 };
                 pumpNextBatch();
             };
+            const _curActiveTab = (() => { try { return localStorage.getItem('activeTab') || 'gallery'; } catch (_) { return 'gallery'; } })();
             const IMMEDIATE_SYNC_KEYS = new Set(['gallery_categories', 'tab_visibility', 'member_profiles', 'stall_database', 'wecom_notify_config', 'wecom_handover_sent', 'user_access_passwords']);
+            // 當前所在分頁的核心資料立即同步，不需排隊等待
+            if (_curActiveTab === 'map' || _curActiveTab === 'dashboard') {
+                IMMEDIATE_SYNC_KEYS.add('team_members');
+                IMMEDIATE_SYNC_KEYS.add('clean_team_members');
+                IMMEDIATE_SYNC_KEYS.add('member_schedules');
+                IMMEDIATE_SYNC_KEYS.add('clean_member_schedules');
+                IMMEDIATE_SYNC_KEYS.add('map_data');
+            }
+            if (_curActiveTab === 'dashboard' || _curActiveTab === 'coldRoom') IMMEDIATE_SYNC_KEYS.add('coldRoom');
+            if (_curActiveTab === 'timeline' || _curActiveTab === 'dashboard') {
+                IMMEDIATE_SYNC_KEYS.add('schedule');
+                IMMEDIATE_SYNC_KEYS.add('task_states');
+                IMMEDIATE_SYNC_KEYS.add('subtask_states');
+            }
+            if (_curActiveTab === 'memo' || _curActiveTab === 'dashboard') IMMEDIATE_SYNC_KEYS.add('future_memos');
 
             const bindSync = (key, localKey, onUpdate) => {
                 const startListen = () => {
@@ -7165,8 +7251,8 @@ window._bindSyncFpMap = window._bindSyncFpMap || {};
 
             if (!window._deferredSyncFlushed) {
                 const scheduleFlush = () => window.flushDeferredSync();
-                if ('requestIdleCallback' in window) requestIdleCallback(scheduleFlush, { timeout: 1500 });
-                else setTimeout(scheduleFlush, 1200);
+                if ('requestIdleCallback' in window) requestIdleCallback(scheduleFlush, { timeout: 180 });
+                else setTimeout(scheduleFlush, 120);
             }
 
            window.getAllLocalMeetingReports = () => {
@@ -7181,7 +7267,12 @@ window._bindSyncFpMap = window._bindSyncFpMap || {};
                return all;
            };
 
-           onSnapshot(cfgDoc('meeting_report_data'), (snap) => {
+           window._meetingReportSubscribed = false;
+           window.ensureMeetingReportSubscribed = () => {
+               if (window._meetingReportSubscribed || !currentUser || !db) return;
+               if (!window.isAdminUnlocked?.() && !window.canCurrentUserUseSettingsMenu?.('meetingReport')) return;
+               window._meetingReportSubscribed = true;
+               onSnapshot(cfgDoc('meeting_report_data'), (snap) => {
                if (!snap.exists()) return;
                // 安全防護：未具備開會記錄權限者禁止將歷史開會紀錄同步寫入本機快取，避免直開 meeting-report.html 繞過
                if (!window.isAdminUnlocked?.() && !window.canCurrentUserUseSettingsMenu?.('meetingReport')) {
@@ -7258,6 +7349,7 @@ window._bindSyncFpMap = window._bindSyncFpMap || {};
                    }
                }
            }, console.error);
+           };
 
 bindSync('gallery_categories', 'work_cache_gallery_categories', d => { 
                 if (!d.categories || !Array.isArray(d.categories)) return;
@@ -7896,7 +7988,11 @@ if (hasUpdated) {
 
             window.listenPatrolDateDoc(currentPatrolDate);
 
-            onSnapshot(cfgDoc('hygiene_records'), (snap) => {
+            window._hygieneSubscribed = false;
+            window.ensureHygieneSubscribed = () => {
+                if (window._hygieneSubscribed || !currentUser || !db) return;
+                window._hygieneSubscribed = true;
+                onSnapshot(cfgDoc('hygiene_records'), (snap) => {
                 if (!snap.exists()) return;
                 const remoteRecords = snap.data()?.records || {};
                 const activeHygDate = currentHygieneDate || getTodayDateStr();
@@ -7931,6 +8027,8 @@ if (hasUpdated) {
                     }
                 }
             }, err => console.warn('衛生紀錄監聽異常:', err));
+            };
+            if (_curActiveTab === 'hygiene') window.ensureHygieneSubscribed();
 
             window.flushPendingTempSync?.();
 
@@ -8016,16 +8114,24 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
 
             });
 
-            bindSync('procurement_records', 'work_cache_procurement_records', d => {
-                if (Array.isArray(d.records)) {
-                    const isSelfEcho = d.updatedAt && window._prLastSavedUpdatedAt && d.updatedAt === window._prLastSavedUpdatedAt;
-                    window.procurementRecords = d.records;
-                    safeSetLocal('work_cache_procurement_records', window.procurementRecords);
-                    if (!isSelfEcho && $('procurementPage') && !$('procurementPage').classList.contains('hidden')) {
-                        window.renderProcurementPage?.();
+            window._procurementSubscribed = false;
+            window.ensureProcurementSubscribed = () => {
+                if (window._procurementSubscribed || !currentUser || !db) return;
+                window._procurementSubscribed = true;
+                onSnapshot(cfgDoc('procurement_records'), (snap) => {
+                    if (!snap.exists()) return;
+                    const d = snap.data();
+                    if (Array.isArray(d?.records)) {
+                        const isSelfEcho = d.updatedAt && window._prLastSavedUpdatedAt && d.updatedAt === window._prLastSavedUpdatedAt;
+                        window.procurementRecords = d.records;
+                        safeSetLocal('work_cache_procurement_records', window.procurementRecords);
+                        if (!isSelfEcho && $('procurementPage') && !$('procurementPage').classList.contains('hidden')) {
+                            window.renderProcurementPage?.();
+                        }
                     }
-                }
-            });
+                }, err => console.warn('採購紀錄監聽異常:', err));
+            };
+            if (_curActiveTab === 'procurement') window.ensureProcurementSubscribed();
 
             const galleryItemsQuery = query(
                 collection(db, 'artifacts', appId, 'public', 'data', 'gallery_items'),
@@ -8192,7 +8298,7 @@ bindSync('coldRoom', 'coldRoomRecords', d => {
                     blobVersionsToEvictAfterMerge.forEach(({ idStr, oldVer }) => {
                         if (remoteWonIds.has(idStr) && !pendingUploadIdSet.has(idStr)) {
                             memoryImageCache.delete(`${idStr}_v_${oldVer}`);
-                            thumbImageCache.delete(`thumb_${idStr}_v_${oldVer}`);
+                            if (typeof thumbImageCache !== 'undefined') thumbImageCache.delete(`thumb_${idStr}_v_${oldVer}`);
                             idbDel(`${idStr}_v_${oldVer}`).catch(() => {});
                             idbDel(`thumb_${idStr}_v_${oldVer}`).catch(() => {});
                         }
@@ -8358,8 +8464,14 @@ window.switchTab = (tab) => {
                 window._deferredSyncFlushed = true;
                 window.flushDeferredSync?.();
             }
-            if (tab === 'hygiene') window.ensureHygienePageMounted?.();
-            if (tab === 'procurement') window.ensureProcurementPageMounted?.();
+            if (tab === 'hygiene') {
+                window.ensureHygieneSubscribed?.();
+                window.ensureHygienePageMounted?.();
+            }
+            if (tab === 'procurement') {
+                window.ensureProcurementSubscribed?.();
+                window.ensureProcurementPageMounted?.();
+            }
 
             const actCls = "flex-1 py-1.5 px-1 text-xs rounded-md bg-white text-blue-600 shadow-sm border border-[#d6d0c4] font-semibold transition-all uppercase tracking-wider text-center whitespace-nowrap";
             const inactCls = "flex-1 py-1.5 px-1 text-xs text-slate-500 hover:text-slate-700 transition-all uppercase tracking-wider text-center whitespace-nowrap";
@@ -8406,7 +8518,7 @@ patrol: () => {
                 timeline: () => window.renderTimeline(true),
                 memo: window.renderMemos,
                 map: () => { window.applyCsMapAccessPolicy?.(); window.renderMap(); },
-                coldRoom: () => window.crSwitchTab(crCurrentTab || 'active'),
+                coldRoom: () => window.crSwitchTab(typeof crCurrentTab !== 'undefined' ? (crCurrentTab || 'active') : 'active'),
                 closing: () => { window.searchStall?.(); },
                 procurement: window.renderProcurementPage,
             })[tab]?.();
@@ -8780,7 +8892,7 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
                     window.retryMissingGalleryThumbs?.();
                     setupPureRealtimeSync();
                     if (window._gallerySnapshotDead) window.resubscribeGalleryItems?.();
-                    if (window._deferredSyncFlushed) setupPatrolSync();
+                    if (window._deferredSyncFlushed || ['patrol', 'dashboard'].includes((() => { try { return localStorage.getItem('activeTab') || ''; } catch (_) { return ''; } })())) setupPatrolSync();
                     else window._deferredSyncQueue.push(() => setupPatrolSync());
                     window.flushPendingGalleryLogs?.();
                     window.flushGalleryMetadataPatches?.();
@@ -8807,6 +8919,12 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
                 }
             });
 
+            // 優先直接還原 Firebase 本機已快取之匿名登入狀態（免多打一次網路登入請求，秒亮綠燈）
+            if (typeof auth.authStateReady === 'function') {
+                return auth.authStateReady().then(() => {
+                    if (!auth.currentUser && navigator.onLine) return initAuth();
+                }).catch(() => initAuth());
+            }
             return initAuth();
         };
 
@@ -8834,6 +8952,10 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
                 console.error('應用程式初始化失敗：', e);
                 window.showToast('初始化失敗，請重新載入頁面', true);
             }
+        }
+
+        if (window.__pendingFirebaseSdk && !window.__firebaseBooted) {
+            window.__initFirebaseAndBoot(window.__pendingFirebaseSdk);
         }
 
         if (document.readyState === 'complete') {
@@ -9085,6 +9207,7 @@ window.addEventListener('pageshow', _onAppResumeSyncTime);
             const modal = document.getElementById('meetingReportModal');
             const iframe = document.getElementById('meetingReportIframe');
             if (modal && iframe) {
+                window.ensureMeetingReportSubscribed?.();
                 _ensureMeetingReportSessionToken();
                 const pushLatest = () => window.pushMeetingReportsToAllIframes();
 

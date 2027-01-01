@@ -2655,6 +2655,7 @@
                     return this.runLearnedAutoAssign(targetDateStr);
                 }
             },
+            _dayHealthCache: new Map(),
             _computeDayHealthCacheKey(dStr, isClean) {
                 const domVals = window._tempGridValues || {};
                 const prefix = dStr + '_';
