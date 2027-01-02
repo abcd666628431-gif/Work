@@ -23,15 +23,6 @@ const _requireGalleryAdmin = (title, onSuccess) => {
     return false;
 };
 
-const _isGalleryItemHistorical = (item) => {
-    if (!item || !item.createdAt) return false;
-    const toHKDate = (ms) => {
-        const hk = new Date(ms + 8 * 3600000);
-        return `${hk.getUTCFullYear()}-${String(hk.getUTCMonth() + 1).padStart(2, '0')}-${String(hk.getUTCDate()).padStart(2, '0')}`;
-    };
-    return toHKDate(Number(item.createdAt)) !== toHKDate(Date.now());
-};
-
 const _GALLERY_LOCKED_SYSTEM_CATS = new Set(['全部', '提早收工', '清潔', '營業相', '測溫相', '返豬相', '未導出']);
 
 const _isSafeImageDataUrl = (s) => typeof s === 'string' && s.length >= 32 && /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s.slice(0, 32));
@@ -783,9 +774,6 @@ const getLowResThumbUrlAsync = window.getLowResThumbUrlAsync = async (item) => {
             const id = window._currentViewerImageId;
             if (!id) return;
             const item = (galleryItems || []).find(x => String(x.id) === String(id));
-            if (item && _isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員刪除', true);
-            }
             const label = item ? `「${item.title || '無標題'}」（${item.time || '12:00'}）` : '這張相片';
             window.showConfirm('刪除這張相片', `確定要將 ${label} 移至還原清單嗎？`, async () => {
                 window.closeFullscreenImg();
@@ -1021,12 +1009,6 @@ window._isRotatingFullscreen = false;
         window.rotateFullscreenImg = async (angleDeg, e) => {
             if (e) e.stopPropagation();
             if (!_requireGalleryAccess()) return;
-            const targetItem = window._currentViewerImageId
-                ? (galleryItems || []).find(x => String(x.id) === String(window._currentViewerImageId))
-                : null;
-            if (targetItem && _isGalleryItemHistorical(targetItem) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
-            }
             if (window._isRotatingFullscreen) return;
             const imgEl = $('imageViewerImg');
             if (!imgEl || !imgEl.src) return;
@@ -1306,9 +1288,6 @@ window.viewHdImage = async (id, e) => {
 
             const item = galleryItems.find(i => i.id === id);
             if (!item) return;
-            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員刪除', true);
-            }
 
             const wasNeverUploaded = _isItemInUploadQueue(id) && !window._galleryConfirmedRemoteIds?.has(String(id));
             window.removeIdsFromUploadQueue([id]);
@@ -1372,10 +1351,6 @@ window.deleteSelectedGalleryItems = () => {
     if (!_requireGalleryAccess()) return;
     const count = window.selectedGalleryIds.size;
     if (!count) return window.showToast("尚未選取任何圖片", true);
-    const selectedItems = (galleryItems || []).filter(i => window.selectedGalleryIds.has(i.id));
-    if (selectedItems.some(i => _isGalleryItemHistorical(i)) && !window.isAdminUnlocked?.()) {
-        return window.showToast?.('🔒 所選項目包含過往日期已歸檔照片，僅限管理員刪除', true);
-    }
 
     window.showConfirm("移至還原清單", `確定要將已選取的 ${count} 張圖片移入還原清單嗎？`, async () => {
         const now = window.getServerAlignedNowMs ? window.getServerAlignedNowMs() : Date.now();
@@ -1837,9 +1812,6 @@ let cardsHtml = '';
             if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(x => x.id === id);
             if (!item) return;
-            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
-            }
 
             const catList = ['提早收工', '清潔', '營業相', '開工-雞相', '測溫相', '返豬相'];
             const rawCat = item.category === '收工' ? '提早收工' : item.category;
@@ -2100,9 +2072,6 @@ window.updateModalEarlyCloseBtnUI = () => {
             if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(x => x.id === id);
             if (!item) return;
-            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
-            }
 
             let newTitle = $('editModalTitleInput')?.value.trim() || '無標題';
             const newTime = $('editModalTimeInput')?.value || '12:00';

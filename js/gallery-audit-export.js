@@ -663,9 +663,6 @@ return {
             if (!_requireGalleryAccess()) return;
             const item = galleryItems.find(x => x.id === itemId);
             if (!item || !newTitle) return;
-            if (_isGalleryItemHistorical(item) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往日期已歸檔照片僅限管理員修改', true);
-            }
 
             const safeTitle = _utf8Slice(newTitle, 200);
             const oldTitle = item.title || '無標題';
