@@ -27,29 +27,9 @@
             return false;
         };
 
-        window.isProtectedFixedMemberBlocked = (name, roleKey = null) => {
-            const rk = roleKey || (window.currentMapRole === 'clean' ? 'clean' : 'cs');
-            if (rk === 'clean' || !name) return false;
-            if (window.isAdminUnlocked?.()) return false;
-            const canon = window.resolveMemberIdentity ? window.resolveMemberIdentity(name) : String(name).trim();
-            if (!canon) return false;
-            if (typeof window.SmartSched?.isProtectedFixedCsMember === 'function') {
-                return window.SmartSched.isProtectedFixedCsMember(canon);
-            }
-            const prof = window.getMemberProfile ? window.getMemberProfile(canon) : null;
-            if (prof && typeof prof.isFixedPreserve === 'boolean') return prof.isFixedPreserve;
-            return canon === '周靜儀';
-        };
+        window.isProtectedFixedMemberBlocked = () => false;
 
-        const _requireScheduleAdmin = (title, onSuccess) => {
-            if (window.isAdminUnlocked?.()) return true;
-            if (typeof window.openAdminAuthModal === 'function' && typeof onSuccess === 'function') {
-                window.openAdminAuthModal({ title, forcePrompt: true, onSuccess });
-            } else {
-                window.showToast?.('🔒 此高危操作僅限管理員執行', true);
-            }
-            return false;
-        };
+        const _requireScheduleAdmin = () => window.requireScheduleRoleAccess(null, 'edit');
 
         // 按需延遲載入子模組（點開才載入，大幅減輕首頁負擔）
         const _makeSchedLazy = (modPath, fnName) => {

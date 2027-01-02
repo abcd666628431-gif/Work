@@ -2197,17 +2197,6 @@
                     }
                 );
             };
-            if (!window.isAdminUnlocked?.()) {
-                if (typeof window.openAdminAuthModal !== 'function') {
-                    return window.showToast?.('🔒 批量刪除採購紀錄僅限管理員操作', true);
-                }
-                window.openAdminAuthModal({
-                    title: `管理員驗證（批量刪除 ${ids.size} 筆採購紀錄）`,
-                    forcePrompt: true,
-                    onSuccess: runBatchDelete
-                });
-                return;
-            }
             runBatchDelete();
         };
 

@@ -340,7 +340,6 @@
 
         window.updateCsPresetItem = (idx, field, val) => {
             if (!window.requireScheduleRoleAccess('cs', 'edit')) return;
-            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 修改預設班別僅限管理員操作', true);
             if (!_CS_PRESET_EDIT_FIELDS.has(field)) return;
             const presets = window.getCsShiftPresets();
             const target = presets[idx];

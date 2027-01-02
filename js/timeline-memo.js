@@ -13,15 +13,7 @@
             return false;
         };
 
-        const _requireAdminTM = (title, onSuccess) => {
-            if (window.isAdminUnlocked?.()) return true;
-            if (typeof window.openAdminAuthModal === 'function' && typeof onSuccess === 'function') {
-                window.openAdminAuthModal({ title, forcePrompt: true, onSuccess });
-            } else {
-                window.showToast?.('🔒 此操作僅限管理員執行', true);
-            }
-            return false;
-        };
+        const _requireAdminTM = () => _requireTabTM('timeline');
 
         const _canManageWecomReminders = () => {
             if (window.isAdminUnlocked?.()) return true;
@@ -203,7 +195,6 @@ window.editTimelineTask = (taskId, eOrIsNew, draftTask = null) => {
 
         window.saveTimelineTaskEdit = (taskId) => {
             if (!_requireTabTM('timeline')) return;
-            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 儲存時間軸任務僅限管理員操作', true);
             const title = ($('tlEditTitle')?.value || '').trim();
             const start = ($('tlEditStart')?.value || '').trim();
             const end = ($('tlEditEnd')?.value || '').trim();
@@ -801,11 +792,6 @@ window.updateMemoCountdowns = () => {
 
         window.deleteMemo = (id, onConfirmed = null) => {
             if (!_requireTabTM('memo')) return;
-            const target = futureMemos.find(m => m.id === id);
-            const curAuthor = String(window.getCurrentDeviceLabel?.() || window.currentIdentityName || '').trim();
-            if (target && target.createdBy && curAuthor && target.createdBy !== curAuthor && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 刪除他人建立的備忘僅限管理員操作', true);
-            }
             window.showConfirm('刪除備忘', '確定要刪除這筆未來備忘任務嗎？', () => {
                 futureMemos = futureMemos.filter(m => m.id !== id);
                 safeSetLocal('work_cache_future_memos', futureMemos);
@@ -849,10 +835,6 @@ const buildDutyHandoffSvg = (colorCls = 'text-blue-500', sizeCls = 'w-[14px] h-2
 
         window.setMyDutyMe = (name) => {
             if (!_canAccessCsDuty()) return window.showToast?.('🔒 此功能未開放權限', true);
-            const curMe = window.getMyDutyMe?.() || '';
-            if (curMe && name && name !== curMe && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 更改他人身份僅限管理員操作', true);
-            }
             try { localStorage.setItem('work_my_duty_member', name); } catch (e) {}
             window._myDutyViewer = name;
             window.showToast(`已將「${name}」設為你的身份`);
@@ -861,14 +843,8 @@ const buildDutyHandoffSvg = (colorCls = 'text-blue-500', sizeCls = 'w-[14px] h-2
 
 window.setMyDutyViewer = (name) => {
             if (!_canAccessCsDuty()) return window.showToast?.('🔒 此功能未開放權限', true);
-            const curMe = window.getMyDutyMe?.() || '';
-            if (name && curMe && name !== curMe && !window.isAdminUnlocked?.()) {
-                window.showToast?.('🔒 檢視他人值班僅限管理員操作', true);
-                window.renderMyDutyModal();
-                return;
-            }
             window._myDutyViewer = name || '';
-            if (!curMe || window.isAdminUnlocked?.()) {
+            if (true) {
                 try {
                     if (name) localStorage.setItem('work_my_duty_member', name);
                     else localStorage.removeItem('work_my_duty_member');

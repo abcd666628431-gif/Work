@@ -13,15 +13,7 @@ const _requireGalleryAccess = (silent = false) => {
     return false;
 };
 
-const _requireGalleryAdmin = (title, onSuccess) => {
-    if (window.isAdminUnlocked?.()) return true;
-    if (typeof window.openAdminAuthModal === 'function' && typeof onSuccess === 'function') {
-        window.openAdminAuthModal({ title, forcePrompt: true, onSuccess });
-    } else {
-        window.showToast?.('🔒 此操作僅限管理員執行', true);
-    }
-    return false;
-};
+const _requireGalleryAdmin = () => _requireGalleryAccess();
 
 const _GALLERY_LOCKED_SYSTEM_CATS = new Set(['全部', '提早收工', '清潔', '營業相', '測溫相', '返豬相', '未導出']);
 
@@ -3218,7 +3210,6 @@ window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, fa
         window.closeCategoryManager = () => $('categoryManageModal')?.classList.replace('flex', 'hidden');
         window.addCategoryAction = () => {
             if (!_requireGalleryAccess()) return;
-            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 分類管理僅限管理員操作', true);
             const val = _utf8Slice($('newCatInput')?.value.trim() || '', 60);
             if (!val) return window.showToast('請輸入分類名稱', true);
             if (galleryCategories.includes(val)) return window.showToast('分類已存在', true);
@@ -3236,7 +3227,6 @@ window.updateBatchAutoHintUI(item.title, item.time, `hint-pending-${tempId}`, fa
 
         window.removeCategoryAction = (idx) => {
             if (!_requireGalleryAccess()) return;
-            if (!window.isAdminUnlocked?.()) return window.showToast?.('🔒 分類管理僅限管理員操作', true);
             const target = galleryCategories[idx];
             if (!target || _GALLERY_LOCKED_SYSTEM_CATS.has(target)) {
                 return window.showToast?.('🔒 系統核心分類禁止刪除', true);

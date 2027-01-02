@@ -83,9 +83,6 @@ window.getHygieneDayStaff = (dateKey) => {
         window.updateHygieneDailyStaff = (val) => {
             if (!_requireHygieneAccess()) return;
             const dateKey = currentHygieneDate || getTodayDateStr();
-            if (_isHygieneHistoricalDate(dateKey) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往歷史日期的衛生負責人僅限管理員修改', true);
-            }
             if (!hygieneRecordsStore[dateKey]) hygieneRecordsStore[dateKey] = {};
             const nowTs = Date.now();
             hygieneRecordsStore[dateKey]._meta = { staff: val, ts: nowTs };
@@ -131,9 +128,6 @@ window.getHygieneDayStaff = (dateKey) => {
         window.openHygieneStaffModal = () => {
             if (!_requireHygieneAccess()) return;
             const dateKey = currentHygieneDate || getTodayDateStr();
-            if (_isHygieneHistoricalDate(dateKey) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往歷史日期的衛生負責人僅限管理員修改', true);
-            }
             const curStaff = window.getHygieneDayStaff(dateKey);
             window.openSharedCsStaffPickerModal({
                 title: '👤 請選擇今日巡查客服人員',
@@ -149,9 +143,6 @@ window.getHygieneDayStaff = (dateKey) => {
 window.setHygieneCheck = (stallId, checkType) => {
             if (!_requireHygieneAccess()) return;
             const dateKey = currentHygieneDate || getTodayDateStr();
-            if (_isHygieneHistoricalDate(dateKey) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往歷史日期的衛生巡查紀錄僅限管理員修改', true);
-            }
             if (!hygieneRecordsStore[dateKey]) hygieneRecordsStore[dateKey] = {};
             if (!hygieneRecordsStore[dateKey][stallId]) {
                 hygieneRecordsStore[dateKey][stallId] = { opt1: '', opt2: '', opt3: '', remark: '', improveNote: '', notified: false, checked: false, checkVal: '', redo: false, ts: 0 };
@@ -200,9 +191,6 @@ if (typeof window.updateSingleHygieneRowUI === 'function') {
             if (!_requireHygieneAccess()) return;
             if (!_HYGIENE_EDIT_FIELDS.has(field)) return;
             const dateKey = currentHygieneDate || getTodayDateStr();
-            if (_isHygieneHistoricalDate(dateKey) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往歷史日期的衛生巡查紀錄僅限管理員修改', true);
-            }
             if (!hygieneRecordsStore[dateKey]) hygieneRecordsStore[dateKey] = {};
             if (!hygieneRecordsStore[dateKey][stallId]) {
                 hygieneRecordsStore[dateKey][stallId] = { opt1: '', opt2: '', opt3: '', remark: '', notified: false, checked: false, checkVal: '', ts: 0 };
@@ -331,21 +319,6 @@ window.clearCurrentHygieneDay = (e) => {
             if (e) e.stopPropagation();
             if (!_requireHygieneAccess()) return;
             const dateKey = currentHygieneDate || getTodayDateStr();
-            if (_isHygieneHistoricalDate(dateKey)) {
-                return window.showToast?.('🔒 嚴禁清除過往歷史衛生稽查紀錄', true);
-            }
-            if (!window.isAdminUnlocked?.()) {
-                if (typeof window.openAdminAuthModal === 'function') {
-                    window.openAdminAuthModal({
-                        title: '管理員驗證（清除當日衛生紀錄）',
-                        forcePrompt: true,
-                        onSuccess: () => window.clearCurrentHygieneDay()
-                    });
-                } else {
-                    window.showToast?.('🔒 清除衛生巡查紀錄僅限管理員操作', true);
-                }
-                return;
-            }
             const doClearHygiene = () => {
                 const { stalls } = window.getHygieneDayStalls(dateKey);
                 const nowTs = Date.now();

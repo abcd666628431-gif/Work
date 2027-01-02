@@ -230,10 +230,6 @@ const cloudPayload = { ...fieldPayload };
         window.selectTempPointTarget = (pointId, e) => {
             if (e && e.stopPropagation) e.stopPropagation();
             if (!_requirePatrolAccess()) return;
-            const checkDate = currentPatrolDate || getTodayDateStr();
-            if (_isPatrolHistoricalDate(checkDate) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往歷史日期的測溫紀錄僅限管理員修改', true);
-            }
             window._keypadOpenedAt = Date.now();
             window.activeTempKeypadPointId = pointId;
 
@@ -347,10 +343,6 @@ const cloudPayload = { ...fieldPayload };
         window._tempCloudSyncTimers = window._tempCloudSyncTimers || {};
         window.onTempKeypadPress = (key) => {
             if (!_requirePatrolAccess()) return;
-            const checkDate = currentPatrolDate || getTodayDateStr();
-            if (_isPatrolHistoricalDate(checkDate) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往歷史日期的測溫紀錄僅限管理員修改', true);
-            }
             const nowTs = Date.now();
             window._lastTempInputTime = nowTs;
 
@@ -437,10 +429,6 @@ const syncVal = val;
 
         window.setPointTempRecorder = (val) => {
             if (!_requirePatrolAccess()) return;
-            const checkDate = currentPatrolDate || getTodayDateStr();
-            if (_isPatrolHistoricalDate(checkDate) && !window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 過往歷史日期的測溫紀錄僅限管理員修改', true);
-            }
             const nowTs = Date.now();
             window._lastTempInputTime = nowTs;
             const date = currentPatrolDate || getTodayDateStr();
@@ -1065,19 +1053,8 @@ window._lastPatrolTapTime = 0;
 
 window.setPatrolStatus = (stall, status, slot) => {
     if (!_requirePatrolAccess()) return;
-    if (_isPatrolHistoricalDate(currentPatrolDate) && !window.isAdminUnlocked?.()) {
-        return window.showToast?.('🔒 過往歷史日期的巡查紀錄僅限管理員修改', true);
-    }
     const targetSlot = slot || patrolSlot;
     const key = window.getPatrolKey(stall);
-
-    const existingRec = patrolHistoryStore?.[currentPatrolDate]?.[key];
-    const existingLocked = !!existingRec?.[`${targetSlot}_locked`];
-    const existingUser = String(existingRec?.[`${targetSlot}_user`] || '').trim();
-    const curUserStr = String((typeof sysUserName !== 'undefined' ? sysUserName : '') || '').trim();
-    if (existingLocked && existingUser && curUserStr && existingUser !== curUserStr && !window.isAdminUnlocked?.()) {
-        return window.showToast?.(`🔒 此紀錄已由「${existingUser}」鎖定，僅限管理員修改`, true);
-    }
 
     const nowMs = Date.now();
     const tapId = `${currentPatrolDate}_${key}_${targetSlot}_${status}`;
@@ -1280,21 +1257,6 @@ window.clearTodayPatrolData = (e) => {
     if (e) e.stopPropagation();
     if (!_requirePatrolAccess()) return;
     const targetDate = currentPatrolDate || getTodayDateStr();
-    if (_isPatrolHistoricalDate(targetDate)) {
-        return window.showToast?.('🔒 嚴禁清空過往歷史巡查紀錄', true);
-    }
-    if (!window.isAdminUnlocked?.()) {
-        if (typeof window.openAdminAuthModal === 'function') {
-            window.openAdminAuthModal({
-                title: '管理員驗證（清除當日全部巡查紀錄）',
-                forcePrompt: true,
-                onSuccess: () => window.clearTodayPatrolData()
-            });
-        } else {
-            window.showToast?.('🔒 清空當日巡查紀錄僅限管理員操作', true);
-        }
-        return;
-    }
     const doClearPatrol = () => {
         const clearTs = Date.now();
 

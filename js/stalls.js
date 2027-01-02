@@ -200,7 +200,7 @@
             return !!(eff && eff.closing === true);
         };
 
-        const _canMaintainStallDb = () => !!window.isAdminUnlocked?.();
+        const _canMaintainStallDb = () => _canAccessClosing();
 
         const _requireStallAdmin = (title, onSuccess) => {
             if (_canMaintainStallDb()) return true;

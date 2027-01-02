@@ -1241,18 +1241,6 @@ window.selectCleanerTaskColor = (hex) => {
 
         window.deleteCleanerTask = (taskId) => {
             if (!_requireCleanerFlowAccess()) return;
-            if (!window.isAdminUnlocked?.()) {
-                if (typeof window.openAdminAuthModal === 'function') {
-                    window.openAdminAuthModal({
-                        title: '管理員驗證（刪除清潔排程項目）',
-                        forcePrompt: true,
-                        onSuccess: () => window.deleteCleanerTask(taskId)
-                    });
-                } else {
-                    window.showToast?.('🔒 刪除清潔排程項目僅限管理員操作', true);
-                }
-                return;
-            }
             const target = (window.cleanerFlowData.tasks || []).find(t => t.id === taskId);
             window.showConfirm('刪除排程', '確定要刪除這個清潔流程項目嗎？', () => {
 window.cleanerFlowData.tasks = (window.cleanerFlowData.tasks || []).filter(t => t.id !== taskId);

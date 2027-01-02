@@ -409,9 +409,6 @@ return {
 
         window.executeBatchStallCheck = async (targets) => {
             if (!_requireGalleryAccess()) return;
-            if (!window.isAdminUnlocked?.()) {
-                return window.showToast?.('🔒 AI 圖片核對僅限管理員執行', true);
-            }
             const apiKey = _getAiAuditApiKey();
             if (!apiKey) return window.promptSetAiApiKey(() => window.executeBatchStallCheck(targets));
 

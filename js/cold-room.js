@@ -449,18 +449,6 @@ const iceBatches = crRecords
 window.crDeleteRecord = (id, e, onConfirmed = null) => {
             if (e) e.stopPropagation();
             if (!_requireColdRoomAccess()) return;
-            if (!window.isAdminUnlocked?.()) {
-                if (typeof window.openAdminAuthModal === 'function') {
-                    window.openAdminAuthModal({
-                        title: '管理員驗證（刪除雪房紀錄）',
-                        forcePrompt: true,
-                        onSuccess: () => window.crDeleteRecord(id, null, onConfirmed)
-                    });
-                } else {
-                    window.showToast?.('🔒 刪除雪房紀錄僅限管理員操作', true);
-                }
-                return;
-            }
             const targetRec = crRecords.find(r => r.id === id);
             window.showConfirm('刪除紀錄', '確定要刪除這筆雪房紀錄嗎？', () => {
                 crRecords = crRecords.filter(r => r.id !== id);
@@ -483,9 +471,6 @@ window.crDeleteRecord = (id, e, onConfirmed = null) => {
             const prevDepositMs = Number(r.depositTime) || 0;
             const nextDepositMs = (dStr && tStr) ? window.hkDateTimeToMs(dStr, tStr) : prevDepositMs;
             if (Math.abs(nextDepositMs - prevDepositMs) >= 60000) {
-                if (!window.isAdminUnlocked?.()) {
-                    return window.showToast?.('🔒 修改入庫時間僅限管理員核准（防規避 24 小時逾時檢查）', true);
-                }
                 window.writeGalleryLog?.('修改雪房入庫時間', r.tenant, `${new Date(prevDepositMs).toLocaleString('zh-TW', { hour12: false })} → ${dStr} ${tStr}`);
             }
             r.tenant = tenant; r.depositTime = nextDepositMs;
